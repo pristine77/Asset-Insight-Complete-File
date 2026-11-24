@@ -2114,6 +2114,12 @@ export default function LotListingForm({
     (sum, lot) => sum + lot.extraFiles.length,
     0
   );
+  // Videos for the counts bar (owner, 2026-11-23: "can you add a video
+  // count?", then "add similar screen in web version too").
+  const totalVideos = mixedLots.reduce(
+    (sum, lot) => sum + (lot.videoFiles?.length || 0),
+    0
+  );
   const mediaSummary = arrivalPhotos
     ? totalMainPhotos + totalExtraPhotos === 0
       ? "No photos added"
@@ -2695,6 +2701,40 @@ export default function LotListingForm({
           </fieldset>
         </div>
       </div>
+
+      {/*
+        Counts bar, as in the phone app's Lot Listing (owner, 2026-11-23:
+        "add similar screen in web version too"): Lots, Images (main and
+        report-only) and Videos, above the form's buttons. Arrival photos take
+        no video, so that mode shows Lots and Images only.
+      */}
+      {mixedLots.length > 0 ? (
+        <div
+          className="flex items-center justify-center border-t border-[var(--app-border)] bg-[var(--app-panel)] py-2.5"
+          role="group"
+          aria-label="Lot Listing counts"
+          data-testid="lot-listing-counts"
+        >
+          <div className="flex min-w-[5.5rem] flex-col items-center px-6">
+            <span className="text-lg font-extrabold leading-tight tabular-nums text-[var(--app-accent)]">{mixedLots.length}</span>
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--app-text-muted)]">Lots</span>
+          </div>
+          <span className="h-6 w-px bg-[var(--app-border)]" aria-hidden="true" />
+          <div className="flex min-w-[5.5rem] flex-col items-center px-6">
+            <span className="text-lg font-extrabold leading-tight tabular-nums text-[var(--app-accent)]">{totalMainPhotos + totalExtraPhotos}</span>
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--app-text-muted)]">Images</span>
+          </div>
+          {!arrivalPhotos ? (
+            <>
+              <span className="h-6 w-px bg-[var(--app-border)]" aria-hidden="true" />
+              <div className="flex min-w-[5.5rem] flex-col items-center px-6" data-testid="lot-listing-video-count">
+                <span className="text-lg font-extrabold leading-tight tabular-nums text-[var(--app-accent)]">{totalVideos}</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--app-text-muted)]">Videos</span>
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
       <FormActionBar className="static">
         <div className="hidden items-center gap-2 sm:flex">

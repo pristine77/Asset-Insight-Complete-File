@@ -1586,6 +1586,9 @@ const LotListingFormSheet = ({
   };
 
   const totalImages = lots.reduce((sum, lot) => sum + lot.files.length + (lot.extraFiles?.length || 0), 0);
+  // Videos for the bottom bar (owner, 2026-11-23: "can you add a video count?").
+  // A lot holds at most one video (lot.videoFile), so this is the lots with one.
+  const totalVideos = lots.filter((lot) => Boolean(lot.videoFile?.uri)).length;
   const canSubmit =
     contractNo.trim() &&
     totalImages > 0 &&
@@ -2086,6 +2089,16 @@ const LotListingFormSheet = ({
               <Text style={styles.summaryValue}>{totalImages}</Text>
               <Text style={styles.summaryLabel}>Images</Text>
             </View>
+            {/* Arrival photos take no video, so that mode keeps Lots and Images only. */}
+            {!arrivalPhotos ? (
+              <>
+                <View style={styles.summaryDivider} />
+                <View style={styles.summaryItem} testID="lot-listing-video-count">
+                  <Text style={styles.summaryValue}>{totalVideos}</Text>
+                  <Text style={styles.summaryLabel}>Videos</Text>
+                </View>
+              </>
+            ) : null}
           </View>
         )}
         </KeyboardAvoidingView>
