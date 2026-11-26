@@ -101,6 +101,9 @@ it('deletes several selected drafts after one confirmation', async () => {
   // Selecting hides each card's own Delete button.
   expect(screen.queryAllByRole('button', { name: 'Delete' })).toHaveLength(0);
   await fireEvent.press(screen.getByRole('checkbox', { name: 'Select Report a' }));
+  // Partly selected is reported as not checked (never 'mixed', whose spoken
+  // state Android kept after everything was selected).
+  expect(screen.getByRole('checkbox', { name: 'Select all' }).props.accessibilityState.checked).toBe(false);
   await fireEvent.press(screen.getByRole('checkbox', { name: 'Select Report c' }));
   expect(screen.getByText('2 selected')).toBeTruthy();
 

@@ -1406,8 +1406,11 @@ const OfflineReportsScreen = ({
                     disabled={bulkDeleting || pageSelectableIds.length === 0}
                     accessibilityRole="checkbox"
                     accessibilityLabel={pageCount > 1 ? 'Select page' : 'Select all'}
+                    // Yes/no only: on Android a 'mixed' state's spoken "mixed"
+                    // outlived the change to checked (seen on the S24, 2026-11-26).
+                    // The live "N selected" count reports partial selections.
                     accessibilityState={{
-                      checked: pageAllSelected ? true : pageSomeSelected ? 'mixed' : false,
+                      checked: pageAllSelected,
                       disabled: bulkDeleting || pageSelectableIds.length === 0,
                     }}
                   >
