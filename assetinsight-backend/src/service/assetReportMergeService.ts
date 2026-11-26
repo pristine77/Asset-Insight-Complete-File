@@ -15,7 +15,9 @@ import {
 } from "../jobs/assetReportJob.js";
 import { calculateAssetLotsTotalValue } from "../utils/assetTotalValue.js";
 import { assignSequentialMergedLotNumbers } from "../utils/mergedAssetLotNumbers.js";
+import { buildOrderedLotImageZipEntries } from "../jobs/assetReportJob/imageNaming.js";
 import { enforceLotsDamageAnalysisPolicy } from "../utils/lotDamagePolicy.js";
+import { LARGE_ASSET_MERGE_MAX_IMAGES, LARGE_ASSET_MERGE_MAX_LOTS } from "../utils/largeAssetMergeLots.js";
 import {
   createAssetPreviewFilesGenerationToken,
   reconcileAssetPreviewFilesQueueFailure,
@@ -316,6 +318,9 @@ function appendDirectUrl(context: RemapContext, value: unknown): number | undefi
   const existing = context.directUrlToNew.get(url);
   if (existing != null) return existing;
   const next = context.mergedUrls.length;
+  if (next >= LARGE_ASSET_MERGE_MAX_IMAGES) {
+    throw new AssetMergeError("An Asset merge can contain up to 50,000 photos.", 413);
+  }
   context.mergedUrls.push(url);
   context.directUrlToNew.set(url, next);
   return next;
@@ -400,6 +405,16 @@ function remapLot(context: RemapContext, sourceLot: any, lotIndex: number) {
           }
         } else {
           delete next.image_index;
+        }
+        if (Array.isArray(next.image_urls) || Array.isArray(next.image_indexes)) {
+          const media = remapImageList(context, next.image_indexes, next.image_urls);
+          next.image_indexes = media.indexes;
+          next.image_urls = media.urls;
+        }
+        if (Array.isArray(next.extra_image_urls) || Array.isArray(next.extra_image_indexes)) {
+          const media = remapImageList(context, next.extra_image_indexes, next.extra_image_urls);
+          next.extra_image_indexes = media.indexes;
+          next.extra_image_urls = media.urls;
         }
         return next;
       })
@@ -604,6 +619,10 @@ export async function mergeAssetReports(input: {
     const reason = eligibilityReason(source, activeReportIds.has(String(source._id)));
     if (reason) throw new AssetMergeError(`${reportContract(source) || source._id}: ${reason}`);
   }
+  const lotCount = sources.reduce((total, source) => total + reportLots(source).length, 0);
+  if (lotCount > LARGE_ASSET_MERGE_MAX_LOTS) {
+    throw new AssetMergeError("An Asset merge can contain up to 5,000 lots.", 413);
+  }
 
   const mergedUrls: string[] = [];
   const mergedVideoUrls: string[] = [];
@@ -673,6 +692,9 @@ export async function mergeAssetReports(input: {
     primary?.preview_data?.include_damage_analysis !== false &&
       primary?.include_damage_analysis !== false
   );
+  if (buildOrderedLotImageZipEntries(sequentialMergedLots, mergedUrls, []).length > LARGE_ASSET_MERGE_MAX_IMAGES) {
+    throw new AssetMergeError("An Asset merge can contain up to 50,000 photos.", 413);
+  }
   const conflicts = findMergedLotConflicts(sequentialMergedLots);
   const totalValue = calculateAssetLotsTotalValue(sequentialMergedLots);
   const valuationData = buildValuationData(primary, sequentialMergedLots, totalValue);
@@ -759,10 +781,7 @@ export async function mergeAssetReports(input: {
   };
   const payloadBytes = Buffer.byteLength(JSON.stringify(reportData), "utf8");
   if (payloadBytes > MAX_COMPOSED_JSON_BYTES) {
-    throw new AssetMergeError(
-      `The selected ${sources.length} reports contain ${sequentialMergedLots.length} lots and are too large to merge safely. Select fewer reports and try again.`,
-      413
-    );
+    reportData.merge_lot_storage_version = 1;
   }
 
   let report: any;

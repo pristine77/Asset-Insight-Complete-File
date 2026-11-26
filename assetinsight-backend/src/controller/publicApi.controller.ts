@@ -180,6 +180,8 @@ async function buildAssetFilter(
         { "preview_data.contract_no": q },
         { "lots.title": q },
         { "lots.description": q },
+        { merge_lot_storage_version: 1, "preview_data.lots.title": q },
+        { merge_lot_storage_version: 1, "preview_data.lots.description": q },
       ],
     });
   }
@@ -513,7 +515,7 @@ export const listAssets = async (req: Request, res: Response) => {
       AssetReport.find(filter)
         .populate("user", "email username companyName")
         .select(
-          "_id user status grouping_mode client_name prepared_for contract_no language currency preview_data.client_name preview_data.prepared_for preview_data.contract_no preview_data.currency preview_data.total_value preview_data.total_appraised_value preview_data.valuation_data preview_files files job_status job_error files_generating files_regenerating generation_target_status generation_progress imageUrls lots.lot_id lots.lot_number createdAt updatedAt"
+          "_id user status grouping_mode client_name prepared_for contract_no language currency preview_data.client_name preview_data.prepared_for preview_data.contract_no preview_data.currency preview_data.total_value preview_data.total_appraised_value preview_data.valuation_data preview_files files job_status job_error files_generating files_regenerating generation_target_status generation_progress imageUrls lots.lot_id lots.lot_number preview_data.lots.lot_id preview_data.lots.lot_number createdAt updatedAt"
         )
         .sort({ createdAt: -1 })
         .skip(skip)

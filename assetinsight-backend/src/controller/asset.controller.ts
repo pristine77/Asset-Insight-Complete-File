@@ -125,7 +125,8 @@ import {
   createAssetPreviewFilesGenerationToken,
   reconcileAssetPreviewFilesQueueFailure,
 } from "../service/assetPreviewFilesGenerationService.js";
-import { ensureActiveAssetPreviewFilesHandoff } from "../service/assetPreviewFilesHandoffService.js";
+import { PACKED_MERGE_LOTS_FIELD } from "../utils/largeAssetMergeLots.js";
+import { assetPreviewQueueSnapshot, ensureActiveAssetPreviewFilesHandoff } from "../service/assetPreviewFilesHandoffService.js";
 import {
   acquireReportSubmissionAdmission,
   activeUploadSessionConflict,
@@ -211,7 +212,8 @@ export const getAssetMergeCandidates = async (req: AuthRequest, res: Response) =
     const data = await loadAssetMergeCandidates(String(req.userId), String(req.params.id));
     return res.status(200).json({ message: "Merge candidates fetched successfully", data });
   } catch (error: any) {
-    const status = error instanceof AssetMergeError ? error.statusCode : 500;
+    const status = error instanceof AssetMergeError ? error.statusCode
+      : error?.code === "ASSET_MERGE_METADATA_LIMIT_EXCEEDED" ? 413 : 500;
     if (status >= 500) console.error("Error fetching Asset merge candidates:", error);
     return res.status(status).json({ message: error?.message || "Unable to load merge candidates" });
   }
@@ -1394,12 +1396,14 @@ export const createAssetReport = async (req: AuthRequest, res: Response) => {
 export const getAssetReports = async (req: AuthRequest, res: Response) => {
   try {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
-    const reports = await AssetReport.find({
+    const reportsQuery = AssetReport.find({
       user: req.userId as any,
       is_draft_preview: { $ne: true },
     }).sort({
       createdAt: -1,
-    }).lean();
+    });
+    if (req.query.view === "previews") reportsQuery.select(`-preview_data.${PACKED_MERGE_LOTS_FIELD}`);
+    const reports = await reportsQuery.lean();
     res.status(200).json({
       message: "Asset reports fetched successfully!",
       data: reports.map((report: any) => {
@@ -1698,7 +1702,7 @@ export const updatePreviewData = async (req: AuthRequest, res: Response) => {
       : (report.status as "pending_approval" | "approved");
     const generationHandoff = shouldQueueFiles
       ? prepareAssetPreviewFilesHandoff(String(report._id), {
-          previewDataSnapshot: clonePlain(report.preview_data),
+          previewDataSnapshot: assetPreviewQueueSnapshot(report),
           targetStatus: generationTarget,
           jobId: generationJobId,
         })
@@ -1924,7 +1928,7 @@ export const uploadPreviewLotImages = async (req: AuthRequest, res: Response) =>
       : undefined;
     const generationHandoff = shouldRegenerateFiles
       ? prepareAssetPreviewFilesHandoff(String(report._id), {
-          previewDataSnapshot: clonePlain(report.preview_data),
+          previewDataSnapshot: assetPreviewQueueSnapshot(report),
           targetStatus: report.status as "pending_approval" | "approved",
           jobId: generationJobId,
         })
@@ -2204,7 +2208,7 @@ export const submitForApproval = async (req: AuthRequest, res: Response) => {
     const generationHandoff = prepareAssetPreviewFilesHandoff(
       String(report._id),
       {
-        previewDataSnapshot: clonePlain(report.preview_data),
+        previewDataSnapshot: assetPreviewQueueSnapshot(report),
         targetStatus: generationTarget,
         jobId: generationJobId,
       }
@@ -2699,7 +2703,7 @@ export const resubmitReport = async (req: AuthRequest, res: Response) => {
     const generationHandoff = prepareAssetPreviewFilesHandoff(
       String(report._id),
       {
-        previewDataSnapshot: clonePlain(report.preview_data),
+        previewDataSnapshot: assetPreviewQueueSnapshot(report),
         targetStatus: generationTarget,
         jobId: generationJobId,
       }

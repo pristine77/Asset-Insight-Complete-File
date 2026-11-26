@@ -1,9 +1,9 @@
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { setTimeout as realDelay } from "node:timers/promises";
 import PizZip from "pizzip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const transport = vi.hoisted(() => ({ get: vi.fn(), stream: vi.fn(), optimize: vi.fn() }));
+const transport = vi.hoisted(() => ({ get: vi.fn(), stream: vi.fn(), optimize: vi.fn(), upload: vi.fn() }));
 vi.mock("axios", () => ({ default: { get: transport.get } }));
 vi.mock("../src/utils/cloudinary.js", () => ({
   isCloudinaryFetchConfigured: transport.optimize,
@@ -12,8 +12,9 @@ vi.mock("../src/utils/cloudinary.js", () => ({
 vi.mock("../src/utils/r2Storage/r2Upload.js", async (original) => ({
   ...await original<typeof import("../src/utils/r2Storage/r2Upload.js")>(),
   getR2ObjectStream: transport.stream,
+  uploadR2ArchiveStream: transport.upload,
 }));
-import { generateImagesZip } from "../src/jobs/assetReportJob/imagesZip.js";
+import { generateImagesZip, uploadImagesZip, writeImagesZip } from "../src/jobs/assetReportJob/imagesZip.js";
 
 const original = Buffer.from("retained original photo bytes");
 const current = "https://assetinsight.test/photos/one.jpg";
@@ -27,21 +28,106 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("complete ZIP reads retained media independently of public CDN access", () => {
+  it("streams ordered originals and validates ZIP64 before returning a durable upload", async () => {
+    const clip = Buffer.from("original video bytes");
+    transport.stream.mockImplementation(async (_bucket, key) => ({
+      stream: Readable.from([key.endsWith(".mp4") ? clip : original]),
+    }));
+    let uploaded: Buffer | undefined;
+    let finishUpload: (() => void) | undefined;
+    const afterWrites = new Promise<void>(resolve => { finishUpload = resolve; });
+    let completeRead: (() => void) | undefined;
+    const finishedReading = new Promise<void>(resolve => { completeRead = resolve; });
+    transport.upload.mockImplementation(async (_bucket, _key, stream: Readable) => {
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      uploaded = Buffer.concat(chunks);
+      completeRead?.();
+      await afterWrites;
+    });
+    let settled = false;
+    const pending = uploadImagesZip("asset-insight-test", "previews/example.zip", [current, current], undefined, {
+      rawFiles: [{ url: "https://assetinsight.test/video.mp4", filename: "clip.mp4" }],
+    }).then(() => { settled = true; });
+    await finishedReading;
+    try {
+      expect(settled).toBe(false);
+      expect(uploaded!.includes(Buffer.from([0x50, 0x4b, 0x06, 0x06]))).toBe(true);
+      const zip = new PizZip(uploaded!);
+      expect(Object.keys(zip.files)).toEqual(["one.jpg", "one (2).jpg", "clip.mp4"]);
+      expect(zip.file("one (2).jpg")!.asNodeBuffer()).toEqual(original);
+      expect(zip.file("clip.mp4")!.asNodeBuffer()).toEqual(clip);
+    } finally {
+      finishUpload?.();
+      await pending;
+    }
+  });
+
+  it("stops on a truncated video after writing its first ZIP bytes", async () => {
+    const body = Readable.from([Buffer.from("partial")]);
+    transport.stream.mockResolvedValue({ stream: body, contentLength: 42 });
+    const chunks: Buffer[] = [];
+    const sink = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
+    await expect(writeImagesZip(sink, [], undefined, {
+      rawFiles: [{ url: current, filename: "clip.mp4" }],
+    })).rejects.toThrow("Failed to include video 1 in the media ZIP");
+    expect(body.destroyed).toBe(true);
+    expect(Buffer.concat(chunks).includes(Buffer.from([0x50, 0x4b, 0x05, 0x06]))).toBe(false);
+  });
+
+  it("streams a large original that exceeds the photo prefetch budget", async () => {
+    const exemplar = Buffer.alloc(256 * 1024, 0x9d);
+    const repetitions = 65;
+    const contentLength = exemplar.length * repetitions;
+    const probe = new PassThrough();
+    transport.stream.mockResolvedValueOnce({ stream: probe, contentLength });
+    transport.stream.mockResolvedValueOnce({
+      stream: Readable.from(Array(repetitions).fill(exemplar)), contentLength,
+    });
+    const chunks: Buffer[] = [];
+    const sink = new Writable({ write(chunk, _encoding, done) { chunks.push(chunk); done(); } });
+    await writeImagesZip(sink, [current]);
+    expect(probe.destroyed).toBe(true);
+    expect(transport.stream).toHaveBeenCalledTimes(2);
+    const exported = new PizZip(Buffer.concat(chunks)).file("one.jpg")!.asNodeBuffer();
+    expect(exported).toHaveLength(contentLength);
+    expect(exported.subarray(-exemplar.length)).toEqual(exemplar);
+  });
+
+  it("aborts a blocked upstream video read if R2 upload fails", async () => {
+    const uploadFailure = new Error("Fixture archive upload failed");
+    const source = new PassThrough();
+    let resolveReading: (() => void) | undefined;
+    const reading = new Promise<void>(resolve => { resolveReading = resolve; });
+    transport.stream.mockImplementation(async () => {
+      resolveReading?.();
+      return { stream: source };
+    });
+    transport.upload.mockImplementation(async () => {
+      await reading;
+      throw uploadFailure;
+    });
+    await expect(uploadImagesZip("asset-insight-test", "previews/example.zip", [], undefined, {
+      rawFiles: [{ url: current, filename: "clip.mp4" }],
+    })).rejects.toBe(uploadFailure);
+    expect(source.destroyed).toBe(true);
+  });
+
   it("reads an owned original directly when its public CDN refuses access", async () => {
     const zip = new PizZip(await generateImagesZip([current]));
     expect(zip.file("one.jpg")!.asNodeBuffer()).toEqual(original);
-    expect(transport.stream).toHaveBeenCalledWith("asset-insight-test", "photos/one.jpg", { timeoutMs: 30000 });
+    expect(transport.stream).toHaveBeenCalledWith("asset-insight-test", "photos/one.jpg", expect.objectContaining({ timeoutMs: 30000 }));
     expect(transport.get).not.toHaveBeenCalled();
   });
 
   it("keeps historical media in its own legacy bucket", async () => {
     await generateImagesZip(["https://images.sellsnap.test/photos/old.jpg"]);
-    expect(transport.stream).toHaveBeenCalledWith("sellsnap-test", "photos/old.jpg", { timeoutMs: 30000 });
+    expect(transport.stream).toHaveBeenCalledWith("sellsnap-test", "photos/old.jpg", expect.objectContaining({ timeoutMs: 30000 }));
   });
 
   it("preserves encoded object keys and ignores a public cache-version query", async () => {
     await generateImagesZip(["https://assetinsight.test/photos/lot%201.jpg?v=7"]);
-    expect(transport.stream).toHaveBeenCalledWith("asset-insight-test", "photos/lot 1.jpg", { timeoutMs: 30000 });
+    expect(transport.stream).toHaveBeenCalledWith("asset-insight-test", "photos/lot 1.jpg", expect.objectContaining({ timeoutMs: 30000 }));
   });
 
   it.each([
@@ -140,7 +226,7 @@ describe("complete ZIP reads retained media independently of public CDN access",
   it("copies owned video bytes too, and refuses an empty original", async () => {
     const zip = new PizZip(await generateImagesZip([], undefined, { rawFiles: [{ url: current, filename: "clip.mp4" }] }));
     expect(zip.file("clip.mp4")!.asNodeBuffer()).toEqual(original);
-    expect(transport.stream).toHaveBeenCalledWith("asset-insight-test", "photos/one.jpg", { timeoutMs: 120000 });
+    expect(transport.stream).toHaveBeenCalledWith("asset-insight-test", "photos/one.jpg", expect.objectContaining({ timeoutMs: 120000 }));
     transport.stream.mockResolvedValue({ stream: Readable.from([]) });
     await expect(generateImagesZip([], undefined, { rawFiles: [{ url: current, filename: "clip.mp4" }] })).rejects.toThrow("Failed to include video 1");
   });

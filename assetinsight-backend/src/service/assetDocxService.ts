@@ -6,7 +6,7 @@
  */
 import { generateMixedDocx } from "./docx/mixedDocxBuilder.js";
 import { projectAssetAppraisalValues } from "./assetAppraisalValueProjectionService.js";
-import { createSimpleHeadingDocx, prefetchImages, clearImageCache } from "./docx/builders/utils.js";
+import { createSimpleHeadingDocx, clearImageCache } from "./docx/builders/utils.js";
 import {
   buildNeutralCoverPhoto,
   COVER_TEMPLATE_PHOTO_SLOTS,
@@ -54,68 +54,12 @@ import {
  * - Uses GroupDocs cloud merge for reliable merging
  */
 
-/**
- * Collect all image URLs from report data for pre-fetching
- */
-function collectAllImageUrls(reportData: any): string[] {
-  const urls = new Set<string>();
-  
-  // Root image URLs
-  if (Array.isArray(reportData?.imageUrls)) {
-    for (const url of reportData.imageUrls) {
-      if (typeof url === 'string' && url) urls.add(url);
-    }
-  }
-  
-  // Lot images
-  const lots: any[] = Array.isArray(reportData?.lots) ? reportData.lots : [];
-  for (const lot of lots) {
-    // Main image
-    if (typeof lot?.image_url === 'string' && lot.image_url) {
-      urls.add(lot.image_url);
-    }
-    
-    // Image URLs array
-    if (Array.isArray(lot?.image_urls)) {
-      for (const url of lot.image_urls) {
-        if (typeof url === 'string' && url) urls.add(url);
-      }
-    }
-    
-    // Extra image URLs
-    if (Array.isArray(lot?.extra_image_urls)) {
-      for (const url of lot.extra_image_urls) {
-        if (typeof url === 'string' && url) urls.add(url);
-      }
-    }
-    
-    // Items within lot
-    if (Array.isArray(lot?.items)) {
-      for (const item of lot.items) {
-        if (typeof item?.image_url === 'string' && item.image_url) {
-          urls.add(item.image_url);
-        }
-      }
-    }
-  }
-  
-  return [...urls];
-}
-
 export async function generateAssetDocxFromReport(
   reportData: any
 ): Promise<Buffer> {
   reportData = projectAssetAppraisalValues(reportData);
   try {
     console.log("[AssetDOCX] Starting report generation");
-
-    // Step 0: Pre-fetch all images in parallel (major speed improvement for large reports)
-    console.log("[AssetDOCX] Pre-fetching images");
-    const allImageUrls = collectAllImageUrls(reportData);
-    if (allImageUrls.length > 0) {
-      await prefetchImages(allImageUrls);
-      console.log(`[AssetDOCX] Pre-fetched ${allImageUrls.length} images`);
-    }
 
     if (shouldUseGroupDocsMerge()) {
       try {

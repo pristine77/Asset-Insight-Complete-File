@@ -1,5 +1,7 @@
 import axios from "axios";
 import { Jimp } from "jimp";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { prepareBoundedReportJpeg, type ReportDocumentImageBudget } from "../../../utils/reportDocumentImageBudget.js";
 import { getPositiveIntEnv } from "../../../utils/concurrency.js";
 import {
   Paragraph,
@@ -26,12 +28,44 @@ const PARALLEL_CONCURRENCY = getPositiveIntEnv("REPORT_IMAGE_FETCH_CONCURRENCY",
 
 // Image cache for pre-fetched images (cleared after each report generation)
 const imageCache = new Map<string, Buffer | null>();
+const compactImages = new AsyncLocalStorage<{
+  budget: ReportDocumentImageBudget;
+  cache: Map<string, Buffer | null>;
+  bytes: number;
+}>();
+const MAX_COMPACT_CACHE_BYTES = 8 * 1024 * 1024;
+
+export function withCompactDocxImages<T>(budget: ReportDocumentImageBudget, run: () => Promise<T>): Promise<T> {
+  return compactImages.run({ budget, cache: new Map(), bytes: 0 }, run);
+}
+
+export function usesCompactDocxImages(): boolean {
+  return compactImages.getStore() !== undefined;
+}
+
+function cacheDocxImage(url: string, data: Buffer | null) {
+  const scope = compactImages.getStore();
+  if (!scope) return imageCache.set(url, data);
+  scope.bytes += (data?.length || 0) - (scope.cache.get(url)?.length || 0);
+  scope.cache.set(url, data);
+  while (scope.bytes > MAX_COMPACT_CACHE_BYTES || scope.cache.size > 1_000) {
+    const oldest = scope.cache.keys().next().value!;
+    scope.bytes -= scope.cache.get(oldest)?.length || 0;
+    scope.cache.delete(oldest);
+  }
+}
 
 /**
  * Clear the image cache (call after report generation completes)
  */
 export function clearImageCache(): void {
-  imageCache.clear();
+  const scope = compactImages.getStore();
+  if (scope) {
+    scope.cache.clear();
+    scope.bytes = 0;
+  } else {
+    imageCache.clear();
+  }
   console.log('[DOCX] Image cache cleared');
 }
 
@@ -39,7 +73,7 @@ export function clearImageCache(): void {
  * Get cached image count
  */
 export function getImageCacheSize(): number {
-  return imageCache.size;
+  return (compactImages.getStore()?.cache || imageCache).size;
 }
 
 export function formatDateUS(dateString?: string): string {
@@ -176,7 +210,8 @@ async function fetchAndCompressSingle(url: string): Promise<Buffer | null> {
       rawBuffer = fetched;
     }
     
-    return await compressImageForDocx(rawBuffer);
+    const budget = compactImages.getStore()?.budget;
+    return budget ? await prepareBoundedReportJpeg(rawBuffer, budget) : await compressImageForDocx(rawBuffer);
   } catch {
     return null;
   }
@@ -187,13 +222,14 @@ async function fetchAndCompressSingle(url: string): Promise<Buffer | null> {
  * Call this BEFORE generating DOCX to avoid sequential processing
  */
 export async function prefetchImages(urls: string[]): Promise<void> {
-  const uniqueUrls = [...new Set(urls.filter(u => u && !imageCache.has(u)))];
+  const scope = compactImages.getStore();
+  const cache = scope?.cache || imageCache;
+  const uniqueUrls = [...new Set(urls.filter(u => u && !cache.has(u)))];
   if (uniqueUrls.length === 0) {
-    console.log('[DOCX] All images already cached');
     return;
   }
   
-  console.log(`[DOCX] Pre-fetching ${uniqueUrls.length} images in parallel (concurrency: ${PARALLEL_CONCURRENCY})...`);
+  if (!scope) console.log(`[DOCX] Pre-fetching ${uniqueUrls.length} images in parallel (concurrency: ${PARALLEL_CONCURRENCY})...`);
   const startTime = Date.now();
   
   // Process in batches with concurrency limit
@@ -205,7 +241,7 @@ export async function prefetchImages(urls: string[]): Promise<void> {
     const results = await Promise.all(
       batch.map(async (url) => {
         const buffer = await fetchAndCompressSingle(url);
-        imageCache.set(url, buffer);
+        cacheDocxImage(url, buffer);
         return buffer !== null;
       })
     );
@@ -214,13 +250,15 @@ export async function prefetchImages(urls: string[]): Promise<void> {
     failed += results.filter(r => !r).length;
     
     // Progress log every 100 images
-    if (processed % 100 === 0 || processed === uniqueUrls.length) {
+    if (!scope && (processed % 100 === 0 || processed === uniqueUrls.length)) {
       console.log(`[DOCX] Pre-fetched ${processed}/${uniqueUrls.length} images...`);
     }
   }
   
-  const duration = ((Date.now() - startTime) / 1000).toFixed(1);
-  console.log(`[DOCX] ✅ Pre-fetch complete: ${processed - failed} success, ${failed} failed, ${duration}s`);
+  if (!scope) {
+    const duration = ((Date.now() - startTime) / 1000).toFixed(1);
+    console.log(`[DOCX] ✅ Pre-fetch complete: ${processed - failed} success, ${failed} failed, ${duration}s`);
+  }
 }
 
 /**
@@ -228,15 +266,16 @@ export async function prefetchImages(urls: string[]): Promise<void> {
  */
 export async function fetchImageBuffer(url?: string | null): Promise<Buffer | null> {
   if (!url) return null;
+  const cache = compactImages.getStore()?.cache || imageCache;
   
   // Check cache first
-  if (imageCache.has(url)) {
-    return imageCache.get(url) || null;
+  if (cache.has(url)) {
+    return cache.get(url) || null;
   }
   
   // Fallback to single fetch if not cached
   const buffer = await fetchAndCompressSingle(url);
-  imageCache.set(url, buffer);
+  cacheDocxImage(url, buffer);
   return buffer;
 }
 

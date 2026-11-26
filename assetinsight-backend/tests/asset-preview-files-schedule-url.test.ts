@@ -45,7 +45,7 @@ vi.mock("../src/service/auctioneerSpecSheetDocxService.js", () => ({
   generateAuctioneerSpecSheetDocxFromReport: generationMocks.specDocx,
 }));
 vi.mock("../src/jobs/assetReportJob/imagesZip.js", () => ({
-  generateImagesZip: generationMocks.imagesZip,
+  uploadImagesZip: generationMocks.imagesZip,
 }));
 vi.mock("../src/utils/r2Storage/r2Upload.js", async (importOriginal) => {
   const actual = await importOriginal<
@@ -89,7 +89,7 @@ beforeEach(async () => {
     .mockResolvedValue(Buffer.from("spec-docx"));
   generationMocks.imagesZip
     .mockReset()
-    .mockResolvedValue(Buffer.from("images-zip"));
+    .mockResolvedValue(undefined);
   generationMocks.upload
     .mockReset()
     .mockImplementation(async (_buffer, _type, _bucket, key) =>
@@ -338,7 +338,7 @@ describe.sequential("Asset preview file generation", () => {
       expect(merged.preview_data.lots.map((lot: any) => lot.video_urls)).toEqual([[clips[2]], [clips[0]]]);
       expect(String((await mergeAssetReports(input)).report._id)).toBe(String(merged._id));
       await runPreviewFilesJob(String(merged._id), { jobId: merged.job_id, targetStatus: "preview" });
-      const rawFiles = generationMocks.imagesZip.mock.calls.at(-1)?.[2]?.rawFiles;
+      const rawFiles = generationMocks.imagesZip.mock.calls.at(-1)?.[4]?.rawFiles;
       expect(rawFiles.map((entry: any) => entry.url)).toEqual([clips[2], clips[0], clips[1]]);
       expect(rawFiles[2].filename).toContain("Unassigned-Video.mov");
       expect(await AssetReport.countDocuments()).toBe(3);
@@ -414,7 +414,7 @@ describe.sequential("Asset preview file generation", () => {
       });
 
       expect(generationMocks.imagesZip).toHaveBeenCalledTimes(2);
-      for (const [urls, , options] of generationMocks.imagesZip.mock.calls) {
+      for (const [, , urls, , options] of generationMocks.imagesZip.mock.calls) {
         expect(urls).toEqual([imageUrl]);
         expect(options).toMatchObject({ watermark: false });
         expect(options.filenames).toHaveLength(1);
@@ -430,9 +430,11 @@ describe.sequential("Asset preview file generation", () => {
       expect(stored.videoUrls).toEqual([videoUrl]);
       expect(stored.preview_data.lots[0].video_urls).toEqual([videoUrl]);
       expect(stored.job_status).toBe("done");
-      expect(stored.preview_files.images).toBeTruthy();
+      const [firstArchive, latestArchive] = generationMocks.imagesZip.mock.calls.map(call => call[1]);
+      expect(latestArchive).not.toBe(firstArchive);
+      expect(stored.preview_files.images).toContain(`/${latestArchive}?v=`);
       expect(generationMocks.upload.mock.calls.every(
-        ([, contentType]) => !/^(image|video)\//.test(String(contentType)),
+        ([, contentType]) => contentType !== "application/zip" && !/^(image|video)\//.test(String(contentType)),
       )).toBe(true);
     },
   );

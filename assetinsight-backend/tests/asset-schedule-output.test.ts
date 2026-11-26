@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Document, Packer } from "docx";
 import PizZip from "pizzip";
 import fs from "node:fs/promises";
 import handlebars from "handlebars";
+import axios from "axios";
+import sharp from "sharp";
 import { buildScheduleRows } from "../src/service/assetSchedulePdfService.js";
 import { buildAssetScheduleSection } from "../src/service/docx/builders/assetScheduleSection.js";
 import { resolveAssetValuationCodes } from "../src/utils/assetValuationSelection.js";
 import { resolveSelectedAssetValuationMethods } from "../src/service/docx/builders/certificate.js";
+import { clearImageCache } from "../src/service/docx/builders/utils.js";
 
 const lot = {
   lot_number: "1", title: "(8) Chrome Bar Stools w/ USB-C",
@@ -22,6 +25,19 @@ const xmlFor = async (report: any) => {
 const headers = (xml: string) => [...xml.split("</w:tr>")[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]);
 
 describe("Asset Schedule A saved output authority", () => {
+  it("fetches and embeds the first and last photo without downloading unused originals", async () => {
+    const urls = ["first", "middle", "last"].map((name) => `https://images.example.test/${name}.jpg`);
+    const image = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } }).jpeg().toBuffer();
+    const fetch = vi.spyOn(axios, "get").mockResolvedValue({ data: image });
+    try {
+      const xml = await xmlFor({ imageUrls: urls, lots: [{ ...lot, image_indexes: [0, 1, 2] }] });
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([urls[0], urls[2]]);
+      expect(xml.match(/<w:drawing>/g)).toHaveLength(2);
+    } finally {
+      fetch.mockRestore();
+      clearImageCache();
+    }
+  });
   it("prints the exact saved Title under Description without rewriting source data", async () => {
     const report = { lots: [lot], valuation_methods: ["FML"] };
     const before = structuredClone(report);

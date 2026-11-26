@@ -15,10 +15,11 @@ import {
   convertInchesToTwip,
 } from "docx";
 import sharp from "sharp";
-import { buildScheduleRows } from "../../assetSchedulePdfService.js";
+import { buildScheduleRows, type AssetScheduleRow } from "../../assetSchedulePdfService.js";
 import { resolveAssetValuationCodes } from "../../../utils/assetValuationSelection.js";
 import { assetScheduleAmountWidth } from "../../../utils/assetScheduleAmountWidth.js";
-import { fetchImageBuffer } from "./utils.js";
+import { fetchImageBuffer, prefetchImages, usesCompactDocxImages, withCompactDocxImages } from "./utils.js";
+import { isLargeMergedReport, reportDocumentImageBudget } from "../../../utils/reportDocumentImageBudget.js";
 
 /**
  * Creates the landscape Schedule A table from the same canonical rows used by
@@ -145,25 +146,30 @@ async function buildScheduleImageRun(
     const metadata = await sharp(buffer).metadata();
     const size = fitImageInsideBox(metadata, maxWidth, maxHeight);
     return new ImageRun({
+      ...(usesCompactDocxImages() ? { type: "jpg" } : {}),
       data: buffer as any,
       transformation: size,
     } as any);
   } catch {
     return new ImageRun({
+      ...(usesCompactDocxImages() ? { type: "jpg" } : {}),
       data: buffer as any,
       transformation: { width: maxWidth, height: maxHeight },
     } as any);
   }
 }
 
-async function buildPictureGrid(imageUrls: string[], pictureWidth: number): Promise<Table | Paragraph> {
+function selectSchedulePhotoUrls(row: AssetScheduleRow): string[] {
   // Schedule A intentionally budgets at most two unique images per asset. The
   // capture workflow uses the first photo for the complete asset and the final
   // photo for its serial number, so keep those endpoints of the saved order.
-  const uniqueUrls = Array.from(new Set(imageUrls.filter(Boolean)));
-  const urls = uniqueUrls.length > 1
+  const uniqueUrls = Array.from(new Set((row.image_urls || [row.image_url || ""]).filter(Boolean)));
+  return uniqueUrls.length > 1
     ? [uniqueUrls[0], uniqueUrls[uniqueUrls.length - 1]]
     : uniqueUrls;
+}
+
+async function buildPictureGrid(urls: string[], pictureWidth: number): Promise<Table | Paragraph> {
   if (urls.length === 0) return bodyText("N/A", { alignment: AlignmentType.LEFT });
 
   const columnWidth = Math.floor(pictureWidth / 2);
@@ -218,6 +224,14 @@ export async function buildAssetScheduleSection(
   contentWidthTw = convertInchesToTwip(10)
 ): Promise<ScheduleBlock[]> {
   const scheduleRows = buildScheduleRows(reportData);
+  if (isLargeMergedReport(reportData)) {
+    const budget = reportDocumentImageBudget(scheduleRows.length * 2, 320);
+    return withCompactDocxImages(budget, () => buildScheduleTable(reportData, scheduleRows, contentWidthTw));
+  }
+  return buildScheduleTable(reportData, scheduleRows, contentWidthTw);
+}
+
+async function buildScheduleTable(reportData: any, scheduleRows: AssetScheduleRow[], contentWidthTw: number) {
   const valuationCodes = resolveAssetValuationCodes(reportData);
   const amountTexts = scheduleRows.flatMap((row) => row.valuations.map(({ value }) => value));
   const measureAmounts = (size: number) => amountTexts.reduce((widest, value) => Math.max(widest, assetScheduleAmountWidth(value, size / 2)), 0) * 20 + 110;
@@ -280,10 +294,12 @@ export async function buildAssetScheduleSection(
     }),
   ];
 
-  for (const row of scheduleRows) {
-    // Fetch sequentially by schedule row to retain deterministic output order;
-    // an unavailable image becomes N/A without invalidating the asset record.
-    const pictureGrid = await buildPictureGrid(row.image_urls || (row.image_url ? [row.image_url] : []), pictureWidth);
+  const prefetchRows = 16;
+  for (const [index, row] of scheduleRows.entries()) {
+    if (index % prefetchRows === 0) {
+      await prefetchImages(scheduleRows.slice(index, index + prefetchRows).flatMap(selectSchedulePhotoUrls));
+    }
+    const pictureGrid = await buildPictureGrid(selectSchedulePhotoUrls(row), pictureWidth);
     tableRows.push(
       new TableRow({
         cantSplit: true,

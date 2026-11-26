@@ -17,6 +17,8 @@ import { extractHourMeterReading } from "../utils/hourMeterReading.js";
 import { resolveCrLotDescription } from "../utils/crLotDescription.js";
 import { resolveAssetValuationCodes, valuationRecordCode, type AssetValuationCode } from "../utils/assetValuationSelection.js";
 import { assetScheduleAmountWidth } from "../utils/assetScheduleAmountWidth.js";
+import { buildPdfImageDataUrlMap } from "../utils/pdfImageDataUrls.js";
+import { isLargeMergedReport, reportDocumentImageBudget } from "../utils/reportDocumentImageBudget.js";
 import { projectAssetAppraisalValues } from "./assetAppraisalValueProjectionService.js";
 import {
   collectEffectiveAuctioneerManualSpecOverrides,
@@ -399,6 +401,20 @@ export async function generateAssetSchedulePdfFromReport(reportData: any): Promi
     const sanitizedData = cloneReportData(reportData);
     const currencyCode = String(sanitizedData?.currency || "CAD").toUpperCase();
     const scheduleRows = buildScheduleRows(sanitizedData);
+    if (isLargeMergedReport(sanitizedData)) {
+      // This table shows a single thumbnail per row. Limit decoding and
+      // embedding before loading the full table into one browser page.
+      const imageUrls = scheduleRows.flatMap((row) => row.image_url ? [row.image_url] : []);
+      const budget = reportDocumentImageBudget(imageUrls.length, 160, 16 * 1024 * 1024);
+      const images = await buildPdfImageDataUrlMap(imageUrls, {
+        maxEdgePx: budget.maxEdge,
+        maxImageBytes: budget.maxImageBytes,
+        renderedImageCount: imageUrls.length,
+      });
+      for (const row of scheduleRows) {
+        row.image_url = images.get(row.image_url || "");
+      }
+    }
 
     const valuationCount = resolveAssetValuationCodes(sanitizedData).length;
     // Letter paper minus the existing 6 mm side margins, in points.

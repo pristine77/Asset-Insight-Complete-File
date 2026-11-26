@@ -46,7 +46,7 @@ vi.mock("../src/service/auctioneerSpecSheetPdfService.js", async (original) => (
   ...await original<typeof import("../src/service/auctioneerSpecSheetPdfService.js")>(), generateAuctioneerSpecSheetPdfFromReport: vi.fn(async () => Buffer.from("pdf")),
 }));
 vi.mock("../src/service/auctioneerSpecSheetDocxService.js", () => ({ generateAuctioneerSpecSheetDocxFromReport: vi.fn(async () => Buffer.from("docx")) }));
-vi.mock("../src/jobs/assetReportJob/imagesZip.js", () => ({ generateImagesZip: mocks.zip }));
+vi.mock("../src/jobs/assetReportJob/imagesZip.js", () => ({ generateImagesZip: mocks.zip, uploadImagesZip: (_bucket, _key, ...args) => mocks.zip(...args) }));
 vi.mock("../src/service/assetOpenAIService.js", () => ({
   analyzeAssetImages: vi.fn(async () => ({ lots: [{ lot_number: "77", title: "Reviewed Truck", description: "Description", estimated_value: "CAD 1000", image_indexes: [0], categories: "Trucks" }] })),
   normalizeAssetAiLot: (lot: unknown) => lot,

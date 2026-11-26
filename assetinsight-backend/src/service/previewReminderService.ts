@@ -1,3 +1,4 @@
+import { storedAssetMergeField } from "../utils/largeAssetMergeLots.js";
 /**
  * Composes safe saved-preview guidance and delivers explicitly reviewed admin
  * messages through immutable receipts and a deterministic in-app inbox item.
@@ -363,6 +364,8 @@ export async function getAdminPreviewReminderDraft(reportId: string) {
 
 function reminderClaim(report: any) {
   const exact = (key: string) => ({ [key]: report[key] === undefined ? { $exists: false } : report[key] });
+  const storedPreview = storedAssetMergeField(report, "preview_data");
+  const storedLots = storedAssetMergeField(report, "lots");
   return { _id: report._id, user: identity(report.user),
     $and: [
       ...["updatedAt", "status", "job_id", "job_status", "job_error", "error_message", "preview_submitted_at", "approval_requested_at",
@@ -370,10 +373,10 @@ function reminderClaim(report: any) {
         "files_generating", "files_regenerating", "excel_regenerating", "files_regeneration_pending", "adminArchivedAt", "is_draft_preview", "preview_reminder_delivery_id",
         "artifact_publish_token", "artifact_publish_expires_at", "proposal_valuation_artifact_publish_token", "proposal_valuation_artifact_publish_expires_at",
         "proposal_valuation_regeneration_claim_token"].map(exact),
-      report.preview_data === undefined ? { preview_data: { $exists: false } }
-        : { $expr: { $eq: ["$preview_data", { $literal: report.preview_data }] } },
-      report.lots === undefined ? { lots: { $exists: false } }
-        : { $expr: { $eq: ["$lots", { $literal: report.lots }] } },
+      storedPreview === undefined ? { preview_data: { $exists: false } }
+        : { $expr: { $eq: ["$preview_data", { $literal: storedPreview }] } },
+      storedLots === undefined ? { lots: { $exists: false } }
+        : { $expr: { $eq: ["$lots", { $literal: storedLots }] } },
       { $or: [{ report_job_outbox: null }, { report_job_outbox: { $exists: false } }] },
     ] };
 }

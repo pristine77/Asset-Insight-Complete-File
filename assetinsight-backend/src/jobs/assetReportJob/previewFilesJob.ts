@@ -1,5 +1,7 @@
 import AssetReport from "../../models/asset.model.js";
 import { assertUniqueInitialLotNumbers } from "../../service/captureLotIdentity.js";
+import { assetPreviewFingerprint } from "../../utils/assetGenerationIdentity.js";
+import { isLargeMergedReport } from "../../utils/reportDocumentImageBudget.js";
 import { prepareReportYoutubeVideos } from "../../service/youtubeVideoService.js";
 import { generateAssetDocxFromReport } from "../../service/assetDocxService.js";
 import { generateAssetSchedulePdfFromReport } from "../../service/assetSchedulePdfService.js";
@@ -11,7 +13,7 @@ import { notifyUser } from "../../service/notificationService.js";
 import { sendEmail } from "../../utils/sendVerificationEmail.js";
 import { isReviewReportOwnerId } from "../../service/reviewReportPolicy.js";
 import { getR2PublicUrl } from "../../utils/r2Storage/r2Upload.js";
-import { generateImagesZip } from "./imagesZip.js";
+import { uploadImagesZip, type GenerateImagesZipOptions } from "./imagesZip.js";
 import { buildLotImageNameMaps, buildOrderedLotImageZipEntries } from "./imageNaming.js";
 import { buildAssetVideoZipInputs } from "./videos.js";
 import { normalizeLotsForReportOrdering } from "./lotOrdering.js";
@@ -47,6 +49,7 @@ import {
 import { restoreEditedLotFields } from "./restoreEditedLotFields.js";
 import { persistAssetGeneratedLots } from "../../service/assetGeneratedLotsPersistenceService.js";
 import {
+  buildAssetArchiveAttemptKey,
   buildImmutableAssetArtifactKey,
   stageAndPublishAssetArtifactBuffers,
 } from "../../service/assetArtifactBufferPublicationService.js";
@@ -416,8 +419,12 @@ async function uploadPreviewFiles(
     scheduleAPdfBuffer: Buffer;
     docxBuffer: Buffer;
     xlsxBuffer: Buffer;
-    imagesZip: Buffer;
-  }
+    imagesZip: {
+      urls: string[];
+      renameMap: Record<string, string>;
+      options: GenerateImagesZipOptions & { signal?: AbortSignal };
+    };
+  },
 ): Promise<ProposalValuationArtifactPublicationResult<void>> {
   const timestamp = publicUrlVersion;
   const artifactNames = buildReportArtifactFilenames({
@@ -442,8 +449,7 @@ async function uploadPreviewFiles(
       | "cr_docx"
       | "schedule_a_pdf"
       | "docx"
-      | "excel"
-      | "images";
+      | "excel";
     buffer: Buffer;
     contentType: string;
     key: string;
@@ -493,12 +499,6 @@ async function uploadPreviewFiles(
       contentType:
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       key: `previews/${xlsxFilename}`,
-    },
-    {
-      field: "images",
-      buffer: files.imagesZip,
-      contentType: "application/zip",
-      key: `previews/${imagesFilename}`,
     }
   );
 
@@ -517,6 +517,16 @@ async function uploadPreviewFiles(
       `${getR2PublicUrl(artifact.key)}?v=${timestamp}`,
     ])
   ) as Record<string, string>;
+
+  const bucket = process.env.R2_BUCKET_NAME;
+  if (!bucket) throw new Error("R2_BUCKET_NAME is required to save Asset files");
+  const archiveKey = buildAssetArchiveAttemptKey({
+    reportId, revision: proposalValuationRevision, baseKey: imagesFilename,
+  });
+  await assertOwned?.();
+  await uploadImagesZip(bucket, archiveKey, files.imagesZip.urls, files.imagesZip.renameMap, files.imagesZip.options);
+  await assertOwned?.();
+  previewFiles.images = `${getR2PublicUrl(archiveKey)}?v=${timestamp}`;
 
   console.log(
     `[PreviewFilesJob] Staging files for report ${reportId} at Proposal Valuation revision ${proposalValuationRevision}`
@@ -734,6 +744,15 @@ export async function runPreviewFilesJob(
     if (!report.preview_data) {
       throw new Error(`Report ${reportId} missing preview_data`);
     }
+    const packedMerge = (report as any).merge_lot_storage_version === 1;
+    if (packedMerge && (report as any).generation_progress?.previewFingerprint &&
+        (report as any).generation_progress.previewFingerprint !== assetPreviewFingerprint(report.preview_data)) {
+      throw new AssetPreviewFilesGenerationError(
+        "The saved merge preview changed during file generation. Review the preview before retrying.",
+        409,
+        "ASSET_QUEUE_HANDOFF_SNAPSHOT_MISMATCH"
+      );
+    }
     const proposalValuationGenerationRevision = Number(
       (report as any).proposal_valuation_revision || 0
     );
@@ -801,12 +820,16 @@ export async function runPreviewFilesJob(
       executionToken || undefined
     );
     let reportData = buildPreviewReportData(report, user, previewDataForJob);
-    await persistAssetGeneratedLots({
-      reportId,
-      lots: reportData.lots,
-      derivedPreviewData: previewDataForJob,
-      claimFilter: generationOwnershipFilter(generationToken, executionToken),
-    });
+    // The packed preview is the durable job's snapshot. Keep it intact so a
+    // restarted worker can build precisely the same lot and photo list.
+    if (!packedMerge) {
+      await persistAssetGeneratedLots({
+        reportId,
+        lots: reportData.lots,
+        derivedPreviewData: previewDataForJob,
+        claimFilter: generationOwnershipFilter(generationToken, executionToken),
+      });
+    }
     report.unmarkModified?.("lots");
     report.unmarkModified?.("preview_data");
 
@@ -922,6 +945,14 @@ export async function runPreviewFilesJob(
     let specPdfBuffer: Buffer | undefined;
     let crDocxBuffer: Buffer | undefined;
     try {
+      crDocxBuffer = await generateAuctioneerSpecSheetDocxFromReport(reportData);
+    } catch (crDocxError) {
+      console.error(
+        `[PreviewFilesJob] CR DOCX generation failed for report ${reportId}:`,
+        crDocxError
+      );
+    }
+    try {
       pdfBuffer = await generateAssetSchedulePdfFromReport(reportData);
     } catch (pdfError) {
       console.error(
@@ -930,19 +961,13 @@ export async function runPreviewFilesJob(
       );
     }
     try {
-      specPdfBuffer = await generateAuctioneerSpecSheetPdfFromReport(reportData);
+      specPdfBuffer = isLargeMergedReport(reportData) && reportData.bank_photos_enabled === true
+        ? scheduleAPdfBuffer
+        : await generateAuctioneerSpecSheetPdfFromReport(reportData);
     } catch (specPdfError) {
       console.error(
         `[PreviewFilesJob] CR generation failed for report ${reportId}:`,
         specPdfError
-      );
-    }
-    try {
-      crDocxBuffer = await generateAuctioneerSpecSheetDocxFromReport(reportData);
-    } catch (crDocxError) {
-      console.error(
-        `[PreviewFilesJob] CR DOCX generation failed for report ${reportId}:`,
-        crDocxError
       );
     }
 
@@ -957,10 +982,10 @@ export async function runPreviewFilesJob(
       (report as any)?.details?.enhance_images === true ||
       (report as any)?.preview_data?.enhance_images === true;
     const zipInputs = buildPreviewZipInputs(report, reportData);
-    const imagesZip = await generateImagesZip(
-      zipInputs.imageUrls,
-      buildPreviewRenameMap(report, reportData),
-      {
+    const imagesZip = {
+      urls: zipInputs.imageUrls,
+      renameMap: buildPreviewRenameMap(report, reportData),
+      options: {
         optimizeSize: true,
         maxSizeKB: 500,
         enhance: shouldEnhance,
@@ -969,8 +994,9 @@ export async function runPreviewFilesJob(
         watermark: false,
         filenames: zipInputs.filenames,
         rawFiles: buildAssetVideoZipInputs(reportData.lots, report.videoUrls),
-      }
-    );
+        signal: executionContext?.signal,
+      },
+    };
 
     const latestProposalValuation = await AssetReport.findById(reportId)
       .select("proposal_valuation_revision")

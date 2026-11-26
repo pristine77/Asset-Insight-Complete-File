@@ -684,6 +684,47 @@ export const createR2StreamingUpload = (input: {
   };
 };
 
+/** Stream an immutable ZIP when its compressed length is not yet known. */
+export async function uploadR2ArchiveStream(bucketName: string, key: string, body: Readable): Promise<void> {
+  getCurrentR2StorageTargetForWrite(bucketName);
+  assertCanonicalR2ObjectKey(key);
+  let bytes = 0;
+  let bodyComplete = false;
+  const countedBody = Readable.from((async function* () {
+    for await (const chunk of body) {
+      bytes += chunk.length;
+      yield chunk;
+    }
+    bodyComplete = true;
+  })(), { objectMode: false });
+  const upload = new Upload({
+    client: s3,
+    params: { Bucket: bucketName, Key: key, Body: countedBody, ContentType: "application/zip" },
+    // One part in flight. Larger parts leave room under the 10,000-part
+    // ceiling for full-resolution originals and long videos in big merges.
+    queueSize: 1,
+    partSize: 128 * 1024 * 1024,
+    // The catch below owns cleanup for both part and completion failures.
+    leavePartsOnError: true,
+  });
+  try {
+    await upload.done();
+  } catch (error) {
+    // R2 may commit the object and lose the final response. This key belongs
+    // exclusively to this attempt, so its full length is a durable receipt.
+    if (bodyComplete && bytes > 0 && await r2ObjectMatchesSize(bucketName, key, bytes)) return;
+    // CompleteMultipartUpload failures are outside the SDK's part cleanup.
+    // This attempt owns its key, so aborting its parts cannot affect a retry.
+    if (upload.uploadId) {
+      await s3.send(new AbortMultipartUploadCommand({ Bucket: bucketName, Key: key, UploadId: upload.uploadId }))
+        .catch(() => undefined);
+    }
+    throw error;
+  } finally {
+    countedBody.destroy();
+  }
+}
+
 export const createR2PresignedPutUrl = async (
   bucketName: string,
   key: string,
@@ -839,16 +880,18 @@ export type R2ObjectStream = {
 export const getR2ObjectStream = async (
   bucketName: string,
   key: string,
-  options: { timeoutMs?: number; ifMatch?: string } = {}
+  options: { timeoutMs?: number; ifMatch?: string; signal?: AbortSignal } = {}
 ): Promise<R2ObjectStream> => {
   validateR2ObjectKeyForRead(bucketName, key);
+  const timeout = options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
+  const signal = timeout && options.signal ? AbortSignal.any([timeout, options.signal]) : timeout || options.signal;
   const result = await s3.send(
     new GetObjectCommand({
       Bucket: bucketName,
       Key: key,
       ...(options.ifMatch ? { IfMatch: options.ifMatch } : {}),
     }),
-    options.timeoutMs ? { abortSignal: AbortSignal.timeout(options.timeoutMs) } : undefined
+    signal ? { abortSignal: signal } : undefined
   );
   const body: any = result.Body;
   let stream: Readable;

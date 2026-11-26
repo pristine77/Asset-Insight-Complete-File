@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createLotPhotoResolver, firstReportImageManifest } from "../src/utils/lotPhotoOrder.js";
-import { buildOrderedLotImageZipEntries } from "../src/jobs/assetReportJob/imageNaming.js";
+import {
+  buildOrderedLotImageZipEntries,
+  buildOrderedLotVideoZipEntries,
+} from "../src/jobs/assetReportJob/imageNaming.js";
 import { collectPublicApiLotImageSources, collectPublicApiReportImageSources } from "../src/service/publicApiImagePayloadService.js";
 import { collectAuctioneer2ResyncPhotoUrls } from "../src/service/auctioneer2PhotoResyncService.js";
 
@@ -98,12 +101,56 @@ describe("saved lot photo identity and order", () => {
     expect(collectPublicApiReportImageSources({ imageUrls: globals, deleted_image_indexes }, [lot]).map((entry) => entry.url)).toEqual(globals);
   });
 
-  it("resolves a 5,000-photo fixture with stable group boundaries", () => {
-    const globals = Array.from({ length: 5000 }, (_, index) => photo(index));
-    const lots = Array.from({ length: 100 }, (_, lotIndex) => ({ lot_number: lotIndex + 1, image_urls: globals.slice(lotIndex * 50, (lotIndex + 1) * 50), image_indexes: Array.from({ length: 50 }, (_, index) => lotIndex * 50 + index) }));
+  it("keeps 50,000 archive photos from 5,000 lots in the same filename and capture order", () => {
+    const globals = Array.from({ length: 50_000 }, (_, index) => photo(index));
+    const lots = Array.from({ length: 5_000 }, (_, lotIndex) => ({
+      lot_number: lotIndex + 1,
+      image_urls: globals.slice(lotIndex * 10, (lotIndex + 1) * 10),
+      image_indexes: Array.from({ length: 10 }, (_, index) => lotIndex * 10 + index),
+    }));
     const entries = buildOrderedLotImageZipEntries(lots, globals);
-    expect(entries).toHaveLength(5000);
+    expect(entries).toHaveLength(50_000);
     expect(entries.map((entry) => entry.url)).toEqual(globals);
-    expect(entries.every((entry, index) => entry.lotIndex === Math.floor(index / 50) && entry.photoIndex === index % 50 + 1)).toBe(true);
+    expect(entries.every((entry, index) => entry.lotIndex === Math.floor(index / 10) && entry.photoIndex === index % 10 + 1)).toBe(true);
+    const filenames = entries.map((entry) => entry.filename);
+    expect(new Set(filenames).size).toBe(entries.length);
+    expect([...filenames].sort()).toEqual(filenames);
+    expect(filenames[0]).toMatch(/^Lot-0001_Photo-001_/);
+    expect(filenames.at(-1)).toMatch(/^Lot-5000_Photo-010_/);
+  });
+
+  it("keeps a large lot's own photo numbers sortable and legacy small numbers unchanged", () => {
+    const largeLotPhotos = Array.from({ length: 1_001 }, (_, index) => photo(index));
+    const smallLotPhotos = [photo("small")];
+    const photos = [...largeLotPhotos, ...smallLotPhotos];
+    const filenames = buildOrderedLotImageZipEntries([
+      { lot_number: 1, image_urls: largeLotPhotos },
+      { lot_number: 2, image_urls: smallLotPhotos },
+    ], photos).map((entry) => entry.filename);
+    expect(filenames[0]).toBe("Lot-001_Photo-0001_Lot 1.jpg");
+    expect(filenames[1000]).toBe("Lot-001_Photo-1001_Lot 1.jpg");
+    expect(filenames[1001]).toBe("Lot-002_Photo-001_Lot 2.jpg");
+    expect([...filenames].sort()).toEqual(filenames);
+  });
+
+  it("includes the unassigned media group in the sortable lot width", () => {
+    const assignedImage = photo("assigned");
+    const unassignedImage = photo("unassigned");
+    const assignedVideo = "https://assetinsight.test/videos/assigned.mp4";
+    const unassignedVideo = "https://assetinsight.test/videos/unassigned.mov";
+    const lots = Array.from({ length: 999 }, (_, i) => ({
+      lot_number: i + 1,
+      ...(i === 998 ? { image_urls: [assignedImage], video_urls: [assignedVideo] } : {}),
+    }));
+    const images = buildOrderedLotImageZipEntries(lots, [assignedImage, unassignedImage]);
+    const videos = buildOrderedLotVideoZipEntries(lots, [assignedVideo, unassignedVideo]);
+    expect(images.map((entry) => entry.filename)).toEqual([
+      "Lot-0999_Photo-001_Lot 999.jpg",
+      "Lot-1000_Photo-001_Unassigned-Image.jpg",
+    ]);
+    expect(videos.map((entry) => entry.filename)).toEqual([
+      "Lot-0999_Video-001_Lot 999.mp4",
+      "Lot-1000_Video-001_Unassigned-Video.mov",
+    ]);
   });
 });

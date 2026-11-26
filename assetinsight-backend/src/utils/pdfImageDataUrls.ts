@@ -1,6 +1,7 @@
 import axios from "axios";
 import sharp from "sharp";
 import { getPositiveIntEnv, mapWithConcurrency } from "./concurrency.js";
+import { prepareBoundedReportJpeg } from "./reportDocumentImageBudget.js";
 
 const DEFAULT_FETCH_CONCURRENCY = 4;
 const HARD_MAX_FETCH_CONCURRENCY = 6;
@@ -18,6 +19,7 @@ const MAX_INPUT_PIXELS = 80_000_000;
 
 type PdfImagePreparationOptions = {
   maxEdge: number;
+  maxImageBytes?: number;
   quality: number;
   timeout: number;
 };
@@ -76,7 +78,9 @@ async function preparePdfImageDataUrl(
   input: Buffer,
   options: PdfImagePreparationOptions
 ): Promise<PreparedPdfImage> {
-  const prepared = await sharp(input, {
+  const prepared = options.maxImageBytes
+    ? await prepareBoundedReportJpeg(input, { maxEdge: options.maxEdge, maxImageBytes: options.maxImageBytes }, options.quality)
+    : await sharp(input, {
     failOn: "none",
     limitInputPixels: MAX_INPUT_PIXELS,
   })
@@ -136,6 +140,7 @@ export async function buildPdfImageDataUrlMap(
     renderedOccurrencesByUrl?: ReadonlyMap<string, number>;
     maxEdgePx?: number;
     jpegQuality?: number;
+    maxImageBytes?: number;
     maxEncodedBytes?: number;
   } = {}
 ): Promise<Map<string, string>> {
@@ -206,7 +211,7 @@ export async function buildPdfImageDataUrlMap(
   );
   const startedAt = Date.now();
   const values = await mapWithConcurrency(uniqueUrls, concurrency, (url) =>
-    fetchPdfImageDataUrl(url, { maxEdge, quality, timeout })
+    fetchPdfImageDataUrl(url, { maxEdge, quality, timeout, maxImageBytes: options.maxImageBytes })
   );
   const mapped = new Map<string, string>();
   // Charge repeated DOM occurrences because the same data URL can appear in a

@@ -2,6 +2,14 @@ import { DEFAULT_WATERMARK_IMAGES } from "../utils/photoWatermarkPolicy.js";
 import mongoose, { Schema, Document } from "mongoose";
 import { attachReportImageDeletionHooks } from "../utils/reportImageDeletionPlugin.js";
 import { normalizeReportContractKey } from "../utils/reportContractIdentity.js";
+import { assetPreviewFingerprint } from "../utils/assetGenerationIdentity.js";
+import {
+  compactLargeAssetMergePreview,
+  expandLargeAssetMergeLots,
+  LARGE_ASSET_MERGE_BSON_BUDGET,
+  LARGE_ASSET_MERGE_MAX_IMAGES,
+  PACKED_MERGE_LOTS_FIELD,
+} from "../utils/largeAssetMergeLots.js";
 
 export type AssetGroupingMode =
   | "single_lot"
@@ -203,6 +211,7 @@ export interface IAssetReport extends Document {
   source_draft_revision?: number;
   contract_key?: string;
   is_merged_report?: boolean;
+  merge_lot_storage_version?: number;
   merged_from_report_ids?: mongoose.Schema.Types.ObjectId[];
   merge_primary_report_id?: mongoose.Schema.Types.ObjectId | null;
   merge_request_id?: string;
@@ -419,6 +428,7 @@ const AssetReportSchema: Schema<IAssetReport> = new Schema(
       required: true,
     },
     preview_data: { type: Schema.Types.Mixed },
+    merge_lot_storage_version: { type: Number, enum: [1] },
     proposal_valuation_revision: { type: Number, default: 0 },
     proposal_valuation_evaluators: {
       type: [
@@ -644,6 +654,86 @@ AssetReportSchema.pre("validate", function normalizeContractKey() {
 });
 
 attachReportImageDeletionHooks(AssetReportSchema, "asset");
+
+// Store large merges with one full lot snapshot and queryable preview
+// summaries, avoiding a second full lot array in the Mongo record.
+AssetReportSchema.pre("init", function expandStoredMerge(raw: any) {
+  expandLargeAssetMergeLots(raw);
+});
+
+AssetReportSchema.post(["find", "findOne", "findOneAndUpdate"], function expandLeanMerge(result: any) {
+  if (!this.mongooseOptions().lean) return;
+  for (const row of Array.isArray(result) ? result : [result]) {
+    expandLargeAssetMergeLots(row, true);
+  }
+});
+
+AssetReportSchema.pre("save", function compactStoredMerge() {
+  const report: any = this;
+  const preview = report.preview_data;
+  const previewModified = report.isModified("preview_data");
+  // A packed snapshot is a server-owned storage field, even on older reports.
+  if (previewModified && preview && Object.prototype.hasOwnProperty.call(preview, PACKED_MERGE_LOTS_FIELD)) {
+    delete preview[PACKED_MERGE_LOTS_FIELD];
+  }
+  if (report.merge_lot_storage_version !== 1) return;
+  const rootModified = report.isModified("lots") ||
+    (previewModified && Array.isArray(preview?.lots) && report.isSelected("lots"));
+  if (report.imageUrls?.length > LARGE_ASSET_MERGE_MAX_IMAGES) {
+    throw Object.assign(new Error("An Asset merge can contain up to 50,000 photos."), {
+      statusCode: 413, code: "ASSET_MERGE_LIMIT_EXCEEDED",
+    });
+  }
+  if (!rootModified && !previewModified) return;
+
+  const previewLots = preview?.lots;
+  const rootLots = previewModified && Array.isArray(previewLots) ? previewLots : report.lots;
+  const compactPreview = previewModified && Array.isArray(previewLots)
+    ? compactLargeAssetMergePreview(preview)
+    : undefined;
+  report.$locals.largeMergeSaveSnapshot = {
+    ...(compactPreview ? { preview_data: preview } : {}),
+    ...(rootModified ? { lots: rootLots } : {}),
+  };
+  if (compactPreview) report.set("preview_data", compactPreview);
+  if (rootModified) report.set("lots", []);
+  const stored = compactPreview ? report.toObject() : undefined;
+  if (stored && (report.isNew || report.isModified("job_id")) && report.job_status === "queued") {
+    // Use the minimized document, so empty fields that Mongoose omits cannot
+    // invalidate the snapshot when the worker or a queue retry loads it.
+    const savedPreview = mongoose.mongo.BSON.deserialize(
+      mongoose.mongo.BSON.serialize({ preview_data: stored.preview_data })
+    );
+    expandLargeAssetMergeLots(savedPreview);
+    report.set("generation_progress", {
+      ...report.generation_progress,
+      previewFingerprint: assetPreviewFingerprint(savedPreview.preview_data),
+    });
+  }
+  if (stored && mongoose.mongo.BSON.calculateObjectSize(stored) > LARGE_ASSET_MERGE_BSON_BUDGET) {
+    throw Object.assign(new Error("This merge contains too much lot metadata to save safely."), {
+      statusCode: 413, code: "ASSET_MERGE_METADATA_LIMIT_EXCEEDED",
+    });
+  }
+});
+
+function restoreLargeMergeSaveSnapshot(report: any, failed: boolean) {
+  const snapshot = report?.$locals?.largeMergeSaveSnapshot;
+  if (!snapshot) return;
+  delete report.$locals.largeMergeSaveSnapshot;
+  for (const [field, value] of Object.entries(snapshot)) {
+    report.set(field, value);
+    if (!failed) report.unmarkModified(field);
+  }
+}
+
+AssetReportSchema.post("save", function restoreStoredMerge(report: any) {
+  restoreLargeMergeSaveSnapshot(report, false);
+});
+AssetReportSchema.post("save", function restoreUnsuccessfulMerge(error: Error, report: any, next: (error?: Error) => void) {
+  restoreLargeMergeSaveSnapshot(report, true);
+  next(error);
+});
 
 AssetReportSchema.index({ status: 1, createdAt: -1 });
 AssetReportSchema.index({ user: 1, createdAt: -1 });

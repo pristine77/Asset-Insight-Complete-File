@@ -1,3 +1,5 @@
+import { assetPreviewQueueSnapshot } from "./assetPreviewFilesHandoffService.js";
+import { compactLargeAssetMergePreview, storedAssetMergeField } from "../utils/largeAssetMergeLots.js";
 import { createHash, randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import AssetReport from "../models/asset.model.js";
@@ -111,8 +113,9 @@ function exactSavedValue(report: any, key: string) {
   // Timestamps have millisecond resolution; two saves can share updatedAt.
   // $literal avoids interpreting uploaded strings/keys as query operators and
   // compares the raw lean BSON snapshot without Mongoose subdocument defaults.
-  return report[key] === undefined ? { [key]: { $exists: false } } :
-    { $expr: { $eq: [`$${key}`, { $literal: report[key] }] } };
+  const value = key === "preview_data" || key === "lots" ? storedAssetMergeField(report, key) : report[key];
+  return value === undefined ? { [key]: { $exists: false } } :
+    { $expr: { $eq: [`$${key}`, { $literal: value }] } };
 }
 
 function claimFilter(kind: Kind, report: any) {
@@ -183,7 +186,7 @@ async function queueSavedFiles(kind: Kind, report: any, mode: Mode, actorId?: st
   const targetStatus = kind === "asset" && approver ? "pending_approval" : "approved";
   const jobId = `${kind === "asset" ? "asset" : "ll"}-recovery-${randomUUID()}`;
   const outbox = kind === "asset" ? buildAssetPreviewFilesJobOutbox(reportId, {
-    previewDataSnapshot: preview, generationToken: jobId, targetStatus,
+    previewDataSnapshot: assetPreviewQueueSnapshot(report, preview), generationToken: jobId, targetStatus,
   }) : buildLotListingFilesJobOutbox({ listingId: reportId,
     user: { id: ownerId(report), email: user.email || "", name: user.username || undefined },
     generationToken: jobId, jobId, previewDataSnapshot: preview }, "approved");
@@ -191,7 +194,10 @@ async function queueSavedFiles(kind: Kind, report: any, mode: Mode, actorId?: st
   const audit = { mode, sourceRevision, jobId, previousJobId: report.job_id || null,
     actorId: actorId || null, createdAt: now };
   const set: Record<string, any> = {
-    preview_data: preview, status: kind === "asset" && alreadyApproved ? "approved" : "processing",
+    preview_data: kind === "asset" && report.merge_lot_storage_version === 1
+      ? compactLargeAssetMergePreview(preview)
+      : preview,
+    status: kind === "asset" && alreadyApproved ? "approved" : "processing",
     files_generating: true, files_regenerating: true, job_id: jobId, job_status: "queued", queued_at: now,
     generation_target_status: targetStatus, report_job_outbox: outbox, report_recovery: audit,
     generation_progress: { stage: "queued", progressPercent: 0, previousStatus: report.status,

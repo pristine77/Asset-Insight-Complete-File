@@ -66,7 +66,7 @@ import {
   createAssetPreviewFilesGenerationToken,
   reconcileAssetPreviewFilesQueueFailure,
 } from "../service/assetPreviewFilesGenerationService.js";
-import { ensureActiveAssetPreviewFilesHandoff } from "../service/assetPreviewFilesHandoffService.js";
+import { assetPreviewQueueSnapshot, ensureActiveAssetPreviewFilesHandoff } from "../service/assetPreviewFilesHandoffService.js";
 import {
   isLotListingArtifactPublicationLive,
   lotListingArtifactPublicationAvailableCondition,
@@ -1169,7 +1169,7 @@ export const resubmitAssignedAssetApprovalPreview = async (req: any, res: Respon
         : undefined;
     const assignedAssetQueueBaseOptions = assetGenerationToken
       ? {
-          previewDataSnapshot: clonePlain(normalized.data),
+          previewDataSnapshot: assetPreviewQueueSnapshot(report, normalized.data),
           approveAfterGeneration: true,
           targetStatus: "approved" as const,
           jobId: assetGenerationToken,

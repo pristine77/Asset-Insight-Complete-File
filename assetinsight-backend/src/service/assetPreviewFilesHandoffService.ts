@@ -18,6 +18,13 @@ function clonePlain<T>(value: T): T {
   return value ? JSON.parse(JSON.stringify(value)) : value;
 }
 
+export function assetPreviewQueueSnapshot(report: any, preview = report?.preview_data) {
+  // A packed merge already owns an exact snapshot on the report. Copying
+  // thousands of unpacked lots into the embedded outbox exceeds the document
+  // budget and prevents users from saving or submitting the merge.
+  return report?.merge_lot_storage_version === 1 ? undefined : clonePlain(preview);
+}
+
 function handoffError(
   message: string,
   code: string,
@@ -101,16 +108,18 @@ function assertPersistedSnapshotIdentityIfPresent(input: {
   const currentFingerprint = assetPreviewFingerprint(
     input.report?.preview_data || {}
   );
-  const snapshotFingerprint = assetPreviewFingerprint(snapshot || {});
+  const persistedMergeSnapshot =
+    input.report?.merge_lot_storage_version === 1 && snapshot === undefined;
+  const snapshotMatches = persistedMergeSnapshot || (
+    typeof snapshot === "object" && snapshot !== null && !Array.isArray(snapshot) &&
+    assetPreviewFingerprint(snapshot) === expectedFingerprint
+  );
   const valid =
-    typeof snapshot === "object" &&
-    snapshot !== null &&
-    !Array.isArray(snapshot) &&
+    snapshotMatches &&
     String(input.request?.targetStatus || "") === targetStatus &&
     String(input.request?.payload?.targetStatus || "") === targetStatus &&
     Boolean(input.request?.payload?.approveAfterGeneration) ===
       expectedApproveAfterGeneration(input.report, targetStatus) &&
-    snapshotFingerprint === expectedFingerprint &&
     currentFingerprint === expectedFingerprint;
   if (!valid) {
     throw handoffError(
@@ -226,7 +235,8 @@ export async function ensureActiveAssetPreviewFilesHandoff(report: any) {
   const targetStatus = requireGenerationTarget(current);
   requireRecoverableCurrentSnapshot(current);
   const queueOptions: AssetPreviewFilesOptions = {
-    previewDataSnapshot: clonePlain(
+    previewDataSnapshot: assetPreviewQueueSnapshot(
+      current,
       current.preview_data || report?.preview_data || {}
     ),
     approveAfterGeneration: expectedApproveAfterGeneration(

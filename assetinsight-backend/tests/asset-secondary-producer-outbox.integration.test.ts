@@ -16,6 +16,10 @@ import { buildAssetPreviewFilesJobOutbox } from "../src/jobs/assetReportJob.js";
 import { mergeAssetReports } from "../src/service/assetReportMergeService.js";
 import { queueAssetScheduleSheetRegeneration } from "../src/service/assetScheduleSheetRegenerationService.js";
 import { ensureReportJobOutbox } from "../src/utils/reportJobMongoQueue.js";
+import { createHash } from "node:crypto";
+import { PACKED_MERGE_LOTS_FIELD, storedAssetMergeField } from "../src/utils/largeAssetMergeLots.js";
+import { ensureActiveAssetPreviewFilesHandoff } from "../src/service/assetPreviewFilesHandoffService.js";
+import { assetPreviewFingerprint } from "../src/utils/assetGenerationIdentity.js";
 
 let mongo: MongoMemoryServer;
 let previousQueueBackend: string | undefined;
@@ -82,6 +86,83 @@ async function makeMergeSource(input: {
 }
 
 describe.sequential("secondary Asset report-job producers", () => {
+  it("persists and reloads a 5,000-lot, 50,000-photo merge and its file handoff", async () => {
+    const owner = new mongoose.Types.ObjectId();
+    const contractNo = "MERGE-LARGE-CAPACITY";
+    const digest = (id: number) => createHash("sha256").update(String(id)).digest("hex");
+    const sources = [];
+    for (let source = 0; source < 8; source++) {
+      const images: string[] = [];
+      const lots = [];
+      for (let index = 0; index < 625; index++) {
+        const number = source * 625 + index + 1;
+        const urls = Array.from({ length: 10 }, (_, image) => {
+          const checksum = digest(number * 10 + image);
+          return `https://assetinsight.pro/uploads/report-sessions/asset/${digest(source).slice(0, 24)}/${String(index * 10 + image).padStart(5, "0")}-${checksum.slice(0, 36)}-lot-${number}-photo-${checksum.slice(37, 57)}.jpg`;
+        });
+        const imageIndexes = urls.map((_, index) => images.length + index);
+        images.push(...urls);
+        lots.push({
+          ...sourceLot(String(number)),
+          description: `Inspection notes ${digest(number)} ${digest(number + 5_000)}`,
+          details: `Saved appraisal details ${digest(number + 10_000)}`,
+          damage_analysis: `Appraiser notes ${digest(number + 15_000)}`,
+          condition_report_specs: { Serial: digest(number).slice(0, 16), Details: digest(number + 100_000) },
+          analysis_metadata: { evidence: digest(number + 200_000), source_review: digest(number + 300_000) },
+          image_indexes: imageIndexes.slice(0, 8),
+          image_urls: urls.slice(0, 8),
+          image_url: urls[0],
+          extra_image_indexes: imageIndexes.slice(8),
+          extra_image_urls: urls.slice(8),
+        });
+      }
+      sources.push(await AssetReport.create({
+        user: owner, grouping_mode: "mixed", status: "preview", job_status: "done",
+        contract_no: contractNo, imageUrls: images, lots,
+        preview_data: { contract_no: contractNo, lots },
+      }));
+    }
+    const result = await mergeAssetReports({
+      userId: String(owner), sourceReportIds: sources.map((row) => String(row._id)),
+      primaryReportId: String(sources[0]._id), mergeRequestId: "capacity-5000-50000",
+    });
+    const id = result.report._id;
+    const raw = await AssetReport.collection.findOne({ _id: id });
+    expect(raw?.merge_lot_storage_version).toBe(1);
+    expect(mongoose.mongo.BSON.calculateObjectSize(raw!)).toBeLessThan(15 * 1024 * 1024);
+    expect((raw?.preview_data as any)[PACKED_MERGE_LOTS_FIELD]._bsontype).toBe("Binary");
+    const loaded = await AssetReport.findById(id).lean();
+    expect(loaded?.imageUrls).toHaveLength(50_000);
+    const rows = (loaded?.preview_data as any).lots;
+    expect(rows).toHaveLength(5_000);
+    expect(rows[0].image_urls).toHaveLength(8);
+    expect(rows[4999].extra_image_urls[1]).toBe(loaded?.imageUrls[49_999]);
+    expect(rows[4999].analysis_metadata.evidence).toBe(digest(205_000));
+    expect(loaded?.preview_data).not.toHaveProperty(PACKED_MERGE_LOTS_FIELD);
+    expect(storedAssetMergeField(loaded, "preview_data")).toEqual(raw?.preview_data);
+    const job = await ReportJob.findOne({ reportId: String(id), type: "asset-preview-files" }).lean();
+    expect(job?.payload).not.toHaveProperty("previewDataSnapshot");
+    expect(job?.targetStatus).toBe("preview");
+    expect(job?.payload?.targetStatus).toBe("preview");
+    expect(loaded?.generation_progress?.previewFingerprint).toBe(assetPreviewFingerprint(loaded?.preview_data));
+    await ensureActiveAssetPreviewFilesHandoff(loaded);
+    expect(await ReportJob.countDocuments({ reportId: String(id), type: "asset-preview-files" })).toBe(1);
+    const updated = await AssetReport.findById(id);
+    const editedPreview: any = updated!.preview_data;
+    editedPreview.lots[4999].description = "Edited last lot";
+    updated!.markModified("preview_data");
+    await updated!.save();
+    expect((updated!.preview_data as any).lots[4999].description).toBe("Edited last lot");
+    expect(updated!.isModified("preview_data")).toBe(false);
+    const after = await AssetReport.findById(id).lean();
+    expect((after?.preview_data as any).lots[4999]).toMatchObject({
+      description: "Edited last lot", extra_image_urls: [loaded?.imageUrls[49_998], loaded?.imageUrls[49_999]],
+    });
+    await expect(ensureActiveAssetPreviewFilesHandoff(after)).rejects.toMatchObject({
+      code: "ASSET_QUEUE_HANDOFF_IDENTITY_MISMATCH",
+    });
+  });
+
   it("coalesces concurrent identical merges into one report and one file job", async () => {
     const ownerId = new mongoose.Types.ObjectId();
     const [first, second] = await Promise.all([

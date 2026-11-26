@@ -1,3 +1,4 @@
+import { storedAssetMergeField } from "../utils/largeAssetMergeLots.js";
 /**
  * Administrative preview queue for incomplete and pre-submission reports.
  *
@@ -1105,9 +1106,12 @@ function transferAtomicMatch(
   kind: "asset" | "lotListing"
 ): Record<string, unknown> {
   const exactField = (key: string) => ({ [key]: current[key] === undefined ? { $exists: false } : current[key] });
-  const exactSavedValue = (key: string) => current[key] === undefined
-    ? { [key]: { $exists: false } }
-    : { $expr: { $eq: [`$${key}`, { $literal: current[key] }] } };
+  const exactSavedValue = (key: "preview_data" | "lots") => {
+    const value = storedAssetMergeField(current, key);
+    return value === undefined
+      ? { [key]: { $exists: false } }
+      : { $expr: { $eq: [`$${key}`, { $literal: value }] } };
+  };
   return {
     _id: new mongoose.Types.ObjectId(id),
     user: new mongoose.Types.ObjectId(currentOwnerId),

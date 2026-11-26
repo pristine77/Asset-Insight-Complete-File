@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import ExcelJS from "exceljs";
 import PizZip from "pizzip";
+import sharp from "sharp";
 
-const renderer = vi.hoisted(() => ({ html: [] as string[] }));
-vi.mock("puppeteer", () => ({ default: { launch: vi.fn(async () => ({
-  once: vi.fn(), close: vi.fn(async () => undefined), newPage: vi.fn(async () => ({
+const renderer = vi.hoisted(() => ({ html: [] as string[], browsers: 0, closed: 0 }));
+vi.mock("puppeteer", () => ({ default: { launch: vi.fn(async () => {
+  renderer.browsers++;
+  return {
+  connected: true, once: vi.fn(), off: vi.fn(), close: vi.fn(async () => { renderer.closed++; }), newPage: vi.fn(async () => ({
+    close: vi.fn(async () => undefined),
     on: vi.fn(), setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(),
     setViewport: vi.fn(async () => undefined), evaluate: vi.fn(async () => undefined),
     setContent: vi.fn(async (html: string) => { renderer.html.push(html.replace(/data:image\/[^;]+;base64,[^"]+/g, "fixture-image")); }),
     pdf: vi.fn(async () => { const { PDFDocument } = await import("pdf-lib");
       const document = await PDFDocument.create(); document.addPage([612, 792]); return document.save(); }),
   })),
-})) } }));
+}; }) } }));
 
 import {
   auctioneerSpecFieldAliases, buildAuctioneerSpecRows, deriveAuctioneerSerial,
@@ -178,6 +182,52 @@ describe.each([["Asset", generateAssetXlsxFromReport], ["Lot Listing", generateL
 });
 
 describe("CR PDF and DOCX parity", () => {
+  it("assembles editable CR DOCX parts with complete cross-part photo relationships and page order", async () => {
+    const images = await Promise.all(["red", "blue"].map(async (background) => {
+      const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background } }).jpeg().toBuffer();
+      return `data:image/jpeg;base64,${bytes.toString("base64")}`;
+    }));
+    const lots = Array.from({ length: 101 }, (_, index) => ({
+      ...fixture(),
+      lot_number: String(index + 1),
+      title: `Inspect this asset ${index + 1}.`,
+      image_urls: [images[index < 100 ? 0 : 1]],
+    }));
+    const report = { is_merged_report: true, imageUrls: Array(10_000).fill(""), lots, bank_photos_enabled: true };
+    const archive = new PizZip(await generateAuctioneerSpecSheetDocxFromReport(report));
+    const xml = archive.file("word/document.xml")!.asText();
+    const relationships = archive.file("word/_rels/document.xml.rels")!.asText();
+    const referencedIds = Array.from(xml.matchAll(/r:embed="(rId\d+)"/g), (match) => match[1]);
+    const mediaIds = Array.from(relationships.matchAll(/Id="(rId\d+)"[^>]+Target="(media\/[a-f0-9]+\.jpg)"/g), (match) => {
+      expect(archive.file(`word/${match[2]}`)).not.toBeNull();
+      return match[1];
+    });
+    expect(mediaIds).toHaveLength(3);
+    expect(new Set(referencedIds)).toEqual(new Set(mediaIds));
+    expect(referencedIds).toHaveLength(303);
+    expect(new Set(Array.from(xml.matchAll(/<wp:docPr id="(\d+)"/g), (match) => match[1])).size).toBe(303);
+    expect(xml.indexOf("Inspect this asset 100.")).toBeLessThan(xml.indexOf("Inspect this asset 101."));
+    expect(xml.match(/<w:br w:type="page"\/>/g)).toHaveLength(201);
+  });
+
+  it("recycles the renderer across large merged report chunks without skipping bank pages", async () => {
+    renderer.html.length = 0;
+    renderer.browsers = renderer.closed = 0;
+    const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/btUAAAAASUVORK5CYII=";
+    const photos = Array.from({ length: 10 }, (_, index) => `${image}#${index}`);
+    const lots = Array.from({ length: 30 }, (_, index) => ({ ...fixture(), lot_number: String(index + 1), image_urls: photos }));
+    vi.stubEnv("REPORT_PDF_CHUNK_RENDER_UNITS", "4");
+    try {
+      await generateAuctioneerSpecSheetPdfFromReport({ is_merged_report: true, imageUrls: Array(10_000).fill(""), lots, bank_photos_enabled: true });
+      const rendered = renderer.html.join("\n");
+      expect(rendered.match(/<section class="lot-page"/g)).toHaveLength(30);
+      expect(rendered.match(/<section class="bank-photo-page"/g)).toHaveLength(90);
+      expect(renderer.browsers).toBe(2);
+      expect(renderer.closed).toBe(renderer.browsers);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("uses the full reviewed Title in the PDF Description row without printing or mutating the independent narrative", async () => {
     renderer.html.length = 0;
     const title = "Reviewed portable structure with galvanized frame and insulated panels — " + "complete operator-edited Title ".repeat(5);

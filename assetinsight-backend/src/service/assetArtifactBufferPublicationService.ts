@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { sha256Buffer } from "../utils/sha256Buffer.js";
 import { uploadBufferToR2 } from "../utils/r2Storage/r2Upload.js";
 import {
@@ -27,20 +28,29 @@ function safeObjectKeySegment(value: unknown, fallback: string): string {
  * an R2 write: a stale attempt may leave an unreferenced object, but it cannot
  * overwrite bytes already published by the accepted attempt.
  */
-export async function buildImmutableAssetArtifactKey(input: {
+type AssetArtifactIdentity = {
   reportId: string;
   revision: number;
   baseKey: string;
-  buffer: Buffer;
-}): Promise<string> {
+};
+
+function assetArtifactKey(input: AssetArtifactIdentity, generation: string): string {
   const reportId = safeObjectKeySegment(input.reportId, "report");
   const revision = Math.max(0, Math.trunc(Number(input.revision) || 0));
   const filename = safeObjectKeySegment(
     input.baseKey.split("/").pop(),
     "artifact.bin"
   );
-  const digest = await sha256Buffer(input.buffer);
-  return `previews/asset-generations/${reportId}/revision-${revision}/${digest}-${filename}`;
+  return `previews/asset-generations/${reportId}/revision-${revision}/${generation}-${filename}`;
+}
+
+export async function buildImmutableAssetArtifactKey(input: AssetArtifactIdentity & { buffer: Buffer }): Promise<string> {
+  return assetArtifactKey(input, await sha256Buffer(input.buffer));
+}
+
+/** A streamed ZIP cannot be hashed before upload. Only this attempt owns its key. */
+export function buildAssetArchiveAttemptKey(input: AssetArtifactIdentity): string {
+  return assetArtifactKey(input, randomUUID());
 }
 
 export async function waitForAssetArtifactPublication<T>(input: {

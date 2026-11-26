@@ -53,9 +53,7 @@ describe("DOCX generation mode", () => {
     });
 
     expect(result).toBe(expected);
-    expect(mocks.prefetchImages).toHaveBeenCalledWith([
-      "https://images.example.test/one.jpg",
-    ]);
+    expect(mocks.prefetchImages).not.toHaveBeenCalled();
     expect(mocks.generateMixedDocx).toHaveBeenCalledWith(
       expect.objectContaining({ custom_cover: false })
     );

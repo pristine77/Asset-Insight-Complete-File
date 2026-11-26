@@ -44,7 +44,9 @@ import {
   formatDamageAnalysisLines,
 } from "../utils/assetDamageAnalysis.js";
 import { selectCrSummaryImages } from "../utils/crLotImageOrder.js";
-import { fetchImageBuffer, prefetchImages, clearImageCache } from "./docx/builders/utils.js";
+import { fetchImageBuffer, prefetchImages, clearImageCache, usesCompactDocxImages, withCompactDocxImages } from "./docx/builders/utils.js";
+import { isLargeMergedReport, reportDocumentImageBudget } from "../utils/reportDocumentImageBudget.js";
+import { assembleConditionReportDocx } from "./docx/assembleConditionReportDocx.js";
 import sharp from "sharp";
 
 const CONTENT_WIDTH = 9360;
@@ -60,6 +62,7 @@ const BANK_PHOTO_PAGE_WIDTH_DXA = DOCX_PAGE_WIDTH_DXA - DOCX_PAGE_MARGIN_DXA * 2
 const BANK_PHOTO_PAGE_HEIGHT_DXA = DOCX_PAGE_HEIGHT_DXA - DOCX_PAGE_MARGIN_DXA * 2;
 const BANK_PHOTO_COLUMNS = 2;
 const BANK_PHOTOS_PER_PAGE = 8;
+const CR_DOCX_PART_LOTS = 100;
 const BANK_PHOTO_COLUMN_WIDTH_DXA = Math.floor(BANK_PHOTO_PAGE_WIDTH_DXA / BANK_PHOTO_COLUMNS);
 const BANK_PHOTO_CELL_MARGINS = { top: 4, bottom: 4, left: 4, right: 4 };
 
@@ -338,6 +341,7 @@ async function imageParagraph(
     spacing: options.spacing || { after: 80 },
     children: [
       new ImageRun({
+        ...(usesCompactDocxImages() ? { type: "jpg" } : {}),
         data: image.data as any,
         transformation: { width: image.width, height: image.height },
       } as any),
@@ -352,6 +356,9 @@ async function containImageForDocx(
 ): Promise<{ data: Buffer; width: number; height: number }> {
   const boxWidth = Math.max(1, Math.round(maxWidth));
   const boxHeight = Math.max(1, Math.round(maxHeight));
+  if (usesCompactDocxImages()) {
+    return { data: buffer, ...await fitImageInside(buffer, boxWidth, boxHeight) };
+  }
 
   try {
     const fitted = await fitImageInside(buffer, boxWidth, boxHeight);
@@ -628,6 +635,7 @@ async function buildHeader(logoBuffer: Buffer | null, lotNumber: string): Promis
     children: logoBuffer
       ? [
           new ImageRun({
+            ...(usesCompactDocxImages() ? { type: "jpg" } : {}),
             data: logoBuffer as any,
             transformation: { width: 275, height: 82 },
           } as any),
@@ -687,6 +695,7 @@ async function buildLotChildren(reportData: any, lot: any, index: number, logoBu
   const rows = buildFieldRows(lot);
   const bankPhotosEnabled = hasBankPhotoPages(reportData, lot);
   const disclaimersHtml = buildCrDisclaimersHtmlForLot(reportData, lot, index);
+  if (usesCompactDocxImages()) await prefetchImages(summaryImages);
 
   const children: any[] = [
     await buildHeader(logoBuffer, lotNumber),
@@ -792,6 +801,7 @@ async function buildLotChildren(reportData: any, lot: any, index: number, logoBu
     for (let pageStart = 0; pageStart < allImages.length; pageStart += BANK_PHOTOS_PER_PAGE) {
       addBankPhotoPageBreak();
       const pageImages = allImages.slice(pageStart, pageStart + BANK_PHOTOS_PER_PAGE);
+      if (usesCompactDocxImages()) await prefetchImages(pageImages);
       const rows: TableRow[] = [];
       const pageRowCount = Math.max(1, Math.ceil(pageImages.length / BANK_PHOTO_COLUMNS));
       const bankPhotoRowHeightDxa = Math.floor(BANK_PHOTO_PAGE_HEIGHT_DXA / pageRowCount);
@@ -858,56 +868,74 @@ async function buildLotChildren(reportData: any, lot: any, index: number, logoBu
 
 export async function generateAuctioneerSpecSheetDocxFromReport(reportData: any): Promise<Buffer> {
   const lots = Array.isArray(reportData?.lots) && reportData.lots.length > 0 ? reportData.lots : [{}];
-  const allImageUrls = lots.flatMap((lot: any) => resolveRenderedLotImages(reportData, lot));
+  if (isLargeMergedReport(reportData)) {
+    const imageCount = lots.reduce((count: number, lot: any) => count + resolveRenderedLotImages(reportData, lot).length, 0);
+    return withCompactDocxImages(reportDocumentImageBudget(imageCount), () => buildConditionReportDocx(reportData, lots));
+  }
+  return buildConditionReportDocx(reportData, lots);
+}
+
+async function buildConditionReportDocx(reportData: any, lots: any[]): Promise<Buffer> {
   const logoBuffer = await loadLogoBuffer();
 
-  await prefetchImages(allImageUrls);
-
   try {
-    const children: any[] = [];
-    for (let index = 0; index < lots.length; index += 1) {
-      if (index > 0) children.push(new Paragraph({ children: [new PageBreak()] }));
-      children.push(...(await buildLotChildren(reportData, lots[index], index, logoBuffer)));
+    if (usesCompactDocxImages() && lots.length > CR_DOCX_PART_LOTS) {
+      async function* documentParts() {
+        for (let start = 0; start < lots.length; start += CR_DOCX_PART_LOTS) {
+          yield await packConditionReportDocx(reportData, lots.slice(start, start + CR_DOCX_PART_LOTS), logoBuffer, start);
+        }
+      }
+      return await assembleConditionReportDocx(documentParts());
     }
-
-    const doc = new Document({
-      creator: "Asset Insight",
-      title: "CR DOCX",
-      description: "Editable CR generated from approved preview data",
-      numbering: {
-        config: [
-          {
-            reference: "cr-notes-numbering",
-            levels: [
-              {
-                level: 0,
-                format: LevelFormat.DECIMAL,
-                text: "%1.",
-                alignment: AlignmentType.LEFT,
-                style: {
-                  paragraph: {
-                    indent: { left: 420, hanging: 240 },
-                  },
-                },
-              },
-            ],
-          },
-        ],
-      },
-      sections: [
-        {
-          properties: {
-            page: {
-              margin: { top: 520, right: 520, bottom: 520, left: 520 },
-            },
-          },
-          children,
-        },
-      ],
-    });
-
-    return await Packer.toBuffer(doc);
+    if (!usesCompactDocxImages()) await prefetchImages(lots.flatMap((lot: any) => resolveRenderedLotImages(reportData, lot)));
+    return await packConditionReportDocx(reportData, lots, logoBuffer, 0);
   } finally {
     clearImageCache();
   }
+}
+
+async function packConditionReportDocx(reportData: any, lots: any[], logoBuffer: Buffer | null, offset: number) {
+  const children: any[] = [];
+  for (let index = 0; index < lots.length; index += 1) {
+    if (index + offset > 0) children.push(new Paragraph({ children: [new PageBreak()] }));
+    children.push(...(await buildLotChildren(reportData, lots[index], index + offset, logoBuffer)));
+  }
+
+  const doc = new Document({
+    creator: "Asset Insight",
+    title: "CR DOCX",
+    description: "Editable CR generated from approved preview data",
+    numbering: {
+      config: [
+        {
+          reference: "cr-notes-numbering",
+          levels: [
+            {
+              level: 0,
+              format: LevelFormat.DECIMAL,
+              text: "%1.",
+              alignment: AlignmentType.LEFT,
+              style: {
+                paragraph: {
+                  indent: { left: 420, hanging: 240 },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            margin: { top: 520, right: 520, bottom: 520, left: 520 },
+          },
+        },
+        children,
+      },
+    ],
+  });
+
+  return Packer.toBuffer(doc);
 }

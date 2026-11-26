@@ -6,7 +6,7 @@
  */
 import fs from "fs/promises";
 import path from "path";
-import puppeteer from "puppeteer";
+import puppeteer, { type Browser, type Page } from "puppeteer";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import {
   configurePuppeteerPageTimeouts,
@@ -41,6 +41,7 @@ import {
   PdfImagePayloadBudgetError,
 } from "../utils/pdfImageDataUrls.js";
 import { getPositiveIntEnv } from "../utils/concurrency.js";
+import { isLargeMergedReport, reportDocumentImageBudget, type ReportDocumentImageBudget } from "../utils/reportDocumentImageBudget.js";
 
 type SpecRecord = Record<string, string>;
 
@@ -58,6 +59,7 @@ const DEFAULT_CHUNK_RENDER_UNITS = 8;
 const HARD_MAX_CHUNK_RENDER_UNITS = 12;
 const FALLBACK_CHUNK_MAX_EDGE_PX = 900;
 const FALLBACK_CHUNK_JPEG_QUALITY = 74;
+const MAX_CHUNKS_PER_BROWSER = 24;
 
 type CrPdfRenderUnit = {
   imageUrls: string[];
@@ -643,15 +645,17 @@ function countImageOccurrences(imageUrls: string[]): Map<string, number> {
 
 async function prepareChunkImages(
   units: CrPdfRenderUnit[],
-  degraded = false
+  degraded = false,
+  budget?: ReportDocumentImageBudget
 ): Promise<Map<string, string>> {
   const imageUrls = units.flatMap((unit) => unit.imageUrls);
   return buildPdfImageDataUrlMap(imageUrls, {
     renderedImageCount: imageUrls.length,
     renderedOccurrencesByUrl: countImageOccurrences(imageUrls),
+    ...(budget ? { maxEdgePx: budget.maxEdge, maxImageBytes: budget.maxImageBytes } : {}),
     ...(degraded
       ? {
-          maxEdgePx: FALLBACK_CHUNK_MAX_EDGE_PX,
+          maxEdgePx: Math.min(FALLBACK_CHUNK_MAX_EDGE_PX, budget?.maxEdge ?? Infinity),
           jpegQuality: FALLBACK_CHUNK_JPEG_QUALITY,
         }
       : {}),
@@ -696,6 +700,9 @@ export async function generateAuctioneerSpecSheetPdfFromReport(reportData: any):
   const lots = Array.isArray(reportData?.lots) ? reportData.lots : [];
   const units = buildCrPdfRenderUnits(reportData, lots);
   const chunks = partitionCrPdfRenderUnits(units);
+  const budget = isLargeMergedReport(reportData)
+    ? reportDocumentImageBudget(units.reduce((sum, unit) => sum + unit.imageUrls.length, 0))
+    : undefined;
   const logoUrl = await loadLogoDataUrl();
   const mergedPdf = await PDFDocument.create();
 
@@ -789,12 +796,19 @@ export async function generateAuctioneerSpecSheetPdfFromReport(reportData: any):
       `across ${chunks.length} Chromium chunk(s)`
   );
 
+  let reusableBrowser: Browser | undefined;
+  let browserChunks = 0;
+  async function closeBrowser(browser: Browser) {
+    if (reusableBrowser === browser) reusableBrowser = undefined;
+    await browser.close().catch((error) => console.warn("[CR PDF] Browser cleanup failed:", error));
+  }
+
   const renderChunkOnce = async (
     chunk: CrPdfRenderUnit[],
     chunkLabel: string,
     degraded: boolean
   ): Promise<Uint8Array> => {
-    const imageDataUrls = await prepareChunkImages(chunk, degraded);
+    const imageDataUrls = await prepareChunkImages(chunk, degraded, budget);
     const unitHtml = chunk.map((unit) => unit.buildHtml(imageDataUrls, logoUrl)).join("");
     const html = buildHtml(unitHtml);
     console.info(
@@ -803,31 +817,38 @@ export async function generateAuctioneerSpecSheetPdfFromReport(reportData: any):
         `${(Buffer.byteLength(html) / 1024 / 1024).toFixed(1)} MiB`
     );
 
-    const browser = await puppeteer.launch({
+    const browser = reusableBrowser || await puppeteer.launch({
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
       timeout: 120000,
     });
+    if (budget && !reusableBrowser) {
+      reusableBrowser = browser;
+      browserChunks = 0;
+    }
     let renderCompleted = false;
-    browser.once("disconnected", () => {
+    let page: Page | undefined;
+    const onDisconnect = () => {
       if (!renderCompleted) {
         console.error(`[CR PDF] Chromium disconnected while rendering ${chunkLabel}`);
       }
-    });
+    };
+    browser.once("disconnected", onDisconnect);
     try {
-      const page = await browser.newPage();
+      const chunkPage = await browser.newPage();
+      page = chunkPage;
       page.on("error", (error) => {
         console.error(`[CR PDF] Page crashed while rendering ${chunkLabel}:`, error);
       });
       configurePuppeteerPageTimeouts(page);
       await page.setViewport({ width: 1100, height: 1400, deviceScaleFactor: 1 });
       await runPdfRenderStage(`${chunkLabel} loading HTML`, () =>
-        page.setContent(html, {
+        chunkPage.setContent(html, {
           waitUntil: "domcontentloaded",
           timeout: PUPPETEER_NAVIGATION_TIMEOUT_MS,
         })
       );
       await runPdfRenderStage(`${chunkLabel} decoding images`, () =>
-        page.evaluate(async () => {
+        chunkPage.evaluate(async () => {
           if (document.fonts?.ready) await document.fonts.ready;
           await Promise.all(
             Array.from(document.images).map(
@@ -842,7 +863,7 @@ export async function generateAuctioneerSpecSheetPdfFromReport(reportData: any):
         })
       );
       const chunkPdfBytes = await runPdfRenderStage(`${chunkLabel} printing PDF`, () =>
-        page.pdf({
+        chunkPage.pdf({
           timeout: PUPPETEER_NAVIGATION_TIMEOUT_MS,
           format: "Letter",
           printBackground: true,
@@ -854,9 +875,19 @@ export async function generateAuctioneerSpecSheetPdfFromReport(reportData: any):
       renderCompleted = true;
       return chunkPdfBytes;
     } finally {
-      await browser.close().catch((error) => {
-        console.warn(`[CR PDF] Browser cleanup failed after ${chunkLabel}:`, error);
-      });
+      if (budget) {
+        browser.off("disconnected", onDisconnect);
+        browserChunks++;
+        if (renderCompleted && browser.connected && browserChunks < MAX_CHUNKS_PER_BROWSER && page) {
+          // Close renderer state between pages, and periodically recycle the
+          // browser process itself to release Chromium's internal caches.
+          await page.close().catch(() => closeBrowser(browser));
+        } else {
+          await closeBrowser(browser);
+        }
+      } else {
+        await closeBrowser(browser);
+      }
     }
   };
 
@@ -892,16 +923,20 @@ export async function generateAuctioneerSpecSheetPdfFromReport(reportData: any):
   };
 
   let renderedChunkCount = 0;
-  for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
-    const chunk = chunks[chunkIndex];
-    const chunkLabel = `chunk ${chunkIndex + 1}/${chunks.length}`;
-    const renderedChunks = await renderChunkWithRecovery(chunk, chunkLabel);
-    for (const chunkPdfBytes of renderedChunks) {
-      const chunkPdf = await PDFDocument.load(chunkPdfBytes);
-      const copiedPages = await mergedPdf.copyPages(chunkPdf, chunkPdf.getPageIndices());
-      copiedPages.forEach((page) => mergedPdf.addPage(page));
-      renderedChunkCount += 1;
+  try {
+    for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+      const chunk = chunks[chunkIndex];
+      const chunkLabel = `chunk ${chunkIndex + 1}/${chunks.length}`;
+      const renderedChunks = await renderChunkWithRecovery(chunk, chunkLabel);
+      for (const chunkPdfBytes of renderedChunks) {
+        const chunkPdf = await PDFDocument.load(chunkPdfBytes);
+        const copiedPages = await mergedPdf.copyPages(chunkPdf, chunkPdf.getPageIndices());
+        copiedPages.forEach((page) => mergedPdf.addPage(page));
+        renderedChunkCount += 1;
+      }
     }
+  } finally {
+    if (reusableBrowser) await closeBrowser(reusableBrowser);
   }
 
   await addGlobalPdfFooters(mergedPdf);
