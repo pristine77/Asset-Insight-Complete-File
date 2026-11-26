@@ -1,0 +1,172 @@
+/**
+ * Drafts: select several and delete them together, and page through a long
+ * list ten at a time (2026-11-26). Bulk delete runs every draft through the
+ * same checks as its own Delete button; storage, the cloud and the network are
+ * stand-ins, the background upload line is real.
+ */
+import React from 'react';
+import { Alert } from 'react-native';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import OfflineReportsScreen, { DRAFTS_PAGE_SIZE } from './OfflineReportsScreen';
+import AutoSaveService from '../services/autoSaveService';
+import OfflineCaptureStore from '../services/offlineCaptureStore';
+import reportDraftService from '../services/reportDraftService';
+import DraftSyncService from '../services/draftSyncService';
+import backgroundUploadManager, { type BackgroundUploadRequest } from '../services/backgroundUploadManager';
+import { setUploadOwner } from '../services/uploadCancellation';
+
+jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
+jest.mock('../components/CaptureBackupPanel', () => () => null);
+jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { _id: 'owner' } }) }));
+jest.mock('react-native-safe-area-context', () => ({ SafeAreaView: require('react-native').View }));
+jest.mock('../context/ThemeContext', () => ({ useAppTheme: () => ({ colors: { text: '#111', textSecondary: '#555', warning: '#a50', accent: '#c00', info: '#25e' } }) }));
+jest.mock('@react-native-community/netinfo', () => ({ __esModule: true, default: { fetch: jest.fn(async () => ({ isConnected: true })), addEventListener: jest.fn(() => () => undefined) } }));
+jest.mock('../services/api', () => ({ __esModule: true, default: { get: jest.fn(async () => ({ data: { data: [] } })), delete: jest.fn() } }));
+jest.mock('../services/autoSaveService', () => ({ __esModule: true, default: {
+  getDraft: jest.fn(), getLocalStorageSummary: jest.fn(async () => ({ bytes: 0, formatted: '0 B', drafts: 0, images: 0, videos: 0 })),
+  saveCloudDraftSnapshot: jest.fn(), deleteDraftMedia: jest.fn(async () => undefined), deleteDraft: jest.fn(async () => undefined),
+  cleanupOrphanedMedia: jest.fn(async () => 0),
+} }));
+jest.mock('../services/offlineCaptureStore', () => ({ __esModule: true, default: {
+  getOwnerId: jest.fn(() => 'owner'), listSummaries: jest.fn(), listLegacyDrafts: jest.fn(async () => []), listLegacyJobs: jest.fn(async () => []),
+  setSubmissionState: jest.fn(async () => undefined),
+  listContinuations: jest.fn(async () => []), subscribeContinuations: () => () => undefined,
+} }));
+jest.mock('../services/offlineQueueService', () => ({ __esModule: true, default: {
+  getJobs: jest.fn(async () => []), getConnectivityStatus: jest.fn(async () => ({ status: 'online' })), subscribe: jest.fn(() => () => undefined),
+  getSubmissionError: jest.fn(() => ({ title: 'Upload failed', message: 'Retry.' })), retryJob: jest.fn(), retryAll: jest.fn(), deleteJob: jest.fn(),
+} }));
+jest.mock('../services/reportDraftService', () => ({
+  __esModule: true,
+  isVerifiedCloudBackupOfLocal: () => false,
+  default: { get: jest.fn(), list: jest.fn(async () => []), delete: jest.fn(async () => undefined) },
+}));
+jest.mock('../services/draftSyncService', () => ({ __esModule: true, default: { syncDraft: jest.fn() } }));
+jest.mock('../services/offlineSubmissionService', () => ({ prepareOfflineSubmission: jest.fn(async (draft: unknown) => draft) }));
+
+const UPDATED_AT = '2026-11-26T10:00:00.000Z';
+function localDraft(id: string) {
+  return {
+    id, ownerId: 'owner', type: 'asset', title: `Report ${id}`, contractNo: `QA-${id}`, captureMode: 'online', submissionState: 'ready',
+    formData: { contractNo: `QA-${id}`, clientSubmissionId: `submission-${id}` },
+    lots: [{ id: `${id}-lot`, mode: 'single_lot', mainImages: [{ uri: `file:///drafts/${id}/photo.jpg`, name: 'photo.jpg', type: 'image/jpeg' }], extraImages: [], videoFiles: [], coverIndex: 0 }],
+    activeLotIdx: 0, createdAt: UPDATED_AT, updatedAt: UPDATED_AT,
+  };
+}
+function showDrafts(drafts: ReturnType<typeof localDraft>[]) {
+  jest.mocked(OfflineCaptureStore.listSummaries).mockResolvedValue(drafts.map((draft) => ({
+    id: draft.id, type: draft.type, captureMode: 'online',
+  })) as any);
+  jest.mocked(AutoSaveService.getDraft).mockImplementation(async (id: string) => (drafts.find((draft) => draft.id === id) || null) as any);
+}
+function neverEndingUpload(draftId: string): BackgroundUploadRequest {
+  return {
+    draftId, type: 'asset', ownerId: 'owner', title: `QA-${draftId}`, totalFiles: 1, draft: { id: draftId, ownerId: 'owner' } as any,
+    upload: jest.fn(() => new Promise(() => {})),
+  };
+}
+/** Press the destructive button of the most recent Alert with this title. */
+async function confirmAlert(title: string) {
+  const calls = jest.mocked(Alert.alert).mock.calls.filter(([shown]) => shown === title);
+  const button = calls[calls.length - 1]?.[2]?.find((option) => option.style === 'destructive');
+  expect(button).toBeTruthy();
+  await act(async () => { await button?.onPress?.(); });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.mocked(OfflineCaptureStore.getOwnerId).mockReturnValue('owner');
+  setUploadOwner('owner');
+  backgroundUploadManager.resetForTests();
+  jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.mocked(reportDraftService.list).mockResolvedValue([]);
+  jest.mocked(AutoSaveService.deleteDraft).mockReset().mockResolvedValue(undefined);
+  jest.mocked(DraftSyncService.syncDraft).mockResolvedValue({ status: 'skipped' } as any);
+});
+afterEach(async () => {
+  await cleanup();
+  backgroundUploadManager.resetForTests();
+  jest.restoreAllMocks();
+});
+
+async function openDrafts(firstTitle: string) {
+  await render(<OfflineReportsScreen onOpenDrawer={jest.fn()} onContinueDraft={jest.fn()} />);
+  await waitFor(() => expect(screen.getByText(firstTitle)).toBeTruthy());
+}
+
+it('deletes several selected drafts after one confirmation', async () => {
+  showDrafts([localDraft('a'), localDraft('b'), localDraft('c')]);
+  await openDrafts('Report a');
+  await fireEvent.press(screen.getByRole('button', { name: 'Select drafts' }));
+  // Selecting hides each card's own Delete button.
+  expect(screen.queryAllByRole('button', { name: 'Delete' })).toHaveLength(0);
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'Select Report a' }));
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'Select Report c' }));
+  expect(screen.getByText('2 selected')).toBeTruthy();
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Delete 2 selected' }));
+  expect(Alert.alert).toHaveBeenCalledWith('Delete Drafts', 'Delete 2 selected drafts? This cannot be undone.', expect.any(Array));
+  await confirmAlert('Delete Drafts');
+
+  expect(jest.mocked(AutoSaveService.deleteDraft).mock.calls.map(([id]) => id)).toEqual(['a', 'c']);
+  expect(AutoSaveService.deleteDraft).toHaveBeenCalledWith('a', expect.objectContaining({
+    snapshot: expect.objectContaining({ ownerId: 'owner', updatedAt: UPDATED_AT }), assertCurrent: expect.any(Function),
+  }));
+  // Done: back to the normal list, with no error message.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Select drafts' })).toBeTruthy());
+  expect(Alert.alert).toHaveBeenCalledTimes(1);
+});
+
+it('cannot select a draft the background line is uploading, and reports a draft that fails', async () => {
+  showDrafts([localDraft('a'), localDraft('b'), localDraft('c')]);
+  await act(async () => { backgroundUploadManager.enqueue(neverEndingUpload('a')); });
+  jest.mocked(AutoSaveService.deleteDraft).mockImplementation(async (id: string) => {
+    if (id === 'b') throw new Error('Storage is busy.');
+  });
+  await openDrafts('Report a');
+  await fireEvent.press(screen.getByRole('button', { name: 'Select drafts' }));
+  const uploading = screen.getByRole('checkbox', { name: 'Select Report a' });
+  expect(uploading.props.accessibilityState).toEqual(expect.objectContaining({ disabled: true, checked: false }));
+  expect(screen.getByText('Uploading in the background; pause it from the upload bar to delete.')).toBeTruthy();
+
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'Select all' }));
+  expect(screen.getByText('2 selected')).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'Delete 2 selected' }));
+  await confirmAlert('Delete Drafts');
+
+  expect(jest.mocked(AutoSaveService.deleteDraft).mock.calls.map(([id]) => id)).toEqual(['b', 'c']);
+  expect(Alert.alert).toHaveBeenLastCalledWith('1 deleted, 1 not deleted', expect.stringContaining('Report b: could not be deleted'));
+  // The failed draft stays selected so it can be retried.
+  expect(screen.getByRole('checkbox', { name: 'Select Report b' }).props.accessibilityState.checked).toBe(true);
+  expect(backgroundUploadManager.statusFor('a')).toBeTruthy();
+});
+
+it('pages long lists ten at a time and keeps selections across pages', async () => {
+  const many = Array.from({ length: 23 }, (_, i) => localDraft(`d${String(i).padStart(2, '0')}`));
+  showDrafts(many);
+  await openDrafts('Report d00');
+  expect(DRAFTS_PAGE_SIZE).toBe(10);
+  expect(screen.getAllByText(/^Report d\d\d$/)).toHaveLength(10);
+  expect(screen.getByText('Page 1 of 3')).toBeTruthy();
+  expect(screen.getByText('1-10 of 23')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Previous page' }).props.accessibilityState.disabled).toBe(true);
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Select drafts' }));
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'Select page' }));
+  expect(screen.getByText('10 selected')).toBeTruthy();
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Next page' }));
+  expect(screen.getByText('Page 2 of 3')).toBeTruthy();
+  expect(screen.queryByText('Report d00')).toBeNull();
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'Select Report d10' }));
+  expect(screen.getByText('11 selected')).toBeTruthy();
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Next page' }));
+  expect(screen.getAllByText(/^Report d\d\d$/)).toHaveLength(3);
+  expect(screen.getByText('21-23 of 23')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Next page' }).props.accessibilityState.disabled).toBe(true);
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Previous page' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Previous page' }));
+  expect(screen.getByRole('checkbox', { name: 'Select Report d00' }).props.accessibilityState.checked).toBe(true);
+});

@@ -210,6 +210,98 @@ const isEditingBlockedByUpload = (draftId: string) => {
     !(transfer?.durable && ['paused', 'attention'].includes(transfer.status));
 };
 
+/** Rows per page in the Drafts list. */
+export const DRAFTS_PAGE_SIZE = 10;
+
+type DeletePlan = {
+  item: UnifiedDraftItem;
+  cloudId: string;
+  discardRevision?: string;
+  localSnapshot?: Pick<OfflineReportDraft, 'ownerId' | 'localRevision' | 'updatedAt'>;
+};
+type DeleteProblem = { title: string; message: string; short: string } | null;
+
+/**
+ * Checks made before asking to delete. A null problem means the row is not
+ * this account's to delete and is skipped without a message.
+ */
+const planDraftDelete = (
+  item: UnifiedDraftItem,
+  owner: string | null,
+): { plan: DeletePlan } | { problem: DeleteProblem } => {
+  if (item.source === 'local' && item.draft.ownerId !== owner) return { problem: null };
+  if (item.source === 'local' && backgroundUploadManager.isBusy(item.draft.id)) {
+    return { problem: {
+      title: 'Uploading in the background',
+      message: 'This draft is uploading in the background. Pause it from the upload bar before deleting it.',
+      short: 'uploading in the background',
+    } };
+  }
+  const cloud = item.source === 'cloud' || item.source === 'local' ? item.cloud : undefined;
+  const cloudId = item.source === 'cloud' ? item.cloud.id || item.cloud._id || ''
+    : item.source === 'local' ? item.draft.cloudId || cloud?.id || cloud?._id || '' : '';
+  const cloudOwner = typeof cloud?.user === 'string' ? cloud.user : cloud?.user?._id;
+  if (cloudOwner && cloudOwner !== owner) return { problem: null };
+  const discardRevision = cloud?.discardRevision;
+  if (cloudId && (!cloud || (cloud.id || cloud._id) !== cloudId || typeof discardRevision !== 'string' || !/^[a-f0-9]{64}$/.test(discardRevision))) {
+    return { problem: {
+      title: 'Refresh Drafts',
+      message: 'Refresh Drafts before deleting this saved draft. Your photos are unchanged.',
+      short: 'needs a refresh',
+    } };
+  }
+  const localSnapshot = item.source === 'local' ? {
+    ownerId: item.draft.ownerId, localRevision: item.draft.localRevision, updatedAt: item.draft.updatedAt,
+  } : undefined;
+  return { plan: { item, cloudId, discardRevision, localSnapshot } };
+};
+
+/**
+ * Deletes one planned row: the cloud copy first (against the revision shown),
+ * then the unchanged local snapshot. Resolves false when it stopped without
+ * deleting (account changed, an upload started); throws when deletion failed.
+ * The caller reloads the list.
+ */
+const runDraftDelete = async (
+  { item, cloudId, discardRevision, localSnapshot }: DeletePlan,
+  isCurrent: () => boolean,
+  inFlight: Set<string>,
+): Promise<boolean> => {
+  if (!isCurrent() || inFlight.has(item.id)) return false;
+  inFlight.add(item.id);
+  try {
+    if (item.source === 'local') {
+      if (backgroundUploadManager.isBusy(item.draft.id)) return false;
+      const current = await AutoSaveService.getDraft(item.draft.id);
+      if (!isCurrent()) return false;
+      if (!current || current.ownerId !== localSnapshot?.ownerId || current.localRevision !== localSnapshot?.localRevision || current.updatedAt !== localSnapshot?.updatedAt) {
+        throw new Error('This draft changed. Refresh Drafts and review it before deleting. Your photos are unchanged.');
+      }
+    }
+    if (cloudId) {
+      await reportDraftService.delete(cloudId, { intent: 'discard', baseRevision: discardRevision! });
+      if (!isCurrent()) return false;
+    }
+    if (item.source === 'local') {
+      if (backgroundUploadManager.isBusy(item.draft.id)) return false;
+      await AutoSaveService.deleteDraft(item.draft.id, { snapshot: localSnapshot!, assertCurrent: () => {
+        if (!isCurrent()) throw new Error('The signed-in account changed. Your local draft is unchanged.');
+      } });
+      if (!isCurrent()) return false;
+      // Forget a paused upload only after confirmed cloud deletion and
+      // the unchanged local snapshot has been marked discarded.
+      backgroundUploadManager.forget(item.draft.id);
+    } else if (item.source === 'queue') {
+      await OfflineQueueService.deleteJob(item.job.id);
+    } else if (item.source === 'legacySavedInput') {
+      await api.delete(`/saved-inputs/${item.savedInput._id}`);
+    }
+    return true;
+  } finally {
+    inFlight.delete(item.id);
+  }
+};
+
 const OfflineReportsScreen = ({
   onOpenDrawer,
   onContinueDraft,
@@ -751,29 +843,23 @@ const OfflineReportsScreen = ({
     }
   }, [onContinueDraft]);
 
-  const deleteItem = useCallback((item: UnifiedDraftItem) => {
+  /** The signed-in account at the moment of asking, and a check that it still is. */
+  const captureActor = useCallback(() => {
     const owner = OfflineCaptureStore.getOwnerId();
     const actorEpoch = getAuthOperationEpoch();
     const isCurrent = () => mounted.current && !!owner && OfflineCaptureStore.getOwnerId() === owner &&
       getAuthOperationEpoch() === actorEpoch && loadedActorEpoch.current === actorEpoch;
-    if (!isCurrent() || (item.source === 'local' && item.draft.ownerId !== owner)) return;
-    if (item.source === 'local' && backgroundUploadManager.isBusy(item.draft.id)) {
-      Alert.alert('Uploading in the background', 'This draft is uploading in the background. Pause it from the upload bar before deleting it.');
+    return { owner, isCurrent };
+  }, []);
+
+  const deleteItem = useCallback((item: UnifiedDraftItem) => {
+    const { owner, isCurrent } = captureActor();
+    if (!isCurrent()) return;
+    const planned = planDraftDelete(item, owner);
+    if ('problem' in planned) {
+      if (planned.problem) Alert.alert(planned.problem.title, planned.problem.message);
       return;
     }
-    const cloud = item.source === 'cloud' || item.source === 'local' ? item.cloud : undefined;
-    const cloudId = item.source === 'cloud' ? item.cloud.id || item.cloud._id || ''
-      : item.source === 'local' ? item.draft.cloudId || cloud?.id || cloud?._id || '' : '';
-    const cloudOwner = typeof cloud?.user === 'string' ? cloud.user : cloud?.user?._id;
-    if (cloudOwner && cloudOwner !== owner) return;
-    const discardRevision = cloud?.discardRevision;
-    if (cloudId && (!cloud || (cloud.id || cloud._id) !== cloudId || typeof discardRevision !== 'string' || !/^[a-f0-9]{64}$/.test(discardRevision))) {
-      Alert.alert('Refresh Drafts', 'Refresh Drafts before deleting this saved draft. Your photos are unchanged.');
-      return;
-    }
-    const localSnapshot = item.source === 'local' ? {
-      ownerId: item.draft.ownerId, localRevision: item.draft.localRevision, updatedAt: item.draft.updatedAt,
-    } : undefined;
     const title = item.title || 'draft';
     Alert.alert('Delete Draft', `Delete "${title}"?`, [
       { text: 'Cancel', style: 'cancel' },
@@ -781,45 +867,135 @@ const OfflineReportsScreen = ({
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          if (!isCurrent() || deletingItems.current.has(item.id)) return;
-          deletingItems.current.add(item.id);
           try {
-            if (item.source === 'local') {
-              if (backgroundUploadManager.isBusy(item.draft.id)) return;
-              const current = await AutoSaveService.getDraft(item.draft.id);
-              if (!isCurrent()) return;
-              if (!current || current.ownerId !== localSnapshot?.ownerId || current.localRevision !== localSnapshot?.localRevision || current.updatedAt !== localSnapshot?.updatedAt) {
-                throw new Error('This draft changed. Refresh Drafts and review it before deleting. Your photos are unchanged.');
-              }
-            }
-            if (cloudId) {
-              await reportDraftService.delete(cloudId, { intent: 'discard', baseRevision: discardRevision! });
-              if (!isCurrent()) return;
-            }
-            if (item.source === 'local') {
-              if (backgroundUploadManager.isBusy(item.draft.id)) return;
-              await AutoSaveService.deleteDraft(item.draft.id, { snapshot: localSnapshot!, assertCurrent: () => {
-                if (!isCurrent()) throw new Error('The signed-in account changed. Your local draft is unchanged.');
-              } });
-              if (!isCurrent()) return;
-              // Forget a paused upload only after confirmed cloud deletion and
-              // the unchanged local snapshot has been marked discarded.
-              backgroundUploadManager.forget(item.draft.id);
-            } else if (item.source === 'queue') {
-              await OfflineQueueService.deleteJob(item.job.id);
-            } else if (item.source === 'legacySavedInput') {
-              await api.delete(`/saved-inputs/${item.savedInput._id}`);
-            }
+            if (!(await runDraftDelete(planned.plan, isCurrent, deletingItems.current))) return;
             if (isCurrent()) await loadData(false);
           } catch (error: any) {
             if (isCurrent()) Alert.alert('Draft could not be deleted', error?.response?.data?.message || error?.message || 'Refresh Drafts before trying again. Your local photos are unchanged.');
-          } finally {
-            deletingItems.current.delete(item.id);
           }
         },
       },
     ]);
-  }, [loadData]);
+  }, [captureActor, loadData]);
+
+  // ---- Select several / delete selected, and paging (2026-11-26) ----
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [page, setPage] = useState(0);
+  const scrollRef = useRef<ScrollView>(null);
+  const listTopY = useRef(0);
+
+  // A draft the background upload line is sending, or a list loaded for a
+  // previous sign-in, cannot be deleted, so it cannot be selected either.
+  const canSelect = (item: UnifiedDraftItem) =>
+    !(item.source === 'local' && backgroundUploadManager.isBusy(item.draft.id)) &&
+    loadedActorEpoch.current === getAuthOperationEpoch();
+
+  // Rows can leave (deleted, accepted, reloaded); drop their selection.
+  useEffect(() => {
+    setSelected((current) => {
+      if (current.size === 0) return current;
+      const present = new Set(items.map((item) => item.id));
+      const next = new Set([...current].filter((id) => present.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [items]);
+
+  const pageCount = Math.max(1, Math.ceil(items.length / DRAFTS_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageStart = currentPage * DRAFTS_PAGE_SIZE;
+  const pageItems = items.slice(pageStart, pageStart + DRAFTS_PAGE_SIZE);
+  const pageSelectableIds = pageItems.filter(canSelect).map((item) => item.id);
+  const pageAllSelected = pageSelectableIds.length > 0 && pageSelectableIds.every((id) => selected.has(id));
+  const pageSomeSelected = pageSelectableIds.some((id) => selected.has(id));
+
+  const goToPage = (next: number) => {
+    setPage(Math.max(0, Math.min(next, pageCount - 1)));
+    scrollRef.current?.scrollTo({ y: Math.max(0, listTopY.current - 8), animated: true });
+  };
+
+  const toggleSelected = (id: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // "Select all" acts on the page in view; picks on other pages are kept.
+  const togglePage = () => {
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const id of pageSelectableIds) {
+        if (pageAllSelected) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const stopSelecting = () => {
+    setSelecting(false);
+    setSelected(new Set());
+  };
+
+  const deleteSelected = useCallback(() => {
+    const { owner, isCurrent } = captureActor();
+    if (!isCurrent() || bulkDeleting) return;
+    const chosen = items.filter((item) => selected.has(item.id));
+    if (chosen.length === 0) return;
+    const count = chosen.length;
+    Alert.alert('Delete Drafts', `Delete ${count} selected ${count === 1 ? 'draft' : 'drafts'}? This cannot be undone.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          if (!isCurrent()) return;
+          setBulkDeleting(true);
+          let deleted = 0;
+          const notDeleted: string[] = [];
+          try {
+            // One at a time through the same checks as a single Delete; a
+            // refused draft stays listed and selected, the rest continue.
+            for (const item of chosen) {
+              if (!isCurrent()) return;
+              const label = item.title || item.contractNo || 'Draft';
+              const planned = planDraftDelete(item, owner);
+              if ('problem' in planned) {
+                notDeleted.push(`${label}: ${planned.problem?.short || 'belongs to another account'}`);
+                continue;
+              }
+              try {
+                if (await runDraftDelete(planned.plan, isCurrent, deletingItems.current)) deleted += 1;
+                else if (isCurrent()) notDeleted.push(`${label}: changed or started uploading`);
+                else return;
+              } catch {
+                if (!isCurrent()) return;
+                notDeleted.push(`${label}: could not be deleted`);
+              }
+            }
+          } finally {
+            if (mounted.current) setBulkDeleting(false);
+            if (isCurrent()) await loadData(false);
+          }
+          if (!isCurrent()) return;
+          if (notDeleted.length > 0) {
+            const shown = notDeleted.slice(0, 5).map((line) => `• ${line}`).join('\n');
+            Alert.alert(
+              deleted > 0 ? `${deleted} deleted, ${notDeleted.length} not deleted` : 'Drafts were not deleted',
+              `${shown}${notDeleted.length > 5 ? `\n• and ${notDeleted.length - 5} more` : ''}\n\nThey are still selected. Refresh Drafts and try again; their photos are unchanged.`
+            );
+          } else {
+            setSelecting(false);
+            setSelected(new Set());
+          }
+        },
+      },
+    ]);
+  }, [bulkDeleting, captureActor, items, loadData, selected]);
 
   const renderMeta = (counts: { lots: number; images: number; videos: number }) => (
     <View style={styles.metaRow}>
@@ -866,10 +1042,21 @@ const OfflineReportsScreen = ({
     const background = item.source === 'local' ? backgroundUploadManager.statusFor(item.draft.id) : undefined;
     const uploadingInBackground = item.source === 'local' && backgroundUploadManager.isBusy(item.draft.id);
     const deleteDisabled = uploadingInBackground || loadedActorEpoch.current !== getAuthOperationEpoch();
+    const isSelected = selected.has(item.id);
+    const selectable = canSelect(item);
 
-    return (
-      <View key={item.id} style={styles.card}>
+    const details = (
+      <>
         <View style={styles.cardHeader}>
+          {selecting ? (
+            <View style={styles.checkIcon}>
+              <Feather
+                name={isSelected ? 'check-square' : 'square'}
+                size={22}
+                color={isSelected ? '#E11D48' : '#94A3B8'}
+              />
+            </View>
+          ) : null}
           <View style={[styles.typeIcon, { backgroundColor: cfg.soft }]}>
             <Feather name={cfg.icon as any} size={18} color={cfg.color} />
           </View>
@@ -961,7 +1148,37 @@ const OfflineReportsScreen = ({
             </Text>
           </View>
         ) : null}
+      </>
+    );
 
+    if (selecting) {
+      const label = item.title || item.contractNo || 'draft';
+      return (
+        <TouchableOpacity
+          key={item.id}
+          style={[styles.card, isSelected && styles.cardSelected, !selectable && styles.actionDisabled]}
+          onPress={() => toggleSelected(item.id)}
+          disabled={!selectable || bulkDeleting}
+          activeOpacity={0.85}
+          accessibilityRole="checkbox"
+          accessibilityLabel={`Select ${label}`}
+          accessibilityState={{ checked: isSelected, disabled: !selectable || bulkDeleting }}
+        >
+          {details}
+          {!selectable ? (
+            <Text style={styles.cannotSelectText}>
+              {uploadingInBackground
+                ? 'Uploading in the background; pause it from the upload bar to delete.'
+                : 'Refresh Drafts to select this draft.'}
+            </Text>
+          ) : null}
+        </TouchableOpacity>
+      );
+    }
+
+    return (
+      <View key={item.id} style={styles.card}>
+        {details}
         <View style={styles.actions}>
           {item.source === 'local' ? (
             <>
@@ -1097,6 +1314,7 @@ const OfflineReportsScreen = ({
         ) : null}
       </View>
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
@@ -1175,7 +1393,111 @@ const OfflineReportsScreen = ({
             </Text>
           </View>
         ) : (
-          <View style={styles.list}>{items.map(renderItem)}</View>
+          <>
+            <View
+              style={styles.listHeader}
+              onLayout={(event) => { listTopY.current = event.nativeEvent.layout.y; }}
+            >
+              {selecting ? (
+                <>
+                  <TouchableOpacity
+                    style={styles.selectAllBtn}
+                    onPress={togglePage}
+                    disabled={bulkDeleting || pageSelectableIds.length === 0}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel={pageCount > 1 ? 'Select page' : 'Select all'}
+                    accessibilityState={{
+                      checked: pageAllSelected ? true : pageSomeSelected ? 'mixed' : false,
+                      disabled: bulkDeleting || pageSelectableIds.length === 0,
+                    }}
+                  >
+                    <Feather
+                      name={pageAllSelected ? 'check-square' : pageSomeSelected ? 'minus-square' : 'square'}
+                      size={20}
+                      color={pageSomeSelected ? '#E11D48' : '#64748B'}
+                    />
+                    <Text style={styles.selectAllText}>{pageCount > 1 ? 'Select page' : 'Select all'}</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.selectedCount} accessibilityLiveRegion="polite">
+                    {selected.size} selected
+                  </Text>
+                  <View style={styles.listHeaderActions}>
+                    <TouchableOpacity
+                      style={[styles.headerBtn, bulkDeleting && styles.actionDisabled]}
+                      onPress={stopSelecting}
+                      disabled={bulkDeleting}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.headerBtnText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.headerBtn, styles.bulkDeleteBtn, (bulkDeleting || selected.size === 0) && styles.actionDisabled]}
+                      onPress={deleteSelected}
+                      disabled={bulkDeleting || selected.size === 0}
+                      accessibilityRole="button"
+                      accessibilityLabel={selected.size > 0 ? `Delete ${selected.size} selected` : 'Delete selected'}
+                      accessibilityState={{ disabled: bulkDeleting || selected.size === 0, busy: bulkDeleting }}
+                    >
+                      {bulkDeleting
+                        ? <ActivityIndicator size="small" color="#FFFFFF" />
+                        : <Feather name="trash-2" size={15} color="#FFFFFF" />}
+                      <Text style={styles.bulkDeleteText}>
+                        {bulkDeleting ? 'Deleting…' : `Delete${selected.size > 0 ? ` (${selected.size})` : ''}`}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.listHeaderTitle}>
+                    {items.length} {items.length === 1 ? 'draft' : 'drafts'}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.headerBtn}
+                    onPress={() => setSelecting(true)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Select drafts"
+                  >
+                    <Feather name="check-square" size={15} color="#334155" />
+                    <Text style={styles.headerBtnText}>Select</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+            <View style={styles.list}>{pageItems.map(renderItem)}</View>
+            {pageCount > 1 ? (
+              <View style={styles.pager}>
+                <TouchableOpacity
+                  style={[styles.pagerBtn, currentPage === 0 && styles.pagerBtnDisabled]}
+                  onPress={() => goToPage(currentPage - 1)}
+                  disabled={currentPage === 0}
+                  accessibilityRole="button"
+                  accessibilityLabel="Previous page"
+                  accessibilityState={{ disabled: currentPage === 0 }}
+                >
+                  <Feather name="chevron-left" size={18} color="#334155" />
+                  <Text style={styles.pagerBtnText}>Prev</Text>
+                </TouchableOpacity>
+                <View style={styles.pagerStatus} accessibilityLiveRegion="polite">
+                  <Text style={styles.pagerStatusText}>Page {currentPage + 1} of {pageCount}</Text>
+                  <Text style={styles.pagerRangeText}>
+                    {pageStart + 1}-{Math.min(pageStart + DRAFTS_PAGE_SIZE, items.length)} of {items.length}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[styles.pagerBtn, currentPage >= pageCount - 1 && styles.pagerBtnDisabled]}
+                  onPress={() => goToPage(currentPage + 1)}
+                  disabled={currentPage >= pageCount - 1}
+                  accessibilityRole="button"
+                  accessibilityLabel="Next page"
+                  accessibilityState={{ disabled: currentPage >= pageCount - 1 }}
+                >
+                  <Text style={styles.pagerBtnText}>Next</Text>
+                  <Feather name="chevron-right" size={18} color="#334155" />
+                </TouchableOpacity>
+              </View>
+            ) : null}
+          </>
         )}
       </ScrollView>
     </SafeAreaView>
@@ -1523,6 +1845,123 @@ const styles = StyleSheet.create({
   },
   actionDisabled: {
     opacity: 0.65,
+  },
+  listHeader: {
+    marginTop: 10,
+    marginBottom: 4,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    rowGap: 8,
+    columnGap: 10,
+  },
+  listHeaderTitle: {
+    flex: 1,
+    color: '#334155',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  listHeaderActions: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    gap: 8,
+  },
+  headerBtn: {
+    minHeight: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  headerBtnText: {
+    color: '#334155',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  selectAllBtn: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  selectAllText: {
+    color: '#0F172A',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  selectedCount: {
+    color: '#64748B',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  bulkDeleteBtn: {
+    borderColor: '#DC2626',
+    backgroundColor: '#DC2626',
+  },
+  bulkDeleteText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  checkIcon: {
+    marginRight: 10,
+  },
+  cardSelected: {
+    borderColor: '#E11D48',
+    backgroundColor: '#FFF1F3',
+  },
+  cannotSelectText: {
+    marginTop: 10,
+    color: '#92400E',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pager: {
+    marginTop: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  pagerBtn: {
+    minHeight: 44,
+    minWidth: 88,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  pagerBtnDisabled: {
+    opacity: 0.4,
+  },
+  pagerBtnText: {
+    color: '#334155',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  pagerStatus: {
+    alignItems: 'center',
+  },
+  pagerStatusText: {
+    color: '#0F172A',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  pagerRangeText: {
+    marginTop: 2,
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '600',
   },
 });
 
