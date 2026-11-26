@@ -1,11 +1,14 @@
 "use client";
 
 import {
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   FileText,
   HardDrive,
   HelpCircle,
   History,
+  ListChecks,
   Trash2,
   X,
 } from "lucide-react";
@@ -42,6 +45,31 @@ type Props = {
 };
 
 const DRAFT_STORAGE_NOTICE_KEY = "clearvalue:draft-storage-notice:v1";
+/** Rows per page across Report drafts, Local drafts and Saved inputs together. */
+export const DRAFTS_PAGE_SIZE = 10;
+
+// One key per row across all three sections, for selection and progress.
+const reportDraftKey = (draft: ReportDraftRecord) => `report:${draft._id}`;
+const localDraftKey = (draft: ScopedDraftSummary) =>
+  `local:${draft.kind}:${draft.scopeId || "default"}`;
+const savedInputKey = (item: SavedInput) => `input:${item._id}`;
+
+const reportDraftLabel = (draft: ReportDraftRecord) =>
+  draft.contractNo ||
+  draft.title ||
+  (draftKindForRecord(draft) === "asset"
+    ? "Untitled asset draft"
+    : "Untitled lot listing draft");
+const localDraftLabel = (draft: ScopedDraftSummary) =>
+  draft.contractNo ||
+  (draft.kind === "asset" ? "Untitled asset draft" : "Untitled lot listing draft");
+
+type DeleteTarget = {
+  key: string;
+  label: string;
+  /** Resolves false when the signed-in account changed before the server answered. */
+  run: () => Promise<boolean>;
+};
 
 export default function InputsHistoryModal({
   isOpen,
@@ -62,6 +90,11 @@ export default function InputsHistoryModal({
   const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [showStorageNotice, setShowStorageNotice] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [page, setPage] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -153,12 +186,45 @@ export default function InputsHistoryModal({
     setShowStorageNotice(false);
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Delete "${name}"?`)) return;
+  // Each remover deletes one entry without asking. The single-row buttons and
+  // "Delete selected" share them so both paths keep the same safeguards.
+  const removeSavedInput = async (id: string) => {
+    await SavedInputService.delete(id);
+    setSavedInputs((prev) => prev.filter((item) => item._id !== id));
+  };
+
+  /** Throws on failure; false when the account changed before the server answered. */
+  const discardReportDraft = async (draft: ReportDraftRecord): Promise<boolean> => {
+    const kind = draftKindForRecord(draft);
+    await ReportDraftService.delete(draft._id, draft.discardRevision);
+    // A late receipt for another account must not clear this browser's copies.
+    if (currentUserIdRef.current !== userId) return false;
+    if (userId) {
+      await Promise.allSettled([
+        deleteScopedDraft(userId, kind, draft.clientDraftId),
+        deleteSmartUploadDraft(userId, kind, draft.clientDraftId),
+      ]);
+    }
+    setReportDrafts((current) =>
+      current.filter((item) => item._id !== draft._id)
+    );
+    return true;
+  };
+
+  const removeLocalDraft = async (draft: ScopedDraftSummary) => {
+    await deleteScopedDraft(draft.userId, draft.kind, draft.scopeId);
+    setLocalDrafts((current) =>
+      current.filter(
+        (item) => item.kind !== draft.kind || item.scopeId !== draft.scopeId
+      )
+    );
+  };
+
+  const handleDelete = async (item: SavedInput) => {
+    if (!confirm(`Delete "${item.name}"?`)) return;
     try {
-      setDeleting(id);
-      await SavedInputService.delete(id);
-      setSavedInputs((prev) => prev.filter((item) => item._id !== id));
+      setDeleting(savedInputKey(item));
+      await removeSavedInput(item._id);
       toast.success("Deleted successfully");
     } catch (error: any) {
       toast.error(error?.response?.data?.message || "Failed to delete");
@@ -206,24 +272,12 @@ export default function InputsHistoryModal({
 
   const handleDeleteReportDraft = async (draft: ReportDraftRecord) => {
     if (reportDeleteFlightRef.current || !userId || draft.user !== userId) return;
-    const kind = draftKindForRecord(draft);
     const label = draft.contractNo || draft.title || "Untitled draft";
     if (!confirm(`Delete "${label}"?`)) return;
-    const deleteKey = `report:${draft._id}`;
     reportDeleteFlightRef.current = true;
     try {
-      setDeleting(deleteKey);
-      await ReportDraftService.delete(draft._id, draft.discardRevision);
-      if (currentUserIdRef.current !== userId) return;
-      if (userId) {
-        await Promise.allSettled([
-          deleteScopedDraft(userId, kind, draft.clientDraftId),
-          deleteSmartUploadDraft(userId, kind, draft.clientDraftId),
-        ]);
-      }
-      setReportDrafts((current) =>
-        current.filter((item) => item._id !== draft._id)
-      );
+      setDeleting(reportDraftKey(draft));
+      if (!(await discardReportDraft(draft))) return;
       toast.success("Draft deleted");
     } catch (error: any) {
       if (currentUserIdRef.current === userId) {
@@ -238,16 +292,9 @@ export default function InputsHistoryModal({
   const handleDeleteLocal = async (draft: ScopedDraftSummary) => {
     const label = draft.contractNo || (draft.kind === "asset" ? "Asset draft" : "Lot Listing draft");
     if (!confirm(`Delete "${label}"?`)) return;
-    const deleteKey = `local:${draft.kind}:${draft.scopeId || "default"}`;
     try {
-      setDeleting(deleteKey);
-      await deleteScopedDraft(draft.userId, draft.kind, draft.scopeId);
-      setLocalDrafts((current) =>
-        current.filter(
-          (item) =>
-            item.kind !== draft.kind || item.scopeId !== draft.scopeId
-        )
-      );
+      setDeleting(localDraftKey(draft));
+      await removeLocalDraft(draft);
       toast.success("Draft deleted");
     } catch {
       toast.error("Failed to delete the local draft");
@@ -255,6 +302,193 @@ export default function InputsHistoryModal({
       setDeleting(null);
     }
   };
+
+  // Only the signed-in owner's server drafts can be discarded from here.
+  const selectableKeys = useMemo(
+    () => [
+      ...reportDrafts
+        .filter((draft) => userId && draft.user === userId)
+        .map(reportDraftKey),
+      ...localDrafts.map(localDraftKey),
+      ...savedInputs.map(savedInputKey),
+    ],
+    [localDrafts, reportDrafts, savedInputs, userId]
+  );
+
+  // Drop selections for rows that disappeared (deleted, reloaded, account switch).
+  useEffect(() => {
+    setSelected((current) => {
+      if (current.size === 0) return current;
+      const present = new Set(selectableKeys);
+      const next = new Set([...current].filter((key) => present.has(key)));
+      return next.size === current.size ? current : next;
+    });
+  }, [selectableKeys]);
+
+  useEffect(() => {
+    if (isOpen) return;
+    setSelecting(false);
+    setSelected(new Set());
+    setPage(0);
+  }, [isOpen]);
+
+  // Pages run through the sections in display order. Deleting rows can shrink
+  // the page count, so the shown page is clamped instead of trusting `page`.
+  const orderedKeys = useMemo(
+    () => [
+      ...reportDrafts.map(reportDraftKey),
+      ...localDrafts.map(localDraftKey),
+      ...savedInputs.map(savedInputKey),
+    ],
+    [localDrafts, reportDrafts, savedInputs]
+  );
+  const pageCount = Math.max(1, Math.ceil(orderedKeys.length / DRAFTS_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageStart = currentPage * DRAFTS_PAGE_SIZE;
+  const pageKeys = useMemo(
+    () => new Set(orderedKeys.slice(pageStart, pageStart + DRAFTS_PAGE_SIZE)),
+    [orderedKeys, pageStart]
+  );
+  const visibleReportDrafts = reportDrafts.filter((draft) => pageKeys.has(reportDraftKey(draft)));
+  const visibleLocalDrafts = localDrafts.filter((draft) => pageKeys.has(localDraftKey(draft)));
+  const visibleSavedInputs = savedInputs.filter((item) => pageKeys.has(savedInputKey(item)));
+  const pageSelectableKeys = selectableKeys.filter((key) => pageKeys.has(key));
+
+  const goToPage = (next: number) => {
+    setPage(Math.max(0, Math.min(next, pageCount - 1)));
+    bodyRef.current?.scrollTo?.({ top: 0 });
+  };
+
+  const toggleSelected = (key: string) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  // "Select all" acts on the page in view; picks on other pages are kept.
+  const pageAllSelected =
+    pageSelectableKeys.length > 0 && pageSelectableKeys.every((key) => selected.has(key));
+  const pageSomeSelected = pageSelectableKeys.some((key) => selected.has(key));
+
+  const toggleAll = () => {
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const key of pageSelectableKeys) {
+        if (pageAllSelected) next.delete(key);
+        else next.add(key);
+      }
+      return next;
+    });
+  };
+
+  const stopSelecting = () => {
+    setSelecting(false);
+    setSelected(new Set());
+  };
+
+  const handleDeleteSelected = async () => {
+    if (reportDeleteFlightRef.current || !userId) return;
+    const owner = userId;
+    const targets: DeleteTarget[] = [
+      ...reportDrafts
+        .filter((draft) => draft.user === owner && selected.has(reportDraftKey(draft)))
+        .map((draft) => ({
+          key: reportDraftKey(draft),
+          label: reportDraftLabel(draft),
+          run: () => discardReportDraft(draft),
+        })),
+      ...localDrafts
+        .filter((draft) => selected.has(localDraftKey(draft)))
+        .map((draft) => ({
+          key: localDraftKey(draft),
+          label: localDraftLabel(draft),
+          run: async () => {
+            await removeLocalDraft(draft);
+            return true;
+          },
+        })),
+      ...savedInputs
+        .filter((item) => selected.has(savedInputKey(item)))
+        .map((item) => ({
+          key: savedInputKey(item),
+          label: item.name,
+          run: async () => {
+            await removeSavedInput(item._id);
+            return true;
+          },
+        })),
+    ];
+    if (targets.length === 0) return;
+    const noun = targets.length === 1 ? "draft" : "drafts";
+    if (!confirm(`Delete ${targets.length} selected ${noun}? This cannot be undone.`)) return;
+
+    reportDeleteFlightRef.current = true;
+    setBulkDeleting(true);
+    let deleted = 0;
+    const failed: string[] = [];
+    try {
+      // One at a time: each server discard is checked against the exact
+      // revision shown here, and a failure leaves only that row in place.
+      for (const target of targets) {
+        if (currentUserIdRef.current !== owner) return;
+        setDeleting(target.key);
+        try {
+          if (!(await target.run())) return;
+          deleted += 1;
+        } catch {
+          if (currentUserIdRef.current !== owner) return;
+          failed.push(target.label);
+        }
+      }
+      if (deleted > 0) {
+        toast.success(`Deleted ${deleted} ${deleted === 1 ? "draft" : "drafts"}`);
+      }
+      if (failed.length > 0) {
+        const names = failed.slice(0, 3).join(", ") + (failed.length > 3 ? ", ..." : "");
+        toast.error(
+          `${failed.length} ${failed.length === 1 ? "draft" : "drafts"} could not be deleted (${names}). They are still selected; reopen Drafts and try again.`
+        );
+      } else {
+        stopSelecting();
+      }
+    } finally {
+      reportDeleteFlightRef.current = false;
+      setBulkDeleting(false);
+      setDeleting(null);
+    }
+  };
+
+  const renderSelectBox = (key: string, label: string) => (
+    <label className={styles.rowCheck}>
+      {deleting === key ? (
+        <span className="app-spinner" aria-hidden />
+      ) : (
+        <input
+          type="checkbox"
+          checked={selected.has(key)}
+          onChange={() => toggleSelected(key)}
+          disabled={bulkDeleting}
+          aria-label={`Select ${label}`}
+        />
+      )}
+    </label>
+  );
+
+  const rowStyle = (key: string) => ({
+    display: "grid",
+    gridTemplateColumns: selecting ? "auto minmax(0, 1fr)" : "minmax(0, 1fr) auto",
+    alignItems: "stretch",
+    border: `1px solid ${selecting && selected.has(key) ? "var(--app-accent)" : "var(--app-border)"}`,
+    borderRadius: 8,
+    background: selecting && selected.has(key) ? "var(--app-accent-soft)" : "var(--app-panel)",
+    overflow: "hidden",
+  });
+
+  const hasEntries =
+    reportDrafts.length + localDrafts.length + savedInputs.length > 0;
 
   const totalLabel = useMemo(
     () =>
@@ -372,7 +606,70 @@ export default function InputsHistoryModal({
         </div>
       </header>
 
-      <div className="app-dialog__body" style={{ padding: 16 }}>
+      {!loading && hasEntries ? (
+        <div className={styles.toolbar} role="toolbar" aria-label="Select drafts">
+          {selecting ? (
+            <>
+              <label className={styles.selectAll}>
+                <input
+                  type="checkbox"
+                  checked={pageAllSelected}
+                  ref={(input) => {
+                    if (input) input.indeterminate = pageSomeSelected && !pageAllSelected;
+                  }}
+                  onChange={toggleAll}
+                  disabled={bulkDeleting || pageSelectableKeys.length === 0}
+                />
+                <span>{pageCount > 1 ? "Select page" : "Select all"}</span>
+              </label>
+              <span className={styles.selectionCount} aria-live="polite">
+                {selected.size} selected
+              </span>
+              <div className={styles.toolbarActions}>
+                <button
+                  type="button"
+                  className="app-button app-button--secondary"
+                  onClick={stopSelecting}
+                  disabled={bulkDeleting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="app-button app-button--danger"
+                  onClick={() => void handleDeleteSelected()}
+                  disabled={bulkDeleting || selected.size === 0}
+                >
+                  {bulkDeleting ? (
+                    <span className="app-spinner" aria-hidden />
+                  ) : (
+                    <Trash2 size={16} aria-hidden />
+                  )}
+                  <span>
+                    {bulkDeleting
+                      ? "Deleting..."
+                      : selected.size > 0
+                        ? `Delete ${selected.size} selected`
+                        : "Delete selected"}
+                  </span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="app-button app-button--secondary"
+              onClick={() => setSelecting(true)}
+              disabled={deleting !== null}
+            >
+              <ListChecks size={16} aria-hidden />
+              <span>Select drafts</span>
+            </button>
+          )}
+        </div>
+      ) : null}
+
+      <div ref={bodyRef} className={`app-dialog__body ${styles.body}`} style={{ padding: 16 }}>
         {loading ? (
           <div
             className="app-muted"
@@ -419,7 +716,7 @@ export default function InputsHistoryModal({
           </div>
         ) : (
           <div style={{ display: "grid", gap: 18 }}>
-            {reportDrafts.length ? (
+            {visibleReportDrafts.length ? (
               <section aria-labelledby="report-drafts-heading">
                 <h3
                   id="report-drafts-heading"
@@ -437,15 +734,11 @@ export default function InputsHistoryModal({
                     gap: 10,
                   }}
                 >
-                  {reportDrafts.map((draft) => {
-                    const deleteKey = `report:${draft._id}`;
+                  {visibleReportDrafts.map((draft) => {
+                    const deleteKey = reportDraftKey(draft);
                     const kind = draftKindForRecord(draft);
-                    const label =
-                      draft.contractNo ||
-                      draft.title ||
-                      (kind === "asset"
-                        ? "Untitled asset draft"
-                        : "Untitled lot listing draft");
+                    const label = reportDraftLabel(draft);
+                    const canSelect = Boolean(userId) && draft.user === userId;
                     const lotCount =
                       draft.smartUploadSummary?.groups?.length || draft.lots.length;
                     const mediaCount =
@@ -455,21 +748,17 @@ export default function InputsHistoryModal({
                       ) || draft.media.length;
 
                     return (
-                      <li
-                        key={draft._id}
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "minmax(0, 1fr) auto",
-                          alignItems: "stretch",
-                          border: "1px solid var(--app-border)",
-                          borderRadius: 8,
-                          background: "var(--app-panel)",
-                          overflow: "hidden",
-                        }}
-                      >
+                      <li key={draft._id} style={rowStyle(deleteKey)}>
+                        {selecting ? (
+                          canSelect ? renderSelectBox(deleteKey, label) : <span className={styles.rowCheck} />
+                        ) : null}
                         <button
                           type="button"
-                          onClick={() => handleResumeReportDraft(draft)}
+                          onClick={() =>
+                            selecting
+                              ? canSelect && !bulkDeleting && toggleSelected(deleteKey)
+                              : handleResumeReportDraft(draft)
+                          }
                           style={{
                             minWidth: 0,
                             padding: 14,
@@ -541,24 +830,26 @@ export default function InputsHistoryModal({
                             ) : null}
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          className="app-button app-button--icon app-button--danger"
-                          onClick={() => void handleDeleteReportDraft(draft)}
-                          disabled={deleting === deleteKey}
-                          aria-label={`Delete ${label}`}
-                          style={{
-                            alignSelf: "center",
-                            marginRight: 12,
-                            borderColor: "transparent",
-                          }}
-                        >
-                          {deleting === deleteKey ? (
-                            <span className="app-spinner" aria-hidden />
-                          ) : (
-                            <Trash2 size={17} aria-hidden />
-                          )}
-                        </button>
+                        {selecting ? null : (
+                          <button
+                            type="button"
+                            className="app-button app-button--icon app-button--danger"
+                            onClick={() => void handleDeleteReportDraft(draft)}
+                            disabled={deleting === deleteKey}
+                            aria-label={`Delete ${label}`}
+                            style={{
+                              alignSelf: "center",
+                              marginRight: 12,
+                              borderColor: "transparent",
+                            }}
+                          >
+                            {deleting === deleteKey ? (
+                              <span className="app-spinner" aria-hidden />
+                            ) : (
+                              <Trash2 size={17} aria-hidden />
+                            )}
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -566,7 +857,7 @@ export default function InputsHistoryModal({
               </section>
             ) : null}
 
-            {localDrafts.length ? (
+            {visibleLocalDrafts.length ? (
               <section aria-labelledby="local-drafts-heading">
                 <h3
                   id="local-drafts-heading"
@@ -578,26 +869,22 @@ export default function InputsHistoryModal({
                   aria-label="Local drafts"
                   style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 10 }}
                 >
-                  {localDrafts.map((draft) => {
-                    const deleteKey = `local:${draft.kind}:${draft.scopeId || "default"}`;
-                    const label = draft.contractNo ||
-                      (draft.kind === "asset" ? "Untitled asset draft" : "Untitled lot listing draft");
+                  {visibleLocalDrafts.map((draft) => {
+                    const deleteKey = localDraftKey(draft);
+                    const label = localDraftLabel(draft);
                     return (
                       <li
                         key={`${draft.kind}:${draft.scopeId || "default"}`}
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "minmax(0, 1fr) auto",
-                          alignItems: "stretch",
-                          border: "1px solid var(--app-border)",
-                          borderRadius: 8,
-                          background: "var(--app-panel)",
-                          overflow: "hidden",
-                        }}
+                        style={rowStyle(deleteKey)}
                       >
+                        {selecting ? renderSelectBox(deleteKey, label) : null}
                         <button
                           type="button"
-                          onClick={() => handleResumeLocal(draft)}
+                          onClick={() =>
+                            selecting
+                              ? !bulkDeleting && toggleSelected(deleteKey)
+                              : handleResumeLocal(draft)
+                          }
                           style={{
                             minWidth: 0,
                             padding: 14,
@@ -624,20 +911,22 @@ export default function InputsHistoryModal({
                             </span>
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          className="app-button app-button--icon app-button--danger"
-                          onClick={() => void handleDeleteLocal(draft)}
-                          disabled={deleting === deleteKey}
-                          aria-label={`Delete ${label}`}
-                          style={{ alignSelf: "center", marginRight: 12, borderColor: "transparent" }}
-                        >
-                          {deleting === deleteKey ? (
-                            <span className="app-spinner" aria-hidden />
-                          ) : (
-                            <Trash2 size={17} aria-hidden />
-                          )}
-                        </button>
+                        {selecting ? null : (
+                          <button
+                            type="button"
+                            className="app-button app-button--icon app-button--danger"
+                            onClick={() => void handleDeleteLocal(draft)}
+                            disabled={deleting === deleteKey}
+                            aria-label={`Delete ${label}`}
+                            style={{ alignSelf: "center", marginRight: 12, borderColor: "transparent" }}
+                          >
+                            {deleting === deleteKey ? (
+                              <span className="app-spinner" aria-hidden />
+                            ) : (
+                              <Trash2 size={17} aria-hidden />
+                            )}
+                          </button>
+                        )}
                       </li>
                     );
                   })}
@@ -645,7 +934,7 @@ export default function InputsHistoryModal({
               </section>
             ) : null}
 
-            {savedInputs.length ? (
+            {visibleSavedInputs.length ? (
               <section aria-labelledby="saved-inputs-heading">
                 <h3
                   id="saved-inputs-heading"
@@ -657,22 +946,16 @@ export default function InputsHistoryModal({
                   aria-label="Saved inputs"
                   style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 10 }}
                 >
-            {savedInputs.map((item) => (
-              <li
-                key={item._id}
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "minmax(0, 1fr) auto",
-                  alignItems: "stretch",
-                  border: "1px solid var(--app-border)",
-                  borderRadius: 8,
-                  background: "var(--app-panel)",
-                  overflow: "hidden",
-                }}
-              >
+            {visibleSavedInputs.map((item) => (
+              <li key={item._id} style={rowStyle(savedInputKey(item))}>
+                {selecting ? renderSelectBox(savedInputKey(item), item.name) : null}
                 <button
                   type="button"
-                  onClick={() => handleLoad(item)}
+                  onClick={() =>
+                    selecting
+                      ? !bulkDeleting && toggleSelected(savedInputKey(item))
+                      : handleLoad(item)
+                  }
                   style={{
                     minWidth: 0,
                     padding: 14,
@@ -716,24 +999,26 @@ export default function InputsHistoryModal({
                     </span>
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className="app-button app-button--icon app-button--danger"
-                  onClick={() => void handleDelete(item._id, item.name)}
-                  disabled={deleting === item._id}
-                  aria-label={`Delete ${item.name}`}
-                  style={{
-                    alignSelf: "center",
-                    marginRight: 12,
-                    borderColor: "transparent",
-                  }}
-                >
-                  {deleting === item._id ? (
-                    <span className="app-spinner" aria-hidden />
-                  ) : (
-                    <Trash2 size={17} aria-hidden />
-                  )}
-                </button>
+                {selecting ? null : (
+                  <button
+                    type="button"
+                    className="app-button app-button--icon app-button--danger"
+                    onClick={() => void handleDelete(item)}
+                    disabled={deleting === savedInputKey(item)}
+                    aria-label={`Delete ${item.name}`}
+                    style={{
+                      alignSelf: "center",
+                      marginRight: 12,
+                      borderColor: "transparent",
+                    }}
+                  >
+                    {deleting === savedInputKey(item) ? (
+                      <span className="app-spinner" aria-hidden />
+                    ) : (
+                      <Trash2 size={17} aria-hidden />
+                    )}
+                  </button>
+                )}
               </li>
             ))}
                 </ul>
@@ -838,6 +1123,36 @@ export default function InputsHistoryModal({
       ) : null}
 
       <footer className="app-dialog__footer">
+        {!loading && pageCount > 1 ? (
+          <nav className={styles.pager} aria-label="Draft pages">
+            <button
+              type="button"
+              className="app-button app-button--secondary app-button--icon"
+              onClick={() => goToPage(currentPage - 1)}
+              disabled={currentPage === 0}
+              aria-label="Previous page"
+            >
+              <ChevronLeft size={18} aria-hidden />
+            </button>
+            <span className={styles.pageStatus} aria-live="polite">
+              Page {currentPage + 1} of {pageCount}
+              <small>
+                {" "}
+                {pageStart + 1}-{Math.min(pageStart + DRAFTS_PAGE_SIZE, orderedKeys.length)} of{" "}
+                {orderedKeys.length}
+              </small>
+            </span>
+            <button
+              type="button"
+              className="app-button app-button--secondary app-button--icon"
+              onClick={() => goToPage(currentPage + 1)}
+              disabled={currentPage >= pageCount - 1}
+              aria-label="Next page"
+            >
+              <ChevronRight size={18} aria-hidden />
+            </button>
+          </nav>
+        ) : null}
         <button
           type="button"
           className="app-button app-button--secondary"

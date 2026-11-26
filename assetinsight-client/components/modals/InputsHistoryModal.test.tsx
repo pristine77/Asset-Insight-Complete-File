@@ -80,6 +80,73 @@ describe("Drafts window", () => {
     expect(mocks.success).not.toHaveBeenCalled();
   });
 
+  const second = { ...base, _id: "second", clientDraftId: "second", contractNo: "95201", discardRevision: "b".repeat(64) };
+
+  it("deletes several selected drafts after one confirmation", async () => {
+    mocks.list.mockResolvedValue([draft, second]);
+    mocks.delete.mockResolvedValue(undefined);
+    render(<InputsHistoryModal isOpen onClose={vi.fn()} onLoadInput={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select drafts" }));
+    // Selecting hides the single-row delete buttons.
+    expect(screen.queryByRole("button", { name: "Delete 95200" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 selected" }));
+    expect(window.confirm).toHaveBeenCalledExactlyOnceWith("Delete 2 selected drafts? This cannot be undone.");
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Deleted 2 drafts"));
+    expect(mocks.delete).toHaveBeenNthCalledWith(1, "kept", draft.discardRevision);
+    expect(mocks.delete).toHaveBeenNthCalledWith(2, "second", second.discardRevision);
+    expect(mocks.localDelete).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("list", { name: "Report drafts" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete \d+ selected/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps a draft the server refused selected and still deletes the rest", async () => {
+    mocks.list.mockResolvedValue([draft, second]);
+    mocks.delete.mockImplementation(async (id: string) => {
+      if (id === "kept") throw { response: { status: 409, data: { message: "Draft changed." } } };
+    });
+    render(<InputsHistoryModal isOpen onClose={vi.fn()} onLoadInput={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select drafts" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select 95200" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select 95201" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 selected" }));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledTimes(1));
+    expect(mocks.error.mock.calls[0][0]).toContain("1 draft could not be deleted (95200)");
+    expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Deleted 1 draft");
+    expect(screen.getByRole("checkbox", { name: "Select 95200" })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Select 95201" })).not.toBeInTheDocument();
+    expect(mocks.localDelete).toHaveBeenCalledExactlyOnceWith("user-1", "asset", "second");
+  });
+
+  it("pages long lists ten at a time and keeps selections across pages", async () => {
+    const many = Array.from({ length: 23 }, (_, i) => ({
+      ...base, _id: `d${i}`, clientDraftId: `d${i}`, contractNo: String(96000 + i), discardRevision: "c".repeat(64),
+    }));
+    mocks.list.mockResolvedValue(many);
+    render(<InputsHistoryModal isOpen onClose={vi.fn()} onLoadInput={vi.fn()} />);
+    const rows = async () => within(await screen.findByRole("list", { name: "Report drafts" })).getAllByRole("listitem");
+    expect(await rows()).toHaveLength(10);
+    expect(screen.getByText(/Page 1 of 3/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Select drafts" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select page" }));
+    expect(screen.getByText("10 selected")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByText(/Page 2 of 3/)).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Select 96010" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select 96010" }));
+    expect(screen.getByText("11 selected")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await rows()).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Previous page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous page" }));
+    expect(screen.getByRole("checkbox", { name: "Select 96000" })).toBeChecked();
+  });
+
   it("notes a kept draft whose report stopped, and leaves ordinary drafts plain", async () => {
     mocks.list.mockResolvedValue([
       { ...base, _id: "kept", clientDraftId: "kept", title: "Dustin Hawkins",

@@ -1,8 +1,100 @@
+/*
+ * The list scrolls inside the window; header, toolbar and footer stay put.
+ * Do not set `position` here: a modal dialog must keep the browser's
+ * `position: fixed`, or it scrolls away with the page behind it. Fixed (or the
+ * non-modal fallback's absolute) still anchors the storage notice overlay.
+ */
 .dialog {
   width: min(760px, calc(100% - 32px));
   margin: auto;
-  position: relative;
   overflow: hidden;
+}
+
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog[open] > header,
+.dialog[open] > footer,
+.toolbar {
+  flex: none;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-panel-alt);
+}
+
+.selectAll {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.selectionCount {
+  color: var(--app-text-muted);
+  font-size: 13px;
+}
+
+.toolbarActions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+}
+
+.pageStatus {
+  display: grid;
+  min-width: 92px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.pageStatus small {
+  color: var(--app-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.rowCheck {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  cursor: pointer;
+}
+
+.selectAll input,
+.rowCheck input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--app-accent);
+  cursor: pointer;
 }
 
 .headerActions {
@@ -143,6 +235,20 @@
   .helpButton {
     width: 40px;
     padding: 0;
+    justify-content: center;
+  }
+
+  .toolbar {
+    padding-inline: 16px;
+  }
+
+  .toolbarActions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .toolbarActions button {
+    flex: 1;
     justify-content: center;
   }
 
