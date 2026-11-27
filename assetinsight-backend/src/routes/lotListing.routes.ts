@@ -14,9 +14,11 @@ import {
   submitLotListingForApproval,
   resubmitLotListing,
   uploadLotListingPreviewLotImages,
+  uploadLotListingPreviewLotVideos,
 } from "../controller/lotListing.controller.js";
 import { protect } from "../middleware/auth.middleware.js";
 import { uploadSessionFallbackMiddleware } from "../utils/multerStorage.js";
+import { previewLotVideoUploadMiddleware } from "../utils/previewLotVideoUpload.js";
 import {
   completeUploadSession,
   getUploadSessionStatus,
@@ -62,6 +64,8 @@ router.get("/:id/preview", protect, getLotListingPreview);
 router.get("/:id/submitted-preview", protect, getLotListingSubmittedPreview);
 router.put("/:id/preview", protect, updateLotListingPreview);
 router.post("/:id/preview/lots/:lotKey/images", protect, uploadMiddleware, uploadLotListingPreviewLotImages);
+// MP4/MOV only, size-limited; listed like camera clips (utils/previewLotVideoUpload.ts).
+router.post("/:id/preview/lots/:lotKey/videos", protect, previewLotVideoUploadMiddleware, uploadLotListingPreviewLotVideos);
 router.post("/:id/preview/spec-pdf", protect, refreshLotListingSpecPdf);
 
 // Submit for approval

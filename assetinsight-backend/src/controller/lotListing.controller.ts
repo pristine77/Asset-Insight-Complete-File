@@ -41,6 +41,10 @@ import {
   parseMultipartPreviewData,
 } from "../utils/previewLotImageUpload.js";
 import {
+  appendVideosToPreviewLot,
+  collectPreviewVideoUploadFiles,
+} from "../utils/previewLotVideoUpload.js";
+import {
   getReportDownloadAccessForGeneration,
   releaseStatusForPayload,
 } from "../service/reportReleaseService.js";
@@ -1933,10 +1937,19 @@ export const updateLotListingPreview = async (req: AuthRequest, res: Response) =
   }
 };
 
-export const uploadLotListingPreviewLotImages = async (req: AuthRequest, res: Response) => {
+/**
+ * Adds photos or videos to one lot of a saved preview. Videos (2026-11-27)
+ * follow the photo path exactly - same checks, save and regeneration - and are
+ * listed where camera clips are (utils/previewLotVideoUpload.ts explains).
+ */
+const uploadLotListingPreviewLotMedia = (media: "images" | "videos") => async (req: AuthRequest, res: Response) => {
+  const noun = media === "images" ? "images" : "videos";
+  const Noun = media === "images" ? "Images" : "Videos";
   // Capture every temporary file before validation so every early return and exception
   // can clean up Multer's disk artifacts.
-  const uploadedFiles = collectPreviewImageUploadFiles(req.files);
+  const uploadedFiles = media === "images"
+    ? collectPreviewImageUploadFiles(req.files)
+    : collectPreviewVideoUploadFiles(req.files);
   try {
     const { id, lotKey } = req.params;
     const incomingPreviewData = parseMultipartPreviewData(req.body?.preview_data);
@@ -1975,18 +1988,41 @@ export const uploadLotListingPreviewLotImages = async (req: AuthRequest, res: Re
       previousPreviewData: previewBuild.previousPreviewData,
     });
 
-    const appendResult = await appendImagesToPreviewLot({
-      kind: "lot-listing",
-      previewData: candidatePreviewData,
-      rootImageUrls: listing.imageUrls,
-      reportId: String(listing._id),
-      lotKey: lotKey || "",
-      files: uploadedFiles,
-      watermarkImages: resolvePhotoWatermark(
-        candidatePreviewData?.watermark_images,
-        (listing as any).watermark_images
-      ),
-    });
+    let appendResult: { previewData: any; added: unknown[]; duplicatesSkipped: number; lotIndex: number };
+    let applyReportMediaList: () => void;
+    if (media === "images") {
+      const imageResult = await appendImagesToPreviewLot({
+        kind: "lot-listing",
+        previewData: candidatePreviewData,
+        rootImageUrls: listing.imageUrls,
+        reportId: String(listing._id),
+        lotKey: lotKey || "",
+        files: uploadedFiles,
+        watermarkImages: resolvePhotoWatermark(
+          candidatePreviewData?.watermark_images,
+          (listing as any).watermark_images
+        ),
+      });
+      appendResult = imageResult;
+      applyReportMediaList = () => {
+        listing.imageUrls = imageResult.imageUrls;
+        listing.markModified("imageUrls");
+      };
+    } else {
+      const videoResult = await appendVideosToPreviewLot({
+        previewData: candidatePreviewData,
+        rootVideoUrls: listing.videoUrls,
+        reportId: String(listing._id),
+        lotKey: lotKey || "",
+        files: uploadedFiles,
+      });
+      appendResult = videoResult;
+      // The report's own list is what YouTube trusts; only the server adds to it.
+      applyReportMediaList = () => {
+        listing.videoUrls = videoResult.videoUrls;
+        listing.markModified("videoUrls");
+      };
+    }
 
     const hasPreviewChanges =
       appendResult.added.length > 0 ||
@@ -1994,8 +2030,7 @@ export const uploadLotListingPreviewLotImages = async (req: AuthRequest, res: Re
         stablePreviewJson(appendResult.previewData);
     if (hasPreviewChanges) {
       applyLotListingPreviewData(listing, appendResult.previewData);
-      listing.imageUrls = appendResult.imageUrls;
-      listing.markModified("imageUrls");
+      applyReportMediaList();
     }
     const previousWorkflowStatus = listing.status;
 
@@ -2062,7 +2097,7 @@ export const uploadLotListingPreviewLotImages = async (req: AuthRequest, res: Re
         await dispatchLotListingFilesHandoff({
           queueInput: regenerationHandoff!.input,
           outbox: regenerationHandoff?.outbox,
-          context: "preview image update",
+          context: media === "images" ? "preview image update" : "preview video update",
         });
       } catch (queueError) {
         await reconcileLotListingFilesQueueFailure(
@@ -2079,10 +2114,10 @@ export const uploadLotListingPreviewLotImages = async (req: AuthRequest, res: Re
       resolveLotListingDownloadState(listing);
     return res.status(200).json({
       message: shouldRegenerateFiles
-        ? "Images uploaded. Files are being regenerated."
+        ? `${Noun} uploaded. Files are being regenerated.`
         : !hasPreviewChanges && appendResult.duplicatesSkipped > 0
-          ? "These images are already saved."
-          : "Images uploaded.",
+          ? `These ${noun} are already saved.`
+          : `${Noun} uploaded.`,
       data: {
         preview_data: listing.preview_data,
         preview_files: downloadable ? listing.preview_files : {},
@@ -2090,8 +2125,15 @@ export const uploadLotListingPreviewLotImages = async (req: AuthRequest, res: Re
         downloadable,
         download_access: downloadAccess,
         ...generation,
-        imageUrls: listing.imageUrls || [],
-        image_count: Array.isArray(listing.imageUrls) ? listing.imageUrls.length : 0,
+        ...(media === "images"
+          ? {
+              imageUrls: listing.imageUrls || [],
+              image_count: Array.isArray(listing.imageUrls) ? listing.imageUrls.length : 0,
+            }
+          : {
+              videoUrls: listing.videoUrls || [],
+              video_count: Array.isArray(listing.videoUrls) ? listing.videoUrls.length : 0,
+            }),
         added: appendResult.added,
         duplicatesSkipped: appendResult.duplicatesSkipped,
         lotIndex: appendResult.lotIndex,
@@ -2102,14 +2144,17 @@ export const uploadLotListingPreviewLotImages = async (req: AuthRequest, res: Re
     });
   } catch (error: any) {
     await cleanupMulterFiles(uploadedFiles);
-    console.error("Error uploading lot listing preview lot images:", error);
+    console.error(`Error uploading lot listing preview lot ${noun}:`, error);
     const statusCode = Number(error?.statusCode);
     return res.status(Number.isInteger(statusCode) ? statusCode : 500).json({
       ...(error?.code ? { code: String(error.code) } : {}),
-      message: error?.message || "Error uploading preview lot images",
+      message: error?.message || `Error uploading preview lot ${noun}`,
     });
   }
 };
+
+export const uploadLotListingPreviewLotImages = uploadLotListingPreviewLotMedia("images");
+export const uploadLotListingPreviewLotVideos = uploadLotListingPreviewLotMedia("videos");
 
 export const refreshLotListingSpecPdf = async (req: AuthRequest, res: Response) => {
   try {

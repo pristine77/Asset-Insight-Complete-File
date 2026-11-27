@@ -19,7 +19,7 @@ const reportJobUploadDir = path.resolve(process.cwd(), "uploads", "report-jobs")
 const apkReleaseUploadDir = path.resolve(process.cwd(), "uploads", "apk-releases");
 const reportDraftUploadDir = path.resolve(process.cwd(), "uploads", "report-drafts");
 
-const reportJobStorage = multer.diskStorage({
+export const reportJobStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     try {
       fs.mkdirSync(reportJobUploadDir, { recursive: true });

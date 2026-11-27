@@ -20,17 +20,25 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   promoteDraftPreview: vi.fn(),
   submitForApproval: vi.fn(),
+  uploadVideos: vi.fn(),
 }));
 
-vi.mock("@/services/lotListing", () => ({
-  getLotListingPreview: vi.fn(),
-  getLotListingSubmittedPreview: vi.fn(),
-  updateLotListingPreview: vi.fn(),
-  uploadLotListingPreviewLotImages: vi.fn(),
-  refreshLotListingSpecPdf: vi.fn(),
-  submitLotListingForApproval: mocks.submitForApproval,
-  resubmitLotListing: vi.fn(),
-}));
+vi.mock("@/services/lotListing", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/lotListing")>();
+  return {
+    getLotListingPreview: vi.fn(),
+    getLotListingSubmittedPreview: vi.fn(),
+    updateLotListingPreview: vi.fn(),
+    uploadLotListingPreviewLotImages: vi.fn(),
+    uploadLotListingPreviewLotVideos: mocks.uploadVideos,
+    isPreviewLotVideoFile: actual.isPreviewLotVideoFile,
+    PREVIEW_LOT_VIDEO_ACCEPT: actual.PREVIEW_LOT_VIDEO_ACCEPT,
+    PREVIEW_LOT_VIDEO_MAX_BYTES: actual.PREVIEW_LOT_VIDEO_MAX_BYTES,
+    refreshLotListingSpecPdf: vi.fn(),
+    submitLotListingForApproval: mocks.submitForApproval,
+    resubmitLotListing: vi.fn(),
+  };
+});
 
 vi.mock("@/services/assets", () => ({
   getAssetCategorySpecs: mocks.getAssetCategorySpecs,
@@ -432,5 +440,68 @@ describe("LotListingPreviewModal inspection location", () => {
       preview_data: makeListingPreview().data.preview_data,
     });
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+});
+
+/*
+ * Videos on a saved preview (2026-11-27): shown under each lot's photos and,
+ * for the owner, added with Upload video. The server lists them where camera
+ * clips go, so the files and YouTube treat them the same.
+ */
+describe("LotListingPreviewModal lot videos", () => {
+  const cameraClip = "https://assetinsight.test/uploads/lot-listing/videos/camera.mp4";
+  const withVideo = () => {
+    const response = makeListingPreview();
+    (response.data.preview_data.lots[0] as any).video_urls = [cameraClip];
+    return response;
+  };
+
+  beforeEach(() => {
+    mocks.uploadVideos.mockReset();
+    mocks.toastError.mockReset();
+    mocks.toastSuccess.mockReset();
+    mocks.getAssetCategorySpecs.mockResolvedValue({ data: [] });
+  });
+
+  it("shows a lot's videos and uploads an MP4 to that lot", async () => {
+    const added = "https://assetinsight.test/uploads/lot-listing/preview-additions/videos/abc/def.mp4";
+    const response = withVideo();
+    mocks.uploadVideos.mockResolvedValue({
+      message: "Videos uploaded.",
+      data: { preview_data: { ...response.data.preview_data,
+        lots: [{ ...response.data.preview_data.lots[0], video_urls: [cameraClip, added] }] } },
+    });
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
+      loadPreviewDataOverride={vi.fn().mockResolvedValue(response)} />);
+    expect(await screen.findByText("Videos (1)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lot 1 video 1")).toHaveAttribute("src", cameraClip);
+
+    const clip = new File(["clip"], "walkaround.mp4", { type: "video/mp4" });
+    fireEvent.change(screen.getByLabelText("Choose videos for lot 1"), { target: { files: [clip] } });
+    await waitFor(() => expect(mocks.uploadVideos).toHaveBeenCalledTimes(1));
+    expect(mocks.uploadVideos).toHaveBeenCalledWith("video-preview", "lot-1", [clip], expect.any(Object), expect.any(Function));
+    expect(await screen.findByText("Videos (2)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lot 1 video 2")).toHaveAttribute("src", added);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("Videos uploaded.");
+  });
+
+  it("refuses a file that is not an MP4 or MOV without uploading", async () => {
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
+      loadPreviewDataOverride={vi.fn().mockResolvedValue(withVideo())} />);
+    await screen.findByText("Videos (1)");
+    fireEvent.change(screen.getByLabelText("Choose videos for lot 1"), {
+      target: { files: [new File(["photo"], "photo.jpg", { type: "image/jpeg" })] },
+    });
+    expect(mocks.toastError).toHaveBeenCalledWith("Only MP4 or MOV videos can be added to a lot.");
+    expect(mocks.uploadVideos).not.toHaveBeenCalled();
+  });
+
+  it("lets an approver watch the lot's videos but not add any", async () => {
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()} isAssignedApprovalMode
+      uploadPreviewLotImagesOverride={vi.fn()} loadPreviewDataOverride={vi.fn().mockResolvedValue(withVideo())} />);
+    expect(await screen.findByText("Videos (1)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lot 1 video 1")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Upload video/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Choose videos for lot 1")).not.toBeInTheDocument();
   });
 });
