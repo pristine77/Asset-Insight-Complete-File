@@ -836,10 +836,12 @@ const PreviewScreen = ({
   const addPhotosToLot = async (lot: any, lotIndex: number) => {
     if ((isAsset || isLotListing) && previewBusyRef.current) return;
     const contextAtStart = reportContextKey;
-    const requestRevision = previewRequestRevisionRef.current;
-    const isCurrent = () =>
-      reportContextRef.current === contextAtStart &&
-      previewRequestRevisionRef.current === requestRevision;
+    // Only another report makes the picker result or the server reply stale.
+    // The preview reloads whenever the app re-renders (a new onBack from App,
+    // e.g. a notification count); treating that as stale dropped the reply and
+    // left "Adding" on the button (seen with videos on the S24, 2026-11-27).
+    // The request sends the latest preview, never a copy from before a reload.
+    const isCurrent = () => reportContextRef.current === contextAtStart;
     const permissionGranted = await ensurePhotoPickerAccess();
     if (!isCurrent()) return;
     if (!permissionGranted) {
@@ -866,12 +868,13 @@ const PreviewScreen = ({
 
     setUploadingLotKey(lotKey);
     resetAssetLotSelection();
+    const latestPreview = previewDataRef.current;
     try {
       const response = isLotListing
-        ? await lotListingService.uploadPreviewLotImages(reportId, lotKey, selectedImages, previewData)
+        ? await lotListingService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview)
         : isAssignedApproval
-          ? await assignedApprovalService.uploadPreviewLotImages(reportId, lotKey, selectedImages, previewData)
-          : await assetService.uploadPreviewLotImages(reportId, lotKey, selectedImages, previewData);
+          ? await assignedApprovalService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview)
+          : await assetService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview);
       if (!isCurrent()) return;
       const payload = response?.data || {};
       if (payload.preview_data) {
@@ -900,10 +903,8 @@ const PreviewScreen = ({
   const addVideosToLot = async (lot: any, lotIndex: number) => {
     if (!canUploadLotVideos || previewBusyRef.current || uploadingVideoLotKey || uploadingLotKey) return;
     const contextAtStart = reportContextKey;
-    const requestRevision = previewRequestRevisionRef.current;
-    const isCurrent = () =>
-      reportContextRef.current === contextAtStart &&
-      previewRequestRevisionRef.current === requestRevision;
+    // As for photos: only another report makes the picker result stale.
+    const isCurrent = () => reportContextRef.current === contextAtStart;
     const permissionGranted = await ensurePhotoPickerAccess();
     if (!isCurrent()) return;
     if (!permissionGranted) {
@@ -947,7 +948,7 @@ const PreviewScreen = ({
           name: asset.fileName || `preview-lot-${lotIndex + 1}-video-${index + 1}.mp4`,
           type: asset.mimeType || null,
         })),
-        previewData,
+        previewDataRef.current,
         (progress) => {
           if (isSameReport()) setVideoUploadProgress(progress);
         }
@@ -1011,7 +1012,7 @@ const PreviewScreen = ({
                 reportId,
                 getLotUploadKey(lot, lotIndex),
                 url,
-                previewData
+                previewDataRef.current
               );
               if (!isCurrent()) return;
               const payload = response?.data || {};

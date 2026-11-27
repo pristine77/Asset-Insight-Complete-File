@@ -38,7 +38,7 @@ jest.mock('../services/lotListingService', () => {
   const actual = jest.requireActual('../services/lotListingService');
   return {
     __esModule: true,
-    default: { uploadPreviewLotVideos: jest.fn(), removePreviewLotVideo: jest.fn() },
+    default: { uploadPreviewLotVideos: jest.fn(), removePreviewLotVideo: jest.fn(), uploadPreviewLotImages: jest.fn() },
     isPreviewLotVideoAsset: actual.isPreviewLotVideoAsset,
     PREVIEW_LOT_VIDEO_MAX_BYTES: actual.PREVIEW_LOT_VIDEO_MAX_BYTES,
     PREVIEW_LOT_VIDEO_MAX_FILES: actual.PREVIEW_LOT_VIDEO_MAX_FILES,
@@ -172,5 +172,32 @@ it.each([
   expect(await screen.findByText(count)).toBeTruthy();
   expect(await screen.findByText('Add video')).toBeTruthy();
   expect(screen.queryByText('Uploading…')).toBeNull();
+  expect(Alert.alert).toHaveBeenCalledWith(title, expect.any(String));
+});
+
+/*
+ * Add photos had the same check (fixed 2026-11-27): a reload of the same
+ * preview while photos upload must not drop the reply or leave "Adding".
+ */
+it.each([
+  ['added photos', { data: { preview_data: previewData(), imageUrls: ['https://assetinsight.pro/photo-0.jpg', 'https://assetinsight.pro/photo-1.jpg'] } }, 'Images added'],
+  ['a refusal', { response: { status: 400, data: { message: 'This lot can accept 0 more photo(s).' } } }, 'Upload failed'],
+])('finishes a photo upload with %s even when the preview reloads meanwhile', async (_label, outcome, title) => {
+  serve(previewData());
+  let settle!: () => void;
+  const pending = new Promise((resolve, reject) => { settle = 'response' in outcome ? () => reject(outcome) : () => resolve(outcome); });
+  jest.mocked(lotListingService.uploadPreviewLotImages).mockReturnValue(pending as any);
+  pick([{ uri: 'file:///cache/p.jpg', fileName: 'p.jpg', mimeType: 'image/jpeg', type: 'image' }]);
+  const view = await render(<PreviewScreen reportId="listing-report" reportType="LotListing" mode="pending" onBack={jest.fn()} />);
+  // Add photos hands its upload promise to the press, so the press finishes
+  // only after the upload settles: start it, reload, settle, then await it.
+  const pressing = fireEvent.press(await screen.findByText('Add photos'));
+  expect(await screen.findByText('Adding')).toBeTruthy();
+  await view.rerender(<PreviewScreen reportId="listing-report" reportType="LotListing" mode="pending" onBack={jest.fn()} />);
+  await waitFor(() => expect(jest.mocked(api.get).mock.calls.filter(([url]) => String(url).includes('/preview')).length).toBeGreaterThan(1));
+  await act(async () => { settle(); await Promise.resolve(); });
+  await pressing;
+  expect(await screen.findByText('Add photos')).toBeTruthy();
+  expect(screen.queryByText('Adding')).toBeNull();
   expect(Alert.alert).toHaveBeenCalledWith(title, expect.any(String));
 });
