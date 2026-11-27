@@ -90,6 +90,47 @@
 .deleteButton { position: absolute; right: 12px; bottom: 13px; width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--app-text-subtle); }
 .deleteButton:hover { background: var(--app-danger-soft); color: var(--app-danger); }
 
+/* Select several to delete (2026-11-26). The bar stays at the top of the list
+   while it scrolls; a ticked row is outlined in the accent colour. */
+.toolbar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-panel-alt);
+}
+.selectAll { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; font-size: .8rem; font-weight: 700; cursor: pointer; }
+.selectionCount { color: var(--app-text-muted); font-size: .78rem; }
+.toolbarActions { display: flex; gap: 8px; margin-left: auto; }
+.cancelButton,
+.bulkDeleteButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: .78rem;
+  font-weight: 700;
+}
+.cancelButton { border: 1px solid var(--app-border); background: var(--app-panel); color: var(--app-text); }
+/* Outlined red, as the app's own danger button (.app-button--danger). */
+.bulkDeleteButton { border: 1px solid var(--app-danger-border); background: var(--app-danger-soft); color: var(--app-danger); }
+.bulkDeleteButton:hover:not(:disabled) { border-color: var(--app-danger); }
+.bulkDeleteButton:disabled,
+.cancelButton:disabled { cursor: not-allowed; opacity: .55; }
+.itemSelect { padding-right: 16px; cursor: pointer; }
+.selectAll input,
+.itemCheck { width: 18px; height: 18px; flex: 0 0 auto; margin: 0; accent-color: var(--app-accent); cursor: pointer; }
+/* On the row itself, so the hover colour cannot hide that it is ticked. */
+.item[data-picked="true"] .itemSelect,
+.item[data-picked="true"] .itemSelect:hover { background: var(--app-accent-soft); box-shadow: inset 3px 0 0 var(--app-accent); }
+
 .state { min-height: 270px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 24px; color: var(--app-text-muted); text-align: center; }
 .state strong { color: var(--app-text); }
 .state span { font-size: .8rem; }
@@ -110,4 +151,7 @@
   .backdrop { align-items: flex-end; padding: 0; }
   .panel { width: 100%; max-height: min(84vh, 720px); border-radius: 12px 12px 0 0; }
   .textButton { font-size: .72rem; }
+  /* One line on a phone: Delete N selected already shows the count, so the
+     separate count is only read out, not shown. */
+  .selectionCount { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 }

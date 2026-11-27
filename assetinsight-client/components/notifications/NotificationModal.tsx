@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Bell, CheckCheck, ChevronRight, Trash2, X } from "lucide-react";
+import { ArrowLeft, Bell, CheckCheck, ChevronRight, ListChecks, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
+import { toast } from "@/components/ui/toast";
 import {
   notificationCacheKey,
   NotificationsService,
@@ -110,6 +111,60 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
     await refreshNotificationCaches();
   };
 
+  // Delete several at once (owner, 2026-11-26: "multi notification
+  // deletion"), as the Drafts window does: Select shows a box on each
+  // notification, then Select all, the count, Cancel and Delete N selected,
+  // after one confirmation. Each one goes through the same ownership-checked
+  // DELETE /notifications/:id as the row's own trash button; one the server
+  // refuses stays listed and selected.
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  // Only notifications still in the list count; a refresh can drop some.
+  const pickedItems = items.filter((item) => picked.has(item.id));
+  const allPicked = items.length > 0 && pickedItems.length === items.length;
+
+  const togglePicked = (id: string) => {
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAllPicked = () => {
+    setPicked(allPicked ? new Set() : new Set(items.map((item) => item.id)));
+  };
+
+  const stopSelecting = () => {
+    setSelecting(false);
+    setPicked(new Set());
+  };
+
+  const deleteSelected = async () => {
+    const targets = pickedItems;
+    if (bulkDeleting || targets.length === 0) return;
+    const noun = targets.length === 1 ? "notification" : "notifications";
+    if (!window.confirm(`Delete ${targets.length} selected ${noun}?`)) return;
+    setBulkDeleting(true);
+    try {
+      const results = await Promise.allSettled(targets.map((item) => NotificationsService.remove(item.id)));
+      const failed = targets.filter((_, index) => results[index].status === "rejected");
+      const deleted = targets.length - failed.length;
+      await refreshNotificationCaches().catch(() => undefined);
+      if (deleted > 0) toast.success(`Deleted ${deleted} ${deleted === 1 ? "notification" : "notifications"}`);
+      if (failed.length > 0) {
+        setPicked(new Set(failed.map((item) => item.id)));
+        toast.error(`${failed.length} ${failed.length === 1 ? "notification" : "notifications"} could not be deleted. They are still selected; try again.`);
+      } else {
+        stopSelecting();
+      }
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   return (
     <div className={styles.backdrop} role="presentation" onMouseDown={onClose}>
       <div
@@ -135,6 +190,11 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
                 <CheckCheck size={16} /> Mark all read
               </button>
             ) : null}
+            {!selected && !selecting && items.length > 0 ? (
+              <button type="button" className={styles.textButton} onClick={() => setSelecting(true)}>
+                <ListChecks size={16} /> Select
+              </button>
+            ) : null}
             <button type="button" className={styles.iconButton} onClick={onClose} aria-label="Close notifications">
               <X size={18} />
             </button>
@@ -152,8 +212,59 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
           ) : items.length === 0 ? (
             <div className={styles.state}><Bell size={28} /><strong>You are all caught up</strong><span>New report and CRM updates will appear here.</span></div>
           ) : (
-            items.map((item) => (
-              <article className={styles.item} data-unread={!item.read} key={item.id}>
+            <>
+            {selecting ? (
+              <div className={styles.toolbar} role="toolbar" aria-label="Select notifications">
+                <label className={styles.selectAll}>
+                  <input
+                    type="checkbox"
+                    checked={allPicked}
+                    ref={(input) => {
+                      if (input) input.indeterminate = pickedItems.length > 0 && !allPicked;
+                    }}
+                    onChange={toggleAllPicked}
+                    disabled={bulkDeleting}
+                  />
+                  <span>Select all</span>
+                </label>
+                <span className={styles.selectionCount} aria-live="polite">{pickedItems.length} selected</span>
+                <div className={styles.toolbarActions}>
+                  <button type="button" className={styles.cancelButton} onClick={stopSelecting} disabled={bulkDeleting}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.bulkDeleteButton}
+                    onClick={() => void deleteSelected()}
+                    disabled={bulkDeleting || pickedItems.length === 0}
+                  >
+                    <Trash2 size={15} aria-hidden />
+                    {bulkDeleting ? "Deleting..." : pickedItems.length > 0 ? `Delete ${pickedItems.length} selected` : "Delete selected"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {items.map((item) => (
+              <article className={styles.item} data-unread={!item.read} data-picked={selecting && picked.has(item.id)} key={item.id}>
+                {selecting ? (
+                  // While selecting, the whole row ticks its box instead of opening.
+                  <label className={`${styles.itemLink} ${styles.itemSelect}`}>
+                    <input
+                      type="checkbox"
+                      className={styles.itemCheck}
+                      checked={picked.has(item.id)}
+                      onChange={() => togglePicked(item.id)}
+                      disabled={bulkDeleting}
+                      aria-label={`Select ${item.title}`}
+                    />
+                    <span className={styles.unreadDot} aria-hidden />
+                    <span className={styles.itemCopy}>
+                      <strong>{item.title}</strong>
+                      <span>{item.body}</span>
+                      <small>{relativeDate(item.createdAt)}</small>
+                    </span>
+                  </label>
+                ) : (
                 <Link
                   className={styles.itemLink}
                   data-notification-id={item.id}
@@ -175,11 +286,15 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
                   </span>
                   <ChevronRight size={17} aria-hidden />
                 </Link>
-                <button type="button" className={styles.deleteButton} onClick={() => void remove(item)} aria-label={`Delete ${item.title}`}>
-                  <Trash2 size={15} />
-                </button>
+                )}
+                {selecting ? null : (
+                  <button type="button" className={styles.deleteButton} onClick={() => void remove(item)} aria-label={`Delete ${item.title}`}>
+                    <Trash2 size={15} />
+                  </button>
+                )}
               </article>
-            ))
+            ))}
+            </>
           )}
         </div>
 

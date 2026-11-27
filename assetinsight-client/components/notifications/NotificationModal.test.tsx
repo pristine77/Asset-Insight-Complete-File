@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceNotification } from "@/services/notifications";
 import { NotificationsService } from "@/services/notifications";
@@ -6,8 +6,9 @@ import { previewReminderDetails } from "@/lib/previewReminderNotification";
 import NotificationModal from "./NotificationModal";
 import NotificationsPage from "@/app/(main)/notifications/page";
 
-const mocks = vi.hoisted(() => ({ swr: vi.fn(), push: vi.fn() }));
+const mocks = vi.hoisted(() => ({ swr: vi.fn(), push: vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("swr", () => ({ default: mocks.swr, mutate: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("@/components/ui/toast", () => ({ toast: mocks.toast }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/context/AuthContext", () => ({ useAuthContext: () => ({ user: { _id: "owner-1" } }) }));
 vi.mock("next/link", () => ({ default: ({ children, prefetch: _prefetch, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { prefetch?: boolean }) => <a {...props}>{children}</a> }));
@@ -105,6 +106,87 @@ describe("full saved preview notification messages", () => {
   it.each(["/drafts", "/dashboard"])("keeps legacy %s draft reminders linked to Drafts instead of treating their ID as a report", (route) => {
     expect(previewReminderDetails({ ...reminder, data: { reportId, reportType: "LotListing", contractNo: "93530", route } }))
       .toMatchObject({ previewHref: "/drafts", linkLabel: "Open drafts", message: reminder.body });
+  });
+
+  describe("deleting several at once (owner, 2026-11-26: \"multi notification deletion\")", () => {
+    const crm = (id: string, title: string): WorkspaceNotification => ({
+      id, type: "crm_due", title, body: `${title} is overdue.`, read: true, createdAt: "2026-11-26T10:00:00Z", data: { route: "/incoming" },
+    });
+    const three = [crm("n-1", "CRM Task Overdue A"), crm("n-2", "CRM Task Overdue B"), crm("n-3", "CRM Tasks Need Attention")];
+
+    beforeEach(() => {
+      mocks.swr.mockReturnValue({ data: { items: three, total: 3, unreadCount: 0 }, isLoading: false });
+      vi.mocked(NotificationsService.remove).mockResolvedValue(undefined);
+    });
+
+    it("Select shows a box on each notification; a row ticks instead of opening, and the row trash buttons step aside", () => {
+      const onClose = vi.fn();
+      render(<NotificationModal onClose={onClose} />);
+      expect(screen.queryByRole("toolbar", { name: "Select notifications" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      expect(screen.getByRole("toolbar", { name: "Select notifications" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: /^Delete CRM/ })).toBeNull();
+      expect(screen.queryByRole("link", { name: /CRM Task Overdue A/ })).toBeNull();
+      fireEvent.click(screen.getByText("CRM Task Overdue A"));
+      expect(screen.getByRole("checkbox", { name: "Select CRM Task Overdue A" })).toBeChecked();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByText("1 selected")).toBeVisible();
+      expect(screen.getByRole("button", { name: /Delete 1 selected/ })).toBeEnabled();
+    });
+
+    it("Select all, one confirmation, then every selected notification is deleted and selecting ends", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      render(<NotificationModal onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      const bar = screen.getByRole("toolbar", { name: "Select notifications" });
+      fireEvent.click(within(bar).getByRole("checkbox"));
+      expect(screen.getByText("3 selected")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: /Delete 3 selected/ }));
+      expect(confirm).toHaveBeenCalledWith("Delete 3 selected notifications?");
+      await waitFor(() => expect(mocks.toast.success).toHaveBeenCalledWith("Deleted 3 notifications"));
+      expect(vi.mocked(NotificationsService.remove).mock.calls.map(([id]) => id)).toEqual(["n-1", "n-2", "n-3"]);
+      expect(screen.queryByRole("toolbar", { name: "Select notifications" })).toBeNull();
+      confirm.mockRestore();
+    });
+
+    it("deletes nothing when the confirmation is cancelled", () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      render(<NotificationModal onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select CRM Task Overdue B" }));
+      fireEvent.click(screen.getByRole("button", { name: /Delete 1 selected/ }));
+      expect(NotificationsService.remove).not.toHaveBeenCalled();
+      expect(screen.getByRole("checkbox", { name: "Select CRM Task Overdue B" })).toBeChecked();
+      confirm.mockRestore();
+    });
+
+    it("one the server refuses stays selected, with a message; the others are deleted", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      vi.mocked(NotificationsService.remove).mockImplementation(async (id: string) => {
+        if (id === "n-2") throw new Error("Notification not found");
+      });
+      render(<NotificationModal onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select CRM Task Overdue A" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select CRM Task Overdue B" }));
+      fireEvent.click(screen.getByRole("button", { name: /Delete 2 selected/ }));
+      await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("1 notification could not be deleted. They are still selected; try again."));
+      expect(mocks.toast.success).toHaveBeenCalledWith("Deleted 1 notification");
+      expect(screen.getByRole("checkbox", { name: "Select CRM Task Overdue B" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Select CRM Task Overdue A" })).not.toBeChecked();
+      expect(screen.getByRole("toolbar", { name: "Select notifications" })).toBeVisible();
+      confirm.mockRestore();
+    });
+
+    it("Cancel leaves selecting with nothing deleted", () => {
+      render(<NotificationModal onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Select" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Select CRM Tasks Need Attention" }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("toolbar", { name: "Select notifications" })).toBeNull();
+      expect(screen.getByRole("link", { name: /CRM Tasks Need Attention/ })).toBeVisible();
+      expect(NotificationsService.remove).not.toHaveBeenCalled();
+    });
   });
 
   it("does not treat arbitrary dashboard URLs as legacy draft reminders", () => {
