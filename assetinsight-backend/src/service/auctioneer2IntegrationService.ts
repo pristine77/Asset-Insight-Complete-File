@@ -1494,6 +1494,11 @@ export async function listAuctioneerIncoming(force: boolean, userId: string) {
         status: belongsToCurrentUser
           ? publicIncomingStatus(workItem)
           : "claimed",
+        // The phone app opens claimed / report-created / re-opened work only
+        // when this is true. It was never sent, so every user's own work read
+        // as someone else's ("This work is not available to open"; contract
+        // 825976, 2026-11-27).
+        claimedByMe: Boolean(workItem) && belongsToCurrentUser,
         ...(publicAssignedUserId
           ? {
               assignedUser: {
@@ -1546,6 +1551,8 @@ export async function listAuctioneerIncoming(force: boolean, userId: string) {
           0,
         pendingLotCount: 0,
         status: publicIncomingStatus(workItem),
+        // Only this user's own open work items reach this list.
+        claimedByMe: true,
         ...(isProposalListWorkItem(workItem) ? { proposalList: true } : {}),
         assignedUser: {
           id: assignmentUserId,
@@ -1570,7 +1577,7 @@ export async function listAuctioneerIncoming(force: boolean, userId: string) {
       customerName: contract.customerName || "", ...contractContactNames(contract, contract.id), description: contract.description || "",
       eventTitle: contract.eventTitle || "", eventDate: contract.eventDate, eventTime: contract.eventTime, eventClosed: contract.eventClosed,
       reopenUntil: contract.reopenUntil, location: contract.location || "", kind: "unknown" as const, lotCount: 0, pendingLotCount: 0,
-      status: "sent" as const, assignedToCurrentUser: true, assignedUser: { id: userId },
+      status: "sent" as const, claimedByMe: Boolean(own), assignedToCurrentUser: true, assignedUser: { id: userId },
       ...(own ? { claimedBy: publicClaimedBy(own.claimedBy), workItemId: String(own._id), selectedReportType: own.selectedReportType as AuctioneerReportType } : {}) };
   });
   const completedIds = new Set(completedRows.map(row => row.contractId));

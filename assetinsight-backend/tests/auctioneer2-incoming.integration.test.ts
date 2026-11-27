@@ -925,6 +925,40 @@ describe.sequential("Auctioneer 2.0 incoming claims", () => {
     });
   });
 
+  it("marks the signed-in user's own claimed and report-created work with claimedByMe", async () => {
+    // The phone app opens non-available work only when claimedByMe is true.
+    // It was never sent, so a user's own contract read as someone else's
+    // ("This work is not available to open"; contract 825976, 2026-11-27).
+    const user = await createUser("claimed-by-me");
+    upstream.listIncomingTasks.mockResolvedValue([
+      assignedTask(String(user._id), "1"),
+      assignedTask(String(user._id), "2"),
+    ]);
+    upstream.getLot.mockImplementation((lotId: string) => Promise.resolve({
+      id: lotId, contractId: "contract-1", eventId: "event-1", services: [], photos: [],
+    }));
+
+    const before = await integration.listAuctioneerIncoming(false, String(user._id));
+    expect(before.map((row) => [row.status, row.claimedByMe])).toEqual([
+      ["available", false],
+      ["available", false],
+    ]);
+
+    const claim = await integration.claimAuctioneerIncoming(before[0].cycleKey, String(user._id), "asset");
+    const after = await integration.listAuctioneerIncoming(true, String(user._id));
+    expect(after.find((row) => row.cycleKey === before[0].cycleKey)).toMatchObject({
+      status: "claimed", claimedByMe: true, workItemId: claim.workItemId,
+    });
+    const untouched = after.find((row) => row.cycleKey === before[1].cycleKey);
+    expect(untouched).toMatchObject({ status: "available", claimedByMe: false });
+    expect(untouched).not.toHaveProperty("workItemId");
+
+    await AuctioneerWorkItem.updateOne({ _id: claim.workItemId }, { $set: { status: "report_created" } });
+    const reported = (await integration.listAuctioneerIncoming(true, String(user._id)))
+      .find((row) => row.workItemId === claim.workItemId);
+    expect(reported).toMatchObject({ status: "report_created", claimedByMe: true });
+  });
+
   it("preserves a claimed lot while exposing a new same-contract lot separately", async () => {
     const user = await createUser("freeze");
     upstream.listIncomingTasks.mockResolvedValue([
@@ -1173,6 +1207,7 @@ describe.sequential("Auctioneer 2.0 incoming claims", () => {
       lotCount: 1,
       pendingLotCount: 0,
       status: "claimed",
+      claimedByMe: false,
       assignedUser: { id: String(newAssignee._id) },
       assignedToCurrentUser: true,
     });

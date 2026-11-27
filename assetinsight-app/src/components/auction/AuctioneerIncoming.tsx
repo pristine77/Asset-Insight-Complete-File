@@ -22,6 +22,7 @@ import auctioneerService, {
   type AuctioneerReportType,
   type AuctioneerWorkItemSetup,
   isEditableAuctioneerSetup,
+  isOwnIncomingWork,
 } from '../../services/auctioneerService';
 import AssetFormSheet from '../forms/AssetFormSheet';
 import LotListingFormSheet from '../forms/LotListingFormSheet';
@@ -163,7 +164,11 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
 
   const open = useCallback(
     async (item: AuctioneerIncomingItem, reportType: AuctioneerReportType) => {
-      if (claimLock.current || uncertainReopens.current.has(item.contractId) || (item.status !== 'available' && !item.claimedByMe)) return;
+      if (
+        claimLock.current ||
+        uncertainReopens.current.has(item.contractId) ||
+        (item.status !== 'available' && !isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId()))
+      ) return;
       claimLock.current = true;
       const owner = OfflineCaptureStore.getOwnerId();
       const authEpoch = getAuthOperationEpoch();
@@ -341,7 +346,8 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   const renderItem = useCallback(
     ({ item }: { item: AuctioneerIncomingItem }) => {
       const busy = opening !== null;
-      const claimedElsewhere = item.status !== 'available' && !item.claimedByMe;
+      const claimedElsewhere =
+        item.status !== 'available' && !isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId());
       const unavailable = claimedElsewhere || item.status === 'abandoned';
       return (
         <View style={styles.card}>

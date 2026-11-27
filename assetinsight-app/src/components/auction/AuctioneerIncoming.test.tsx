@@ -30,6 +30,7 @@ jest.mock('../../services/auctioneerService', () => ({
   __esModule: true,
   isEditableAuctioneerSetup: jest.requireActual('../../services/auctioneerService')
     .isEditableAuctioneerSetup,
+  isOwnIncomingWork: jest.requireActual('../../services/auctioneerService').isOwnIncomingWork,
   default: { getStatus: jest.fn(), getIncoming: jest.fn(), getArrivalPhotoRequests: jest.fn(), getCompletedArrivalPhotoRequests: jest.fn(), getSetup: jest.fn(), claim: jest.fn(), getCapturePermission: jest.fn(), reopenContract: jest.fn() },
 }));
 jest.mock('../../services/auctionManagementService', () => ({
@@ -251,6 +252,56 @@ it('does not expose open actions for work claimed by another user', async () => 
   await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
   expect(await screen.findByText('This work is not available to open.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Open contract/ })).toBeNull();
+});
+
+/*
+ * Rows exactly as the server sent them before 2026-11-27: no claimedByMe at
+ * all. claimedBy and workItemId are sent only for the signed-in user's own
+ * work. Every such row of the user's own read as someone else's, so contract
+ * 825976 offered neither View report nor Continue capture.
+ */
+describe('own work as the server sends it, without claimedByMe', () => {
+  let owner: jest.SpyInstance;
+  beforeEach(() => {
+    owner = jest.spyOn(OfflineCaptureStore, 'getOwnerId').mockReturnValue('owner');
+  });
+  afterEach(() => owner.mockRestore());
+
+  it('offers View report on the user’s own report-created contract', async () => {
+    jest.mocked(auctioneerService.getSetup).mockResolvedValue({ ...setup, workItemId: 'work-2', reportId: 'report-2' });
+    const onOpenReport = jest.fn();
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      { ...available, cycleKey: 'cycle-2', contractId: 'contract-2', contractNo: '825976', status: 'report_created',
+        claimedBy: { id: 'owner', name: 'Test appraiser' }, workItemId: 'work-2', selectedReportType: 'asset' },
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={onOpenReport} />);
+    expect(await screen.findByText('View report')).toBeTruthy();
+    expect(screen.queryByText('This work is not available to open.')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'Open contract 825976' }));
+    expect(auctioneerService.getSetup).toHaveBeenCalledWith('work-2');
+    expect(onOpenReport).toHaveBeenCalledWith('report-2', 'asset');
+  });
+
+  it('offers Continue capture on the user’s own claim identified by its work item', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      { ...available, status: 'claimed', workItemId: 'work-1', selectedReportType: 'asset' },
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('Continue capture')).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: 'Open contract 93530' }));
+    expect(auctioneerService.getSetup).toHaveBeenCalledWith('work-1');
+    expect(auctioneerService.claim).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['nothing about the claimant', {}],
+    ['another user’s id', { claimedBy: { id: 'someone-else', name: 'Another user' } }],
+  ])('still refuses a claim with %s', async (_label, extra) => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([{ ...available, status: 'claimed', ...extra }]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('This work is not available to open.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Open contract/ })).toBeNull();
+  });
 });
 
 it('opens the current assigned queue directly without the legacy localhost proxy', async () => {

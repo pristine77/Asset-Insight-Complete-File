@@ -28,6 +28,8 @@ export interface AuctioneerIncomingItem {
   lotCount: number;
   status: AuctioneerWorkItemStatus;
   claimedByMe?: boolean;
+  /** Sent only for the signed-in user's own claim. */
+  claimedBy?: { id: string; name?: string };
   selectedReportType?: AuctioneerReportType;
   reopenUntil?: string | null;
   eventTime?: string | null;
@@ -38,6 +40,29 @@ export interface AuctioneerIncomingItem {
    * lotCount is then this user's outstanding listed items. Only ever true.
    */
   proposalList?: boolean;
+}
+
+/**
+ * Is this Incoming row the signed-in user's own work (so Continue capture /
+ * View report may open it)?
+ *
+ * The server only started sending claimedByMe on 2026-11-27. Before that this
+ * screen read every user's own claimed, report-created or re-opened contract
+ * as someone else's ("This work is not available to open"; contract 825976).
+ * Like the website's isMine, fall back to what the server has always sent,
+ * and only for the current user's own work: claimedBy and workItemId.
+ */
+export function isOwnIncomingWork(
+  item: Pick<AuctioneerIncomingItem, 'claimedByMe' | 'claimedBy' | 'workItemId'>,
+  ownerId: string | null | undefined
+): boolean {
+  if (item.claimedByMe === true) return true;
+  const claimant =
+    item.claimedBy && typeof item.claimedBy === 'object' && typeof item.claimedBy.id === 'string'
+      ? item.claimedBy.id
+      : '';
+  if (ownerId && claimant && claimant === ownerId) return true;
+  return typeof item.workItemId === 'string' && item.workItemId.trim().length > 0;
 }
 
 export interface AuctioneerCapturePermission {
