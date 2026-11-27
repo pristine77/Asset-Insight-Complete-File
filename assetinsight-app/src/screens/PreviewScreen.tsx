@@ -931,8 +931,13 @@ const PreviewScreen = ({
     }
 
     const lotKey = getLotUploadKey(lot, lotIndex);
+    // A video upload can take minutes. The preview reloads whenever the app
+    // re-renders (a new notification count, coming back from the picker), so
+    // only another report makes this reply stale. Found on the S24, 2026-11-27:
+    // the reply was dropped and the button stayed on "Adding 0%".
+    const isSameReport = () => reportContextRef.current === contextAtStart;
     setUploadingVideoLotKey(lotKey);
-    setVideoUploadProgress(0);
+    setVideoUploadProgress(null);
     try {
       const response = await lotListingService.uploadPreviewLotVideos(
         reportId,
@@ -944,10 +949,10 @@ const PreviewScreen = ({
         })),
         previewData,
         (progress) => {
-          if (isCurrent()) setVideoUploadProgress(progress);
+          if (isSameReport()) setVideoUploadProgress(progress);
         }
       );
-      if (!isCurrent()) return;
+      if (!isSameReport()) return;
       const payload = response?.data || {};
       if (payload.preview_data) {
         setPreviewData(applyDamageAnalysisLotPolicy(payload.preview_data));
@@ -965,16 +970,19 @@ const PreviewScreen = ({
             : "Videos were added to this lot. They go into the listing files and YouTube like camera videos."
       );
     } catch (error: any) {
-      if (!isCurrent()) return;
+      if (!isSameReport()) return;
+      const status = error?.response?.status;
       Alert.alert(
         "Upload failed",
         error?.response?.data?.message ||
-          (error?.response?.status === 413
+          (status === 413
             ? "This video is too large to upload. Try a shorter clip."
-            : "Could not upload videos for this lot. Check your connection and try again.")
+            : status === 404
+              ? "The server cannot take videos yet. It needs the latest Asset Insight update."
+              : "Could not upload videos for this lot. Check your connection and try again.")
       );
     } finally {
-      if (isCurrent()) {
+      if (isSameReport()) {
         setUploadingVideoLotKey(null);
         setVideoUploadProgress(null);
       }
@@ -984,10 +992,8 @@ const PreviewScreen = ({
   const removeVideoFromLot = (lot: any, lotIndex: number, url: string, videoNumber: number) => {
     if (!canUploadLotVideos || previewBusyRef.current || uploadingVideoLotKey || removingVideoUrl) return;
     const contextAtStart = reportContextKey;
-    const requestRevision = previewRequestRevisionRef.current;
-    const isCurrent = () =>
-      reportContextRef.current === contextAtStart &&
-      previewRequestRevisionRef.current === requestRevision;
+    // As for uploads, only another report makes the reply stale.
+    const isCurrent = () => reportContextRef.current === contextAtStart;
     const lotLabel = getLotDisplayNumber(lot, lotIndex);
     Alert.alert(
       "Remove video",
@@ -2268,6 +2274,15 @@ const PreviewScreen = ({
     const lots: LotListingLot[] = Array.isArray(previewData?.lots) ? previewData.lots : [];
     const includeDamageAnalysis = previewData?.include_damage_analysis !== false;
     const bankPhotosEnabled = previewData?.bank_photos_enabled === true;
+    // Owner, 2026-11-27 ("it should say video too"): the videos the lots show,
+    // camera clips and preview-added alike, each counted once.
+    const videoCount = new Set(
+      lots.flatMap((lot) =>
+        Array.isArray(lot?.video_urls)
+          ? lot.video_urls.filter((url): url is string => typeof url === "string" && url.trim().length > 0)
+          : []
+      )
+    ).size;
 
     return (
       <>
@@ -2358,6 +2373,10 @@ const PreviewScreen = ({
             <View style={styles.statItem}>
               <Text style={[styles.statValue, { color: "#2563EB" }]}>{imageCount}</Text>
               <Text style={styles.statLabel}>Images</Text>
+            </View>
+            <View style={styles.statItem} testID="preview-video-count">
+              <Text style={[styles.statValue, { color: "#0F766E" }]}>{videoCount}</Text>
+              <Text style={styles.statLabel}>Videos</Text>
             </View>
           </View>
         </View>
@@ -2472,7 +2491,9 @@ const PreviewScreen = ({
                           )}
                           <Text style={[styles.addPhotosText, { color: themeColor }]}>
                             {uploadingVideoHere
-                              ? `Adding${videoUploadProgress !== null ? ` ${videoUploadProgress}%` : ""}`
+                              ? videoUploadProgress
+                                ? `Uploading ${videoUploadProgress}%`
+                                : "Uploading…"
                               : "Add video"}
                           </Text>
                         </TouchableOpacity>

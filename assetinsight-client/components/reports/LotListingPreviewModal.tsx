@@ -932,7 +932,7 @@ export default function LotListingPreviewModal({
             {/* Quick Stats */}
             <div className="bg-[var(--app-panel)] from-purple-50 to-indigo-50 border border-purple-200 rounded-xl p-4">
               <h4 className="text-sm font-bold text-[var(--app-text)] mb-3">📊 Listing Statistics</h4>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div className="text-center">
                   <div className="text-2xl font-bold text-purple-600">{lotsArray.length}</div>
                   <div className="text-xs text-[var(--app-text-muted)]">Total Lots</div>
@@ -944,6 +944,16 @@ export default function LotListingPreviewModal({
                 <div className="text-center">
                   <div className="text-2xl font-bold text-blue-600">{imageUrls.length}</div>
                   <div className="text-xs text-[var(--app-text-muted)]">Images</div>
+                </div>
+                {/* Owner, 2026-11-27: "it should say video too" - each lot video counted once. */}
+                <div className="text-center" data-testid="preview-video-count">
+                  <div className="text-2xl font-bold text-teal-700">
+                    {new Set(lotsArray.flatMap((lot: any) =>
+                      Array.isArray(lot?.video_urls)
+                        ? lot.video_urls.filter((url: unknown) => typeof url === "string" && url.trim().length > 0)
+                        : [])).size}
+                  </div>
+                  <div className="text-xs text-[var(--app-text-muted)]">Videos</div>
                 </div>
                 <div className="text-center">
                   <div className="text-2xl font-bold text-[var(--app-warning)]">

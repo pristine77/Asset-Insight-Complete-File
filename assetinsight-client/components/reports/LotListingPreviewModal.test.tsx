@@ -476,6 +476,7 @@ describe("LotListingPreviewModal lot videos", () => {
     render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
       loadPreviewDataOverride={vi.fn().mockResolvedValue(response)} />);
     expect(await screen.findByText("Videos (1)")).toBeInTheDocument();
+    expect(screen.getByTestId("preview-video-count")).toHaveTextContent(/^1\s*Videos$/);
     expect(screen.getByLabelText("Lot 1 video 1")).toHaveAttribute("src", cameraClip);
 
     const clip = new File(["clip"], "walkaround.mp4", { type: "video/mp4" });
@@ -483,6 +484,7 @@ describe("LotListingPreviewModal lot videos", () => {
     await waitFor(() => expect(mocks.uploadVideos).toHaveBeenCalledTimes(1));
     expect(mocks.uploadVideos).toHaveBeenCalledWith("video-preview", "lot-1", [clip], expect.any(Object), expect.any(Function));
     expect(await screen.findByText("Videos (2)")).toBeInTheDocument();
+    expect(screen.getByTestId("preview-video-count")).toHaveTextContent(/^2\s*Videos$/);
     expect(screen.getByLabelText("Lot 1 video 2")).toHaveAttribute("src", added);
     expect(mocks.toastSuccess).toHaveBeenCalledWith("Videos uploaded.");
   });

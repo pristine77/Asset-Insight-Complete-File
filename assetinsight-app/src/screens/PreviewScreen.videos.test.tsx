@@ -78,6 +78,8 @@ it('shows a lot’s camera video and plays it in the shared player', async () =>
   serve(previewData([cameraClip]));
   await render(<PreviewScreen reportId="listing-report" reportType="LotListing" mode="pending" onBack={jest.fn()} />);
   expect(await screen.findByText(/Videos \(1\)/)).toBeTruthy();
+  // Listing Statistics counts videos beside Lots and Images.
+  expect(screen.getByTestId('preview-video-count')).toHaveTextContent(/^1\s*Videos$/);
   expect(screen.queryByLabelText(cameraClip)).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: 'Play lot 1 video 1' }));
   expect(screen.getByLabelText(cameraClip)).toBeTruthy();
@@ -144,4 +146,31 @@ it('removes a lot video after confirmation', async () => {
     'listing-report', 'stable-0', cameraClip, expect.objectContaining({ contract_no: '95500' })
   );
   expect(await screen.findByText(/Videos \(0\)/)).toBeTruthy();
+});
+
+/*
+ * Found on the S24 (2026-11-27): the app re-renders the preview with a new
+ * onBack whenever the notification count changes, which reloads the preview.
+ * A video upload in flight then dropped its reply and stayed on "Adding 0%".
+ */
+it.each([
+  ['an added video', { message: 'Videos uploaded.', data: { preview_data: previewData([added]) } }, /Videos \(1\)/, 'Videos added'],
+  ['the server refusing', { response: { status: 404 } }, /Videos \(0\)/, 'Upload failed'],
+])('shows %s even when the preview reloads during the upload', async (_label, outcome, count, title) => {
+  serve(previewData());
+  let settle!: (value?: unknown) => void;
+  const pending = new Promise((resolve, reject) => { settle = 'response' in outcome ? () => reject(outcome) : () => resolve(outcome); });
+  jest.mocked(lotListingService.uploadPreviewLotVideos).mockReturnValue(pending as any);
+  pick([clip]);
+  const view = await render(<PreviewScreen reportId="listing-report" reportType="LotListing" mode="pending" onBack={jest.fn()} />);
+  await fireEvent.press(await screen.findByRole('button', { name: 'Add video to lot 1' }));
+  expect(await screen.findByText('Uploading…')).toBeTruthy();
+  // A new notification count: the app passes a new onBack, and the preview reloads.
+  await view.rerender(<PreviewScreen reportId="listing-report" reportType="LotListing" mode="pending" onBack={jest.fn()} />);
+  await waitFor(() => expect(jest.mocked(api.get).mock.calls.filter(([url]) => String(url).includes('/preview')).length).toBeGreaterThan(1));
+  await act(async () => { settle(); await Promise.resolve(); });
+  expect(await screen.findByText(count)).toBeTruthy();
+  expect(await screen.findByText('Add video')).toBeTruthy();
+  expect(screen.queryByText('Uploading…')).toBeNull();
+  expect(Alert.alert).toHaveBeenCalledWith(title, expect.any(String));
 });
