@@ -18,6 +18,7 @@ import {
   PanResponder,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { ResizeMode, Video } from "expo-av";
 import TextInput from "../components/forms/ListingTextInput";
 import KeyboardSafeViewport from "../components/KeyboardSafeViewport";
 import PreviewLotNavigation from "../components/PreviewLotNavigation";
@@ -37,7 +38,11 @@ import api from "../services/api";
 import { getAuthOperationEpoch } from "../services/authSessionOperation";
 import { API_ENDPOINTS } from "../config/api";
 import assetService from "../services/assetService";
-import lotListingService from "../services/lotListingService";
+import lotListingService, {
+  isPreviewLotVideoAsset,
+  PREVIEW_LOT_VIDEO_MAX_BYTES,
+  PREVIEW_LOT_VIDEO_MAX_FILES,
+} from "../services/lotListingService";
 import assignedApprovalService from "../services/assignedApprovalService";
 import {
   ConditionSelectionKey,
@@ -351,6 +356,8 @@ interface LotListingLot {
   latitude?: number | null;
   longitude?: number | null;
   item_condition?: string | null;
+  /** Camera clips and preview-added videos (2026-11-27). */
+  video_urls?: string[];
   tags?: string[];
   image_indexes?: number[];
   image_urls?: string[];
@@ -468,6 +475,10 @@ const PreviewScreen = ({
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [specFieldEditor, setSpecFieldEditor] = useState<SpecFieldEditorState | null>(null);
   const [uploadingLotKey, setUploadingLotKey] = useState<string | null>(null);
+  // Lot Listing videos (2026-11-27): one upload at a time, one shared player.
+  const [uploadingVideoLotKey, setUploadingVideoLotKey] = useState<string | null>(null);
+  const [videoUploadProgress, setVideoUploadProgress] = useState<number | null>(null);
+  const [playingVideoUrl, setPlayingVideoUrl] = useState<string | null>(null);
   const lastSpecTapRef = useRef<{ key: string; time: number } | null>(null);
   const previewBusyRef = useRef(false);
   previewBusyRef.current =
@@ -879,6 +890,93 @@ const PreviewScreen = ({
       Alert.alert("Upload failed", error?.response?.data?.message || "Could not upload photos for this lot.");
     } finally {
       if (isCurrent()) setUploadingLotKey(null);
+    }
+  };
+
+  // The server takes preview videos only from the report's owner.
+  const canUploadLotVideos = isLotListing && !isAssignedApproval;
+
+  const addVideosToLot = async (lot: any, lotIndex: number) => {
+    if (!canUploadLotVideos || previewBusyRef.current || uploadingVideoLotKey || uploadingLotKey) return;
+    const contextAtStart = reportContextKey;
+    const requestRevision = previewRequestRevisionRef.current;
+    const isCurrent = () =>
+      reportContextRef.current === contextAtStart &&
+      previewRequestRevisionRef.current === requestRevision;
+    const permissionGranted = await ensurePhotoPickerAccess();
+    if (!isCurrent()) return;
+    if (!permissionGranted) {
+      Alert.alert("Media permission needed", "Please allow access to your videos to add them to this lot.");
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+      allowsMultipleSelection: true,
+      selectionLimit: PREVIEW_LOT_VIDEO_MAX_FILES,
+      quality: 1,
+    });
+    if (!isCurrent() || result.canceled || !result.assets?.length) return;
+
+    const videos = result.assets.filter(isPreviewLotVideoAsset);
+    if (videos.length < result.assets.length) {
+      Alert.alert("Not added", "Only MP4 or MOV videos can be added to a lot.");
+      if (!videos.length) return;
+    }
+    const tooLarge = videos.find((asset) => Number(asset.fileSize) > PREVIEW_LOT_VIDEO_MAX_BYTES);
+    if (tooLarge) {
+      Alert.alert("Video too large", `Each video must be ${PREVIEW_LOT_VIDEO_MAX_BYTES / (1024 * 1024)} MB or smaller. Trim it or record a shorter clip.`);
+      return;
+    }
+
+    const lotKey = getLotUploadKey(lot, lotIndex);
+    setUploadingVideoLotKey(lotKey);
+    setVideoUploadProgress(0);
+    try {
+      const response = await lotListingService.uploadPreviewLotVideos(
+        reportId,
+        lotKey,
+        videos.map((asset, index) => ({
+          uri: asset.uri,
+          name: asset.fileName || `preview-lot-${lotIndex + 1}-video-${index + 1}.mp4`,
+          type: asset.mimeType || null,
+        })),
+        previewData,
+        (progress) => {
+          if (isCurrent()) setVideoUploadProgress(progress);
+        }
+      );
+      if (!isCurrent()) return;
+      const payload = response?.data || {};
+      if (payload.preview_data) {
+        setPreviewData(applyDamageAnalysisLotPolicy(payload.preview_data));
+      }
+      if (payload.preview_files) {
+        setPreviewFiles(payload.preview_files || {});
+      }
+      setHasChanges(false);
+      Alert.alert(
+        "Videos added",
+        response?.files_regeneration_queued
+          ? "Files are regenerating with the added videos."
+          : response?.message === "These videos are already saved."
+            ? "These videos are already on this lot."
+            : "Videos were added to this lot. They go into the listing files and YouTube like camera videos."
+      );
+    } catch (error: any) {
+      if (!isCurrent()) return;
+      Alert.alert(
+        "Upload failed",
+        error?.response?.data?.message ||
+          (error?.response?.status === 413
+            ? "This video is too large to upload. Try a shorter clip."
+            : "Could not upload videos for this lot. Check your connection and try again.")
+      );
+    } finally {
+      if (isCurrent()) {
+        setUploadingVideoLotKey(null);
+        setVideoUploadProgress(null);
+      }
     }
   };
 
@@ -2229,12 +2327,17 @@ const PreviewScreen = ({
           {lots.map((lot, idx) => {
             const lotImages = getLotPhotoEntries(lot);
             const lotUploadKey = getLotUploadKey(lot, idx);
+            const lotVideos: string[] = Array.isArray(lot?.video_urls)
+              ? lot.video_urls.filter((url: unknown): url is string => typeof url === "string" && url.trim().length > 0)
+              : [];
+            const lotLabel = getLotDisplayNumber(lot, idx);
+            const uploadingVideoHere = uploadingVideoLotKey === lotUploadKey;
 
             return (
               <View key={idx} testID={`preview-lot-${idx + 1}`} style={styles.lotCard} collapsable={idx !== 0 && idx !== lots.length - 1}
                 ref={idx === 0 ? firstLotRef : idx === lots.length - 1 ? lastLotRef : null}>
                 <View style={[styles.lotHeader, { borderTopColor: themeColor }]}>
-                  <Text style={styles.lotTitle}>Lot {getLotDisplayNumber(lot, idx)}</Text>
+                  <Text style={styles.lotTitle}>Lot {lotLabel}</Text>
                   <View style={[styles.badge, { backgroundColor: "#F3F4F6" }]}>
                     <Text style={[styles.badgeText, { color: "#6B7280" }]}>{lot.sub_mode || "bundle"}</Text>
                   </View>
@@ -2296,6 +2399,58 @@ const PreviewScreen = ({
                     </ScrollView>
                     )}
                   </View>
+
+                {/* Lot Videos (2026-11-27): stored like camera clips, so the
+                    listing files, YouTube and Auctioneer link treat them the same. */}
+                {(lotVideos.length > 0 || canUploadLotVideos) && (
+                  <View style={styles.lotImagesContainer} testID={`preview-lot-videos-${idx + 1}`}>
+                    <View style={styles.lotImagesHeader}>
+                      <Text style={styles.lotImagesLabel}>
+                        <Feather name="video" size={12} color="#6B7280" /> Videos ({lotVideos.length})
+                      </Text>
+                      {canUploadLotVideos ? (
+                        <TouchableOpacity
+                          style={[styles.addPhotosButton, (uploadingVideoLotKey !== null || uploadingLotKey !== null) && styles.disabledButton]}
+                          onPress={() => void addVideosToLot(lot, idx)}
+                          disabled={uploadingVideoLotKey !== null || uploadingLotKey !== null}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Add video to lot ${lotLabel}`}
+                        >
+                          {uploadingVideoHere ? (
+                            <ActivityIndicator size="small" color={themeColor} />
+                          ) : (
+                            <Feather name="plus" size={14} color={themeColor} />
+                          )}
+                          <Text style={[styles.addPhotosText, { color: themeColor }]}>
+                            {uploadingVideoHere
+                              ? `Adding${videoUploadProgress !== null ? ` ${videoUploadProgress}%` : ""}`
+                              : "Add video"}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                    {lotVideos.length > 0 ? (
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.lotImagesScroll}>
+                        {lotVideos.map((url, videoIdx) => (
+                          <TouchableOpacity
+                            key={url}
+                            style={styles.lotVideoThumb}
+                            onPress={() => setPlayingVideoUrl(url)}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Play lot ${lotLabel} video ${videoIdx + 1}`}
+                          >
+                            <Feather name="play-circle" size={26} color="#FFFFFF" />
+                            <Text style={styles.lotVideoThumbText}>Video {videoIdx + 1}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
+                    ) : (
+                      <Text style={styles.lotVideoHint}>
+                        MP4 or MOV, up to {PREVIEW_LOT_VIDEO_MAX_BYTES / (1024 * 1024)} MB each. Videos go into the listing files and YouTube like camera videos.
+                      </Text>
+                    )}
+                  </View>
+                )}
 
                 {/* Lot Fields - Matching Asset Excel Format */}
                 <View style={styles.lotFields}>
@@ -3041,6 +3196,35 @@ const PreviewScreen = ({
         </KeyboardSafeViewport>
       </Modal>
 
+      {/* Lot video player: one shared player, so a long preview mounts no video until asked. */}
+      <Modal
+        visible={playingVideoUrl !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPlayingVideoUrl(null)}
+      >
+        <View style={styles.videoPlayerOverlay} testID="preview-video-player">
+          {playingVideoUrl ? (
+            <Video
+              source={{ uri: playingVideoUrl }}
+              style={styles.videoPlayer}
+              resizeMode={ResizeMode.CONTAIN}
+              useNativeControls
+              shouldPlay
+            />
+          ) : null}
+          <TouchableOpacity
+            onPress={() => setPlayingVideoUrl(null)}
+            style={styles.videoPlayerClose}
+            accessibilityRole="button"
+            accessibilityLabel="Close video"
+          >
+            <Feather name="x" size={20} color="#FFFFFF" />
+            <Text style={styles.videoPlayerCloseText}>Close</Text>
+          </TouchableOpacity>
+        </View>
+      </Modal>
+
       {/* Image Gallery Modal */}
       <Modal
         visible={galleryVisible}
@@ -3678,6 +3862,53 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "700",
     color: "#6B7280",
+  },
+  lotVideoThumb: {
+    width: 104,
+    height: 64,
+    borderRadius: 10,
+    marginRight: 8,
+    backgroundColor: "#111827",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  lotVideoThumbText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  lotVideoHint: {
+    color: "#6B7280",
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  videoPlayerOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.94)",
+    justifyContent: "center",
+  },
+  videoPlayer: {
+    width: "100%",
+    aspectRatio: 16 / 9,
+    backgroundColor: "#000000",
+  },
+  videoPlayerClose: {
+    position: "absolute",
+    top: 48,
+    right: 16,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: 22,
+    backgroundColor: "rgba(255,255,255,0.16)",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  videoPlayerCloseText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
   },
   lotFields: {
     padding: 14,

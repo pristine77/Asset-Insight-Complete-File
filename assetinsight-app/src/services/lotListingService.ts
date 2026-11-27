@@ -155,6 +155,24 @@ export interface ProgressData {
   message?: string;
 }
 
+/** Preview video limits; the server enforces the same ones. */
+export const PREVIEW_LOT_VIDEO_MAX_BYTES = 500 * 1024 * 1024;
+export const PREVIEW_LOT_VIDEO_MAX_FILES = 5;
+
+/** A picked file the preview video upload accepts: MP4 or MOV. */
+export function isPreviewLotVideoAsset(asset: {
+  type?: string | null;
+  mimeType?: string | null;
+  fileName?: string | null;
+  uri?: string | null;
+}): boolean {
+  const mime = String(asset.mimeType || '').toLowerCase();
+  if (['video/mp4', 'video/quicktime', 'video/x-m4v'].includes(mime)) return true;
+  if (mime && !mime.startsWith('video/')) return false;
+  if (asset.type && asset.type !== 'video') return false;
+  return /\.(mp4|m4v|mov)$/i.test(String(asset.fileName || asset.uri || '').split('?')[0]);
+}
+
 class LotListingService {
   /**
    * Create a new lot listing with images - uses same AI processing as Asset.
@@ -378,6 +396,48 @@ class LotListingService {
       {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 300000,
+        onUploadProgress: (progressEvent: any) => {
+          if (onUploadProgress && progressEvent.total) {
+            onUploadProgress(Math.min(100, Math.round((progressEvent.loaded * 100) / progressEvent.total)));
+          }
+        },
+      }
+    );
+    return response.data;
+  }
+
+  /**
+   * Adds MP4/MOV videos to one lot of a saved preview (2026-11-27). The server
+   * lists them where camera clips go, so the listing files, YouTube and the
+   * Auctioneer link treat them the same. Mirrors the website's Upload video.
+   */
+  async uploadPreviewLotVideos(
+    reportId: string,
+    lotKey: string | number,
+    videos: { uri: string; name?: string | null; type?: string | null }[],
+    previewData?: any,
+    onUploadProgress?: (progress: number) => void
+  ): Promise<any> {
+    const formData = new FormData();
+    videos.forEach((video, index) => {
+      const name = video.name || video.uri.split(/[\\/]/).pop() || `preview-video-${index + 1}.mp4`;
+      formData.append("videos", {
+        uri: video.uri,
+        name,
+        type: video.type || (/\.mov$/i.test(name) ? "video/quicktime" : "video/mp4"),
+      } as any);
+    });
+    if (previewData) {
+      formData.append("preview_data", JSON.stringify(previewData));
+    }
+
+    const response = await api.post(
+      `${API_ENDPOINTS.GET_LOT_LISTINGS}/${reportId}/preview/lots/${encodeURIComponent(String(lotKey))}/videos`,
+      formData,
+      {
+        headers: { "Content-Type": "multipart/form-data" },
+        // A large video on mobile data can take far longer than a photo.
+        timeout: 30 * 60 * 1000,
         onUploadProgress: (progressEvent: any) => {
           if (onUploadProgress && progressEvent.total) {
             onUploadProgress(Math.min(100, Math.round((progressEvent.loaded * 100) / progressEvent.total)));
