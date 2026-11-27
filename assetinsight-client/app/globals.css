@@ -158,6 +158,49 @@ a {
   background: color-mix(in srgb, var(--app-text-muted) 40%, transparent);
 }
 
+/*
+ * Bigger scroll bars for large working tables (owner, 2026-11-26, on the
+ * Proposal Valuation lots table: "Bigger scroll bars pls").
+ *
+ * The `*` rule above makes every scroll bar thin. In Chrome and Edge, a
+ * scrollbar-width or scrollbar-color other than auto switches the
+ * ::-webkit-scrollbar styles off, so this class first puts both back to auto.
+ * The rules below then draw a 16px bar on a light track, with a 12px thumb
+ * that darkens on hover and turns the accent colour while dragged.
+ * Firefox has no ::-webkit-scrollbar, so it shows its normal full-size bar.
+ */
+.app-scroll-large {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.app-scroll-large::-webkit-scrollbar {
+  width: 16px;
+  height: 16px;
+}
+
+.app-scroll-large::-webkit-scrollbar-track,
+.app-scroll-large::-webkit-scrollbar-corner {
+  background: var(--app-panel-alt);
+}
+
+.app-scroll-large::-webkit-scrollbar-thumb {
+  min-width: 48px;
+  min-height: 48px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text-muted) 60%, transparent);
+  background-clip: padding-box;
+}
+
+.app-scroll-large::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--app-text-muted) 85%, transparent);
+}
+
+.app-scroll-large::-webkit-scrollbar-thumb:active {
+  background-color: var(--app-accent);
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

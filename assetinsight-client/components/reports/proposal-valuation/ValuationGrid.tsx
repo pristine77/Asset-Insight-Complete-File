@@ -1181,6 +1181,8 @@ export default function ValuationGrid({
           }`}
         />
       </div>
+      {/* app-scroll-large (app/globals.css): 16px scroll bars on this table
+          (owner, 2026-11-26: "Bigger scroll bars pls"). */}
       <div
         ref={scrollerRef}
         role="region"
@@ -1191,7 +1193,7 @@ export default function ValuationGrid({
             setViewport({ top: target.scrollTop, height: target.clientHeight });
           }
         }}
-        className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-b-lg border border-[var(--app-border)] bg-[var(--app-panel)]"
+        className="app-scroll-large min-h-0 flex-1 overflow-auto overscroll-contain rounded-b-lg border border-[var(--app-border)] bg-[var(--app-panel)]"
       >
         <table
           ref={tableRef}
