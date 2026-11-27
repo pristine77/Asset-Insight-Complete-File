@@ -8,6 +8,7 @@ import {
   getLotListingSubmittedPreview,
   uploadLotListingPreviewLotImages,
   uploadLotListingPreviewLotVideos,
+  removeLotListingPreviewLotVideo,
   isPreviewLotVideoFile,
   PREVIEW_LOT_VIDEO_ACCEPT,
   PREVIEW_LOT_VIDEO_MAX_BYTES,
@@ -147,6 +148,7 @@ export default function LotListingPreviewModal({
   const [uploadingLotKey, setUploadingLotKey] = useState<string | null>(null);
   const [uploadingVideoLotKey, setUploadingVideoLotKey] = useState<string | null>(null);
   const [videoUploadProgress, setVideoUploadProgress] = useState<number | null>(null);
+  const [removingVideoUrl, setRemovingVideoUrl] = useState<string | null>(null);
   const [previewFiles, setPreviewFiles] = useState<any>(null);
   const [categorySpecs, setCategorySpecs] = useState<AssetCategorySpec[]>([]);
   const [galleryLotImages, setGalleryLotImages] = useState<LotGalleryState | null>(null);
@@ -549,6 +551,49 @@ export default function LotListingPreviewModal({
     } finally {
       setUploadingVideoLotKey(null);
       setVideoUploadProgress(null);
+      finishMutation(mutation);
+    }
+  };
+
+  const handleRemoveLotVideo = async (lot: any, index: number, url: string, videoNumber: number) => {
+    if (isMutationLocked()) return;
+    if (filesGenerating || filesRegenerating) return;
+    const lotLabel = getLotDisplayNumber(lot, index);
+    if (!window.confirm(
+      `Remove Video ${videoNumber} from lot ${lotLabel}? It will no longer go into the listing files or YouTube.`
+    )) return;
+    const mutation = beginMutation("upload");
+    if (!mutation) return;
+    const mutationContext = previewContextRef.current;
+    const lotKey = getLotUploadKey(lot, index);
+    setRemovingVideoUrl(url);
+    try {
+      const previewForRequest = applyDamageAnalysisLotPolicy(previewData);
+      setPreviewData(previewForRequest);
+      const response = await removeLotListingPreviewLotVideo(reportId, lotKey, url, previewForRequest);
+      if (previewContextRef.current !== mutationContext) return;
+      if (response.data?.preview_data) {
+        const nextPreview = hasEditsSince(mutation)
+          ? mergeSubmittedPreviewData(
+              response.data.preview_data,
+              previewDataRef.current || previewForRequest
+            )
+          : response.data.preview_data;
+        setPreviewData(applyDamageAnalysisLotPolicy(nextPreview));
+      }
+      if (response.data?.preview_files) {
+        setPreviewFiles(response.data.preview_files);
+      }
+      setFilesGenerating(Boolean(response.data?.files_generating));
+      setFilesRegenerating(Boolean(response.data?.files_regenerating));
+      if (!hasEditsSince(mutation)) setHasChanges(false);
+      toast.success(response.message || "Video removed.");
+    } catch (error: any) {
+      if (previewContextRef.current === mutationContext) {
+        toast.error(error?.response?.data?.message || "Failed to remove the video.");
+      }
+    } finally {
+      setRemovingVideoUrl(null);
       finishMutation(mutation);
     }
   };
@@ -1093,7 +1138,7 @@ export default function LotListingPreviewModal({
                           {lotVideos.length > 0 ? (
                             <div className="flex gap-2 overflow-x-auto pb-2">
                               {lotVideos.map((url, videoIdx) => (
-                                <figure key={url} className="m-0 w-40 flex-shrink-0">
+                                <figure key={url} className="relative m-0 w-40 flex-shrink-0">
                                   <video
                                     src={url}
                                     controls
@@ -1101,6 +1146,17 @@ export default function LotListingPreviewModal({
                                     className="h-24 w-40 rounded-lg border border-[var(--app-border)] bg-black object-contain"
                                     aria-label={`Lot ${getLotDisplayNumber(lot, idx)} video ${videoIdx + 1}`}
                                   />
+                                  {canUploadLotVideos ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRemoveLotVideo(lot, idx, url, videoIdx + 1)}
+                                      disabled={activeMutation !== null || filesGenerating || filesRegenerating}
+                                      className="absolute right-1 top-1 grid h-6 w-6 place-items-center rounded-full bg-red-600 text-[11px] font-black text-white shadow disabled:opacity-50"
+                                      aria-label={`Remove video ${videoIdx + 1} from lot ${getLotDisplayNumber(lot, idx)}`}
+                                    >
+                                      {removingVideoUrl === url ? "…" : "x"}
+                                    </button>
+                                  ) : null}
                                   <figcaption className="mt-1 text-[11px] text-[var(--app-text-muted)]">
                                     Video {videoIdx + 1}
                                   </figcaption>

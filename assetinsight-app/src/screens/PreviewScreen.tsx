@@ -479,6 +479,7 @@ const PreviewScreen = ({
   const [uploadingVideoLotKey, setUploadingVideoLotKey] = useState<string | null>(null);
   const [videoUploadProgress, setVideoUploadProgress] = useState<number | null>(null);
   const [playingVideoUrl, setPlayingVideoUrl] = useState<string | null>(null);
+  const [removingVideoUrl, setRemovingVideoUrl] = useState<string | null>(null);
   const lastSpecTapRef = useRef<{ key: string; time: number } | null>(null);
   const previewBusyRef = useRef(false);
   previewBusyRef.current =
@@ -978,6 +979,54 @@ const PreviewScreen = ({
         setVideoUploadProgress(null);
       }
     }
+  };
+
+  const removeVideoFromLot = (lot: any, lotIndex: number, url: string, videoNumber: number) => {
+    if (!canUploadLotVideos || previewBusyRef.current || uploadingVideoLotKey || removingVideoUrl) return;
+    const contextAtStart = reportContextKey;
+    const requestRevision = previewRequestRevisionRef.current;
+    const isCurrent = () =>
+      reportContextRef.current === contextAtStart &&
+      previewRequestRevisionRef.current === requestRevision;
+    const lotLabel = getLotDisplayNumber(lot, lotIndex);
+    Alert.alert(
+      "Remove video",
+      `Remove Video ${videoNumber} from lot ${lotLabel}? It will no longer go into the listing files or YouTube.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: async () => {
+            if (!isCurrent()) return;
+            setRemovingVideoUrl(url);
+            try {
+              const response = await lotListingService.removePreviewLotVideo(
+                reportId,
+                getLotUploadKey(lot, lotIndex),
+                url,
+                previewData
+              );
+              if (!isCurrent()) return;
+              const payload = response?.data || {};
+              if (payload.preview_data) {
+                setPreviewData(applyDamageAnalysisLotPolicy(payload.preview_data));
+              }
+              if (payload.preview_files) {
+                setPreviewFiles(payload.preview_files || {});
+              }
+              setHasChanges(false);
+              if (playingVideoUrl === url) setPlayingVideoUrl(null);
+            } catch (error: any) {
+              if (!isCurrent()) return;
+              Alert.alert("Not removed", error?.response?.data?.message || "Could not remove the video. Check your connection and try again.");
+            } finally {
+              if (isCurrent()) setRemovingVideoUrl(null);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const updateLotConditionSelection = (
@@ -2439,8 +2488,24 @@ const PreviewScreen = ({
                             accessibilityRole="button"
                             accessibilityLabel={`Play lot ${lotLabel} video ${videoIdx + 1}`}
                           >
-                            <Feather name="play-circle" size={26} color="#FFFFFF" />
+                            {removingVideoUrl === url ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <Feather name="play-circle" size={26} color="#FFFFFF" />
+                            )}
                             <Text style={styles.lotVideoThumbText}>Video {videoIdx + 1}</Text>
+                            {canUploadLotVideos ? (
+                              <TouchableOpacity
+                                style={styles.lotImageDeleteBtn}
+                                onPress={() => removeVideoFromLot(lot, idx, url, videoIdx + 1)}
+                                disabled={removingVideoUrl !== null || uploadingVideoLotKey !== null}
+                                activeOpacity={0.85}
+                                accessibilityRole="button"
+                                accessibilityLabel={`Remove video ${videoIdx + 1} from lot ${lotLabel}`}
+                              >
+                                <Feather name="x" size={13} color="#FFFFFF" />
+                              </TouchableOpacity>
+                            ) : null}
                           </TouchableOpacity>
                         ))}
                       </ScrollView>

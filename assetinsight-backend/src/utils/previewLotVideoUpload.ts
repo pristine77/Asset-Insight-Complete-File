@@ -134,6 +134,44 @@ export function buildPreviewVideoObjectKey(input: {
 const urlList = (value: unknown): string[] =>
   Array.isArray(value) ? value.map((item) => String(item || "").trim()).filter(Boolean) : [];
 
+/**
+ * Takes one video off a lot (owner, 2026-11-27: "add video remove option").
+ * Camera clips and preview-added videos alike. It also leaves the report's own
+ * list and the preview's copy unless another lot still shows it: the ZIP adds
+ * every listed video no lot claims as "Unassigned-Video", and YouTube uploads
+ * only videos a lot shows. The stored file is kept (photo removal keeps
+ * originals too), so nothing is lost if it was removed by mistake.
+ */
+export function removeVideoFromPreviewLot(input: {
+  previewData: any;
+  rootVideoUrls: unknown;
+  lotKey: string;
+  url: unknown;
+}): { previewData: any; videoUrls: string[]; lotIndex: number; removed: string } {
+  const previewData = input.previewData && typeof input.previewData === "object" ? input.previewData : {};
+  const lots = Array.isArray(previewData.lots) ? [...previewData.lots] : [];
+  const lotIndex = findPreviewLotIndex(previewData, input.lotKey);
+  if (lotIndex < 0 || !lots[lotIndex]) throw new PreviewVideoUploadError("Lot not found for video removal.", 404);
+  const url = typeof input.url === "string" ? input.url.trim() : "";
+  const lotVideos = urlList(lots[lotIndex].video_urls);
+  if (!url || !lotVideos.includes(url)) {
+    throw new PreviewVideoUploadError("That video is no longer on this lot. Refresh the preview.", 404, "preview_video_not_found");
+  }
+  lots[lotIndex] = { ...lots[lotIndex], video_urls: lotVideos.filter((item) => item !== url) };
+  const stillShown = lots.some((lot: any) => urlList(lot?.video_urls).includes(url));
+  const without = (value: unknown) => urlList(value).filter((item) => stillShown || item !== url);
+  return {
+    previewData: {
+      ...previewData,
+      lots,
+      ...(Array.isArray(previewData.videoUrls) ? { videoUrls: without(previewData.videoUrls) } : {}),
+    },
+    videoUrls: without(input.rootVideoUrls),
+    lotIndex,
+    removed: url,
+  };
+}
+
 export type PreviewLotVideoUploadResult = {
   previewData: any;
   videoUrls: string[];

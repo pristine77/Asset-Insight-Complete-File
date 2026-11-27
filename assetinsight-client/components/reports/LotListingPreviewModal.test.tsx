@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   promoteDraftPreview: vi.fn(),
   submitForApproval: vi.fn(),
   uploadVideos: vi.fn(),
+  removeVideo: vi.fn(),
 }));
 
 vi.mock("@/services/lotListing", async (importOriginal) => {
@@ -31,6 +32,7 @@ vi.mock("@/services/lotListing", async (importOriginal) => {
     updateLotListingPreview: vi.fn(),
     uploadLotListingPreviewLotImages: vi.fn(),
     uploadLotListingPreviewLotVideos: mocks.uploadVideos,
+    removeLotListingPreviewLotVideo: mocks.removeVideo,
     isPreviewLotVideoFile: actual.isPreviewLotVideoFile,
     PREVIEW_LOT_VIDEO_ACCEPT: actual.PREVIEW_LOT_VIDEO_ACCEPT,
     PREVIEW_LOT_VIDEO_MAX_BYTES: actual.PREVIEW_LOT_VIDEO_MAX_BYTES,
@@ -503,5 +505,53 @@ describe("LotListingPreviewModal lot videos", () => {
     expect(screen.getByLabelText("Lot 1 video 1")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Upload video/ })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Choose videos for lot 1")).not.toBeInTheDocument();
+  });
+});
+
+describe("LotListingPreviewModal removing a lot video", () => {
+  const cameraClip = "https://assetinsight.test/uploads/lot-listing/videos/camera.mp4";
+  const withVideo = () => {
+    const response = makeListingPreview();
+    (response.data.preview_data.lots[0] as any).video_urls = [cameraClip];
+    return response;
+  };
+
+  beforeEach(() => {
+    mocks.removeVideo.mockReset();
+    mocks.toastSuccess.mockReset();
+    mocks.getAssetCategorySpecs.mockResolvedValue({ data: [] });
+  });
+
+  it("removes a video from the lot after confirmation", async () => {
+    const response = withVideo();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    mocks.removeVideo.mockResolvedValue({
+      message: "Video removed.",
+      data: { preview_data: { ...response.data.preview_data,
+        lots: [{ ...response.data.preview_data.lots[0], video_urls: [] }] } },
+    });
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
+      loadPreviewDataOverride={vi.fn().mockResolvedValue(response)} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove video 1 from lot 1" }));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("no longer go into the listing files or YouTube"));
+    await waitFor(() => expect(mocks.removeVideo).toHaveBeenCalledWith("video-preview", "lot-1", cameraClip, expect.any(Object)));
+    expect(await screen.findByText("Videos (0)")).toBeInTheDocument();
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("Video removed.");
+  });
+
+  it("keeps the video when the removal is cancelled", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
+      loadPreviewDataOverride={vi.fn().mockResolvedValue(withVideo())} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove video 1 from lot 1" }));
+    expect(mocks.removeVideo).not.toHaveBeenCalled();
+    expect(screen.getByText("Videos (1)")).toBeInTheDocument();
+  });
+
+  it("gives an approver no remove button", async () => {
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()} isAssignedApprovalMode
+      uploadPreviewLotImagesOverride={vi.fn()} loadPreviewDataOverride={vi.fn().mockResolvedValue(withVideo())} />);
+    expect(await screen.findByText("Videos (1)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove video/ })).not.toBeInTheDocument();
   });
 });

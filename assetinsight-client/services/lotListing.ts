@@ -313,6 +313,34 @@ export async function uploadLotListingPreviewLotVideos(
   return response.data;
 }
 
+/**
+ * Takes one video off a lot of a saved preview (2026-11-27). It leaves the
+ * listing files and YouTube upload too; the stored file is kept.
+ */
+export async function removeLotListingPreviewLotVideo(
+  id: string,
+  lotKey: string | number,
+  url: string,
+  previewData?: any
+): Promise<{
+  message: string;
+  data: {
+    preview_data: any;
+    preview_files?: LotListingPreviewFiles;
+    files?: LotListingPreviewFiles;
+    videoUrls?: string[];
+    files_generating?: boolean;
+    files_regenerating?: boolean;
+  };
+  files_regeneration_queued?: boolean;
+}> {
+  const response = await API.post(
+    `/lot-listing/${id}/preview/lots/${encodeURIComponent(String(lotKey))}/videos/remove`,
+    { url, ...(previewData ? { preview_data: previewData } : {}) }
+  );
+  return response.data;
+}
+
 export async function refreshLotListingSpecPdf(
   id: string
 ): Promise<{

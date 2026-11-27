@@ -6,7 +6,7 @@
 import React from 'react';
 import { Alert } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import PreviewScreen from './PreviewScreen';
 import api from '../services/api';
 import lotListingService from '../services/lotListingService';
@@ -38,7 +38,7 @@ jest.mock('../services/lotListingService', () => {
   const actual = jest.requireActual('../services/lotListingService');
   return {
     __esModule: true,
-    default: { uploadPreviewLotVideos: jest.fn() },
+    default: { uploadPreviewLotVideos: jest.fn(), removePreviewLotVideo: jest.fn() },
     isPreviewLotVideoAsset: actual.isPreviewLotVideoAsset,
     PREVIEW_LOT_VIDEO_MAX_BYTES: actual.PREVIEW_LOT_VIDEO_MAX_BYTES,
     PREVIEW_LOT_VIDEO_MAX_FILES: actual.PREVIEW_LOT_VIDEO_MAX_FILES,
@@ -125,4 +125,23 @@ it('offers no Add video to an assigned approver', async () => {
   await render(<PreviewScreen reportId="listing-report" reportType="LotListing" mode="pending" source="assignedApproval" onBack={jest.fn()} />);
   expect(await screen.findByText(/Videos \(1\)/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Add video to lot 1' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Remove video 1 from lot 1' })).toBeNull();
+});
+
+it('removes a lot video after confirmation', async () => {
+  serve(previewData([cameraClip]));
+  jest.mocked(lotListingService.removePreviewLotVideo).mockResolvedValue({
+    message: 'Video removed.', data: { preview_data: previewData([]) },
+  });
+  await render(<PreviewScreen reportId="listing-report" reportType="LotListing" mode="pending" onBack={jest.fn()} />);
+  await fireEvent.press(await screen.findByRole('button', { name: 'Remove video 1 from lot 1' }));
+  const [title, message, buttons] = jest.mocked(Alert.alert).mock.calls[0];
+  expect(title).toBe('Remove video');
+  expect(message).toContain('no longer go into the listing files or YouTube');
+  expect(lotListingService.removePreviewLotVideo).not.toHaveBeenCalled();
+  await act(async () => { await buttons?.find((button) => button.style === 'destructive')?.onPress?.(); });
+  expect(lotListingService.removePreviewLotVideo).toHaveBeenCalledWith(
+    'listing-report', 'stable-0', cameraClip, expect.objectContaining({ contract_no: '95500' })
+  );
+  expect(await screen.findByText(/Videos \(0\)/)).toBeTruthy();
 });

@@ -43,6 +43,7 @@ import {
 import {
   appendVideosToPreviewLot,
   collectPreviewVideoUploadFiles,
+  removeVideoFromPreviewLot,
 } from "../utils/previewLotVideoUpload.js";
 import {
   getReportDownloadAccessForGeneration,
@@ -1942,14 +1943,29 @@ export const updateLotListingPreview = async (req: AuthRequest, res: Response) =
  * follow the photo path exactly - same checks, save and regeneration - and are
  * listed where camera clips are (utils/previewLotVideoUpload.ts explains).
  */
-const uploadLotListingPreviewLotMedia = (media: "images" | "videos") => async (req: AuthRequest, res: Response) => {
+const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-video") => async (req: AuthRequest, res: Response) => {
   const noun = media === "images" ? "images" : "videos";
   const Noun = media === "images" ? "Images" : "Videos";
+  const messages = media === "remove-video"
+    ? {
+        regenerating: "Video removed. Files are being regenerated.",
+        unchanged: "That video was already removed.",
+        done: "Video removed.",
+        failed: "Error removing the preview lot video",
+      }
+    : {
+        regenerating: `${Noun} uploaded. Files are being regenerated.`,
+        unchanged: `These ${noun} are already saved.`,
+        done: `${Noun} uploaded.`,
+        failed: `Error uploading preview lot ${noun}`,
+      };
   // Capture every temporary file before validation so every early return and exception
   // can clean up Multer's disk artifacts.
   const uploadedFiles = media === "images"
     ? collectPreviewImageUploadFiles(req.files)
-    : collectPreviewVideoUploadFiles(req.files);
+    : media === "videos"
+      ? collectPreviewVideoUploadFiles(req.files)
+      : [];
   try {
     const { id, lotKey } = req.params;
     const incomingPreviewData = parseMultipartPreviewData(req.body?.preview_data);
@@ -2007,6 +2023,19 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos") => async (r
       applyReportMediaList = () => {
         listing.imageUrls = imageResult.imageUrls;
         listing.markModified("imageUrls");
+      };
+    } else if (media === "remove-video") {
+      const removal = removeVideoFromPreviewLot({
+        previewData: candidatePreviewData,
+        rootVideoUrls: listing.videoUrls,
+        lotKey: lotKey || "",
+        url: req.body?.url,
+      });
+      // One removal is one change, like one added file.
+      appendResult = { previewData: removal.previewData, added: [removal.removed], duplicatesSkipped: 0, lotIndex: removal.lotIndex };
+      applyReportMediaList = () => {
+        listing.videoUrls = removal.videoUrls;
+        listing.markModified("videoUrls");
       };
     } else {
       const videoResult = await appendVideosToPreviewLot({
@@ -2114,10 +2143,10 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos") => async (r
       resolveLotListingDownloadState(listing);
     return res.status(200).json({
       message: shouldRegenerateFiles
-        ? `${Noun} uploaded. Files are being regenerated.`
+        ? messages.regenerating
         : !hasPreviewChanges && appendResult.duplicatesSkipped > 0
-          ? `These ${noun} are already saved.`
-          : `${Noun} uploaded.`,
+          ? messages.unchanged
+          : messages.done,
       data: {
         preview_data: listing.preview_data,
         preview_files: downloadable ? listing.preview_files : {},
@@ -2144,17 +2173,18 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos") => async (r
     });
   } catch (error: any) {
     await cleanupMulterFiles(uploadedFiles);
-    console.error(`Error uploading lot listing preview lot ${noun}:`, error);
+    console.error(`${messages.failed} (lot listing):`, error);
     const statusCode = Number(error?.statusCode);
     return res.status(Number.isInteger(statusCode) ? statusCode : 500).json({
       ...(error?.code ? { code: String(error.code) } : {}),
-      message: error?.message || `Error uploading preview lot ${noun}`,
+      message: error?.message || messages.failed,
     });
   }
 };
 
 export const uploadLotListingPreviewLotImages = uploadLotListingPreviewLotMedia("images");
 export const uploadLotListingPreviewLotVideos = uploadLotListingPreviewLotMedia("videos");
+export const removeLotListingPreviewLotVideo = uploadLotListingPreviewLotMedia("remove-video");
 
 export const refreshLotListingSpecPdf = async (req: AuthRequest, res: Response) => {
   try {

@@ -29,6 +29,7 @@ import {
   appendVideosToPreviewLot,
   PREVIEW_LOT_VIDEO_MAX_PER_LOT,
   previewLotVideoUploadMiddleware,
+  removeVideoFromPreviewLot,
 } from "../src/utils/previewLotVideoUpload.js";
 
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), Buffer.alloc(64, 1)]);
@@ -150,5 +151,42 @@ describe("previewLotVideoUploadMiddleware", () => {
       .attach("videos", Buffer.concat([MP4, Buffer.alloc(70 * 1024)]), { filename: "long.mp4", contentType: "video/mp4" });
     expect(tooBig.status).toBe(413);
     expect(tooBig.body.message).toBe("Each video must be 0 MB or smaller.");
+  });
+});
+
+describe("removeVideoFromPreviewLot", () => {
+  const added = "https://assetinsight.test/uploads/lot-listing/preview-additions/videos/abc/def.mp4";
+
+  it("takes a video off the lot, the report's list and the preview's copy, leaving other videos", () => {
+    const result = removeVideoFromPreviewLot({
+      lotKey: "0936", url: added, rootVideoUrls: [cameraClip, added],
+      previewData: { videoUrls: [cameraClip, added], lots: [
+        { lot_id: "a", lot_number: "0936", video_urls: [cameraClip, added] },
+        { lot_id: "b", lot_number: "0937", video_urls: [] },
+      ] },
+    });
+    expect(result.removed).toBe(added);
+    expect(result.previewData.lots[0].video_urls).toEqual([cameraClip]);
+    expect(result.previewData.lots[1].video_urls).toEqual([]);
+    // Left listed, the ZIP would still add it as an Unassigned-Video.
+    expect(result.videoUrls).toEqual([cameraClip]);
+    expect(result.previewData.videoUrls).toEqual([cameraClip]);
+  });
+
+  it("removes a camera clip too, but keeps it listed while another lot still shows it", () => {
+    const result = removeVideoFromPreviewLot({
+      lotKey: "1", url: cameraClip, rootVideoUrls: [cameraClip],
+      previewData: { lots: [{ lot_id: "1", video_urls: [cameraClip] }, { lot_id: "2", video_urls: [cameraClip] }] },
+    });
+    expect(result.previewData.lots[0].video_urls).toEqual([]);
+    expect(result.previewData.lots[1].video_urls).toEqual([cameraClip]);
+    expect(result.videoUrls).toEqual([cameraClip]);
+    expect(result.previewData).not.toHaveProperty("videoUrls");
+  });
+
+  it("answers 404 for a video the lot no longer has", () => {
+    expect(() => removeVideoFromPreviewLot({
+      lotKey: "1", url: added, rootVideoUrls: [added], previewData: { lots: [{ lot_id: "1", video_urls: [] }] },
+    })).toThrow(expect.objectContaining({ statusCode: 404, code: "preview_video_not_found" }));
   });
 });

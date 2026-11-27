@@ -449,6 +449,23 @@ class LotListingService {
   }
 
   /**
+   * Takes one video off a lot of a saved preview (2026-11-27). It leaves the
+   * listing files and YouTube upload too; the stored file is kept.
+   */
+  async removePreviewLotVideo(
+    reportId: string,
+    lotKey: string | number,
+    url: string,
+    previewData?: any
+  ): Promise<any> {
+    const response = await api.post(
+      `${API_ENDPOINTS.GET_LOT_LISTINGS}/${reportId}/preview/lots/${encodeURIComponent(String(lotKey))}/videos/remove`,
+      { url, ...(previewData ? { preview_data: previewData } : {}) }
+    );
+    return response.data;
+  }
+
+  /**
    * Poll progress until complete
    */
   async pollProgress(
