@@ -12,6 +12,16 @@ import kotlin.math.roundToInt
 /** Reference landscape rail. Scale the entire reference composition, never reflow its rows. */
 class CameraActionLayout @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : ViewGroup(context, attrs) {
     private var scale = 1f
+    /**
+     * Set by CameraViewportLayout when the phone is turned so the rail sits on the
+     * left edge (it follows the phone's charging-port end); rows then lean left.
+     */
+    var railOnLeft = false
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
     val isLensesExpanded get() = false
     // API retained for the Activity's existing zoom-selection UI hook. Lenses are now always visible.
     fun setLensesExpanded(value: Boolean) = Unit
@@ -59,7 +69,9 @@ class CameraActionLayout @JvmOverloads constructor(context: Context, attrs: Attr
             val child = findViewById<View>(entry[0])
             // Every row sits 7 units right of centre (2026-10-26); the widest stays
             // inside the rail, so the navigation-bar strip to its right is kept.
-            val x = unit(7f) + when (entry[0]) {
+            // With the rail on the left the lean mirrors toward the outer (left) edge;
+            // the rows' own order (gallery before video, Prev before Next) is kept.
+            val x = (if (railOnLeft) -unit(7f) else unit(7f)) + when (entry[0]) {
                 R.id.galleryPreviewContainer -> (width - unit(72f)) / 2
                 R.id.imageViewRecordVideo -> (width - unit(72f)) / 2 + unit(38f)
                 R.id.imageLeftArrow -> (width - unit(88f)) / 2

@@ -2,13 +2,16 @@ package expo.modules.auctioncamera.viewextensions
 
 import android.content.Context
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.util.AttributeSet
 import android.util.TypedValue
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.constraintlayout.widget.ConstraintLayout.LayoutParams as ConstraintParams
 import expo.modules.auctioncamera.R
 import kotlin.math.roundToInt
 
@@ -17,6 +20,97 @@ class CameraViewportLayout @JvmOverloads constructor(context: Context, attrs: At
     private var referenceScale = 1f
     private var bottomScale = 1f
     private val landscape get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    /*
+     * Left-hand use (owner, 2026-11-27): the action rail follows the phone's
+     * charging-port end. Held as usual (rotation 90) it is on the right, as it
+     * always was; turned round (rotation 270) it moves to the left and every
+     * overlay over the picture swaps sides with it ("B. Full mirror").
+     *
+     * A 90 <-> 270 turn is not a configuration change, so the activity is not
+     * recreated and this layout is not re-inflated: the display listener below
+     * flips the existing views. Only the rail-side constraints are edited, never
+     * a whole ConstraintSet, which would also reset the safe-edge guideline the
+     * window insets set and the visibility of panels shown at run time.
+     */
+    private var railOnLeft = false
+    private var railDependents: List<Pair<View, Boolean>> = emptyList()
+    private val displayManager get() = context.getSystemService(DisplayManager::class.java)
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == display?.displayId) post { followPhoneRotation() }
+        }
+    }
+
+    override fun onFinishInflate() {
+        super.onFinishInflate()
+        if (!landscape) return
+        // Views tied to the rail's inner side: true = spans "left edge -> rail"
+        // (picture, recording timer, Pro panel, extension bar); false = hugs the
+        // rail (resolution menu).
+        railDependents = (0 until childCount).map { getChildAt(it) }.mapNotNull { view ->
+            val params = view.layoutParams as? ConstraintParams ?: return@mapNotNull null
+            if (view.id == R.id.bottomPanel || params.endToStart != R.id.bottomPanel) null
+            else view to (params.startToStart == ConstraintParams.PARENT_ID)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!landscape) return
+        displayManager?.registerDisplayListener(displayListener, handler)
+        followPhoneRotation()
+    }
+
+    override fun onDetachedFromWindow() {
+        displayManager?.unregisterDisplayListener(displayListener)
+        super.onDetachedFromWindow()
+    }
+
+    private fun followPhoneRotation() {
+        if (!landscape) return
+        val onLeft = display?.rotation == Surface.ROTATION_270
+        if (onLeft == railOnLeft) return
+        railOnLeft = onLeft
+        placeRail(onLeft)
+    }
+
+    /**
+     * Rail on the right: rail ends at the right safe edge; dependents end at the
+     * rail. Rail on the left: rail starts at the left edge; spanning dependents
+     * run from the rail to the right safe edge and hugging ones start at the
+     * rail. The right safe edge still clears a right-side navigation bar or
+     * camera cutout; a left-side one is this layout's padding.
+     */
+    private fun placeRail(onLeft: Boolean) {
+        val rail = findViewById<View>(R.id.bottomPanel)
+        edit(rail) {
+            if (onLeft) { endToEnd = ConstraintParams.UNSET; startToStart = ConstraintParams.PARENT_ID }
+            else { startToStart = ConstraintParams.UNSET; endToEnd = R.id.safeRight }
+        }
+        for ((view, spansPicture) in railDependents) edit(view) {
+            if (onLeft) {
+                endToStart = ConstraintParams.UNSET
+                startToEnd = R.id.bottomPanel
+                if (spansPicture) { startToStart = ConstraintParams.UNSET; endToStart = R.id.safeRight }
+            } else {
+                startToEnd = ConstraintParams.UNSET
+                endToStart = R.id.bottomPanel
+                if (spansPicture) startToStart = ConstraintParams.PARENT_ID
+            }
+        }
+        (rail as? CameraActionLayout)?.railOnLeft = onLeft
+        requestLayout()
+    }
+
+    private inline fun edit(view: View, change: ConstraintParams.() -> Unit) {
+        val params = view.layoutParams as ConstraintParams
+        params.change()
+        params.validate()
+        view.layoutParams = params
+    }
     private fun u(value: Float) = (value * resources.displayMetrics.density * referenceScale).roundToInt()
     private fun size(view: View, width: Int, height: Int) = view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     private fun text(view: TextView, font: Float) {
@@ -81,18 +175,23 @@ class CameraViewportLayout @JvmOverloads constructor(context: Context, attrs: At
         val preview = findViewById<View>(R.id.previewView)
         fun bottom(value: Float) = u(value * bottomScale)
         fun place(id: Int, x: Int, y: Int) { val v = findViewById<View>(id); v.layout(x, y, x + v.measuredWidth, y + v.measuredHeight) }
+        // With the rail on the left each overlay swaps to the other side of the picture.
+        // "near" is today's left side of the picture; "far" is today's right side.
+        fun near(margin: Int, view: View) = if (railOnLeft) preview.right - margin - view.measuredWidth else preview.left + margin
+        fun far(margin: Int, view: View) = if (railOnLeft) preview.left + margin else preview.right - margin - view.measuredWidth
         val lot = findViewById<View>(R.id.linearLayoutLot)
-        place(R.id.linearLayoutLot, preview.left + u(16f), preview.top + u(16f))
+        place(R.id.linearLayoutLot, near(u(16f), lot), preview.top + u(16f))
         val mode = findViewById<View>(R.id.textViewSetViews)
         place(R.id.textViewSetViews, lot.left + (lot.width - mode.measuredWidth) / 2, preview.top + u(56f))
-        place(R.id.includeMainExtra, preview.left + u(16f), preview.top + u(86f))
+        val counts = findViewById<View>(R.id.includeMainExtra)
+        place(R.id.includeMainExtra, near(u(16f), counts), preview.top + u(86f))
         val tools = findViewById<View>(R.id.topBar)
-        place(R.id.topBar, preview.right - u(16f) - tools.measuredWidth, preview.top + u(16f))
+        place(R.id.topBar, far(u(16f), tools), preview.top + u(16f))
         val ev = findViewById<View>(R.id.evContainer)
-        place(R.id.evContainer, preview.left + bottom(16f), preview.bottom - bottom(16f) - ev.measuredHeight)
+        place(R.id.evContainer, near(bottom(16f), ev), preview.bottom - bottom(16f) - ev.measuredHeight)
         val zoom = findViewById<View>(R.id.zoomPanel)
         place(R.id.zoomPanel, preview.left + (preview.width - zoom.measuredWidth) / 2, preview.bottom - bottom(16f) - zoom.measuredHeight)
         val rotate = findViewById<View>(R.id.buttonFrontCamera)
-        place(R.id.buttonFrontCamera, preview.right - bottom(16f) - rotate.measuredWidth, preview.bottom - bottom(16f) - rotate.measuredHeight)
+        place(R.id.buttonFrontCamera, far(bottom(16f), rotate), preview.bottom - bottom(16f) - rotate.measuredHeight)
     }
 }
