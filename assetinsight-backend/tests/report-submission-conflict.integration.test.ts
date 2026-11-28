@@ -2855,6 +2855,7 @@ describe("active report submission conflicts", () => {
       lot_number: "1",
       title: "Visible merge source",
       description: "Visible source",
+      video_urls: ["https://example.test/assigned.mp4", "https://example.test/preview-only.mp4"],
     };
     const hiddenLot = {
       lot_id: "hidden-merge-lot",
@@ -2868,6 +2869,7 @@ describe("active report submission conflicts", () => {
       contract_no: "MERGE-HIDDEN-GUARD",
       contract_key: "merge-hidden-guard",
       imageUrls: [],
+      videoUrls: ["https://example.test/assigned.mp4", " https://example.test/assigned.mp4 ", "https://example.test/unassigned.mov", ""],
       lots: [visibleLot],
       preview_data: {
         contract_no: "MERGE-HIDDEN-GUARD",
@@ -2896,6 +2898,10 @@ describe("active report submission conflicts", () => {
       .get(`/api/asset/${anchor._id}/merge-candidates`)
       .set(authHeader(String(user._id)));
     expect(candidates.status).toBe(200);
+    expect(candidates.body.data.candidates).toEqual([
+      expect.objectContaining({ id: String(anchor._id), lotCount: 1, imageCount: 0, videoCount: 2 }),
+    ]);
+    expect(JSON.stringify(candidates.body.data.candidates)).not.toMatch(/\.mp4|\.mov/);
     expect(
       candidates.body.data.candidates.map((candidate: any) => String(candidate.id))
     ).not.toContain(String(hidden._id));

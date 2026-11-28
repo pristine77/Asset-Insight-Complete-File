@@ -1,26 +1,106 @@
 import NetInfo from '@react-native-community/netinfo';
-import service, { DISCONNECT_PAUSE_DELAY_MS } from './offlineQueueService';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system/legacy';
+import service, { DISCONNECT_PAUSE_DELAY_MS, type OfflineQueueJob } from './offlineQueueService';
 import asset from './assetService';
 import listing from './lotListingService';
 import { isUploadFinalizing, pauseActiveUploads } from './uploadCancellation';
+import { getConnectivityStatus } from './connectivityService';
+import { invalidateAuthOperations } from './authSessionOperation';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({ __esModule: true, default: { getItem: jest.fn(), setItem: jest.fn() } }));
 jest.mock('@react-native-community/netinfo', () => ({ __esModule: true, default: { addEventListener: jest.fn(() => jest.fn()) } }));
 jest.mock('./assetService', () => ({ __esModule: true, default: { createAssetReport: jest.fn() } }));
 jest.mock('./lotListingService', () => ({ __esModule: true, default: { createLotListing: jest.fn() } }));
 jest.mock('./autoSaveService', () => ({ __esModule: true, default: {} }));
-jest.mock('./offlineCaptureStore', () => ({ __esModule: true, default: { getOwnerId: () => 'owner' } }));
+let mockQueueOwner = 'owner';
+jest.mock('./offlineCaptureStore', () => ({ __esModule: true, default: { getOwnerId: () => mockQueueOwner } }));
 jest.mock('./localMediaStore', () => ({ LocalMediaStore: {} }));
-jest.mock('./connectivityService', () => ({}));
-jest.mock('./uploadCancellation', () => ({ pauseActiveUploads: jest.fn(), isUploadFinalizing: jest.fn(() => false) }));
-jest.mock('expo-file-system/legacy', () => ({ documentDirectory: 'file:///isolated/' }));
+jest.mock('./connectivityService', () => ({ getConnectivityStatus: jest.fn() }));
+jest.mock('./uploadCancellation', () => ({
+  pauseActiveUploads: jest.fn(),
+  isUploadFinalizing: jest.fn(() => false),
+  createUploadOperation: () => ({ isActive: () => true }),
+}));
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///isolated/',
+  getInfoAsync: jest.fn(async () => ({ exists: true })),
+  deleteAsync: jest.fn(),
+}));
 
 /** The listener registered by the latest init(). */
 const networkChanged = () => jest.mocked(NetInfo.addEventListener).mock.calls.at(-1)![0];
+const storage = new Map<string, string>();
+const queueKey = (owner: string) => `@clearvalue_offline_submit_queue_v1:owner:${owner}`;
+const queued = (id: string, attempts = 0): OfflineQueueJob => ({
+  id, type: 'asset', attempts, createdAt: '2026-11-26T10:00:00Z', details: {}, lots: [],
+  fileUris: [`file:///isolated/offline_submit_queue/${id}.jpg`],
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockQueueOwner = 'owner';
+  storage.clear();
+  jest.mocked(AsyncStorage.getItem).mockImplementation(async (key) => storage.get(key) || null);
+  jest.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => { storage.set(key, value); });
   jest.mocked(isUploadFinalizing).mockReturnValue(false);
+});
+
+test('commits the exact queue removal before deleting its owned copy', async () => {
+  const target = queued('target');
+  const other = queued('other');
+  storage.set(queueKey('owner'), JSON.stringify([target, other]));
+  await service.deleteJob(target.id, { snapshot: target, assertCurrent: () => {} });
+  expect(storage.get(queueKey('owner'))).toBe(JSON.stringify([other]));
+  expect(FileSystem.deleteAsync).toHaveBeenCalledWith(target.fileUris[0], { idempotent: true });
+  expect(jest.mocked(AsyncStorage.setItem).mock.invocationCallOrder[0])
+    .toBeLessThan(jest.mocked(FileSystem.deleteAsync).mock.invocationCallOrder[0]);
+});
+
+test('rejects a newer queue snapshot and protects pending originals', async () => {
+  const current = queued('target', 2);
+  storage.set(queueKey('owner'), JSON.stringify([current]));
+  await expect(service.deleteJob(current.id, { snapshot: queued(current.id), assertCurrent: () => {} }))
+    .rejects.toThrow('queued upload changed');
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled();
+});
+
+test('an account switch during discard never rewrites the other queue or removes the old file', async () => {
+  const target = queued('target');
+  const otherAccount = queued('other-account');
+  storage.set(queueKey('owner'), JSON.stringify([target]));
+  storage.set(queueKey('new-owner'), JSON.stringify([otherAccount]));
+  jest.mocked(FileSystem.getInfoAsync).mockImplementationOnce(async () => {
+    mockQueueOwner = 'new-owner';
+    invalidateAuthOperations();
+    return { exists: true } as any;
+  });
+  await expect(service.deleteJob(target.id, { snapshot: target, assertCurrent: () => {} }))
+    .rejects.toThrow('sign-in session changed');
+  expect(storage.get(queueKey('owner'))).toBe('[]');
+  expect(storage.get(queueKey('new-owner'))).toBe(JSON.stringify([otherAccount]));
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled();
+});
+
+test('refuses discard while a legacy queue send is in progress', async () => {
+  const target = queued('target');
+  storage.set(queueKey('owner'), JSON.stringify([target]));
+  let completeConnectivity!: (result: Awaited<ReturnType<typeof getConnectivityStatus>>) => void;
+  let checkedConnectivity!: () => void;
+  const checking = new Promise<void>((resolve) => { checkedConnectivity = resolve; });
+  jest.mocked(getConnectivityStatus).mockImplementationOnce(() => {
+    checkedConnectivity();
+    return new Promise((resolve) => { completeConnectivity = resolve; });
+  });
+  const send = service.retryJob(target.id);
+  await checking;
+  await expect(service.deleteJob(target.id, { snapshot: target, assertCurrent: () => {} }))
+    .rejects.toThrow('Wait for the queued upload');
+  completeConnectivity({ status: 'offline' } as any);
+  await send;
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled();
+  expect(storage.get(queueKey('owner'))).toBe(JSON.stringify([target]));
 });
 afterEach(() => {
   service.cleanup();

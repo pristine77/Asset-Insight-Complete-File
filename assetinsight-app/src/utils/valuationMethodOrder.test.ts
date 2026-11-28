@@ -3,7 +3,13 @@
  * The preview lists selected methods FLV, TKV, OLV, FML like the form and the
  * generated reports, whatever order they were ticked in, and never adds or drops one.
  */
-import { orderValuationRecords, sortValuationMethods, VALUATION_METHOD_ORDER } from './valuationMethodOrder';
+import {
+  DEFAULT_ASSET_VALUATION_METHOD,
+  orderValuationRecords,
+  restoreAssetValuationMethods,
+  sortValuationMethods,
+  VALUATION_METHOD_ORDER,
+} from './valuationMethodOrder';
 
 describe('valuation method order', () => {
   it('lists methods ticked as FML, FLV, OLV as FLV, OLV, FML', () => {
@@ -16,7 +22,17 @@ describe('valuation method order', () => {
 
   it('treats FMV as FML and keeps an unknown entry after the known ones', () => {
     expect(sortValuationMethods(['custom', 'FMV', 'tkv'])).toEqual(['tkv', 'FMV', 'custom']);
+    expect(sortValuationMethods(['Fair Market Value', 'Forced Sale Value'])).toEqual(['Forced Sale Value', 'Fair Market Value']);
     expect(sortValuationMethods([])).toEqual([]);
+  });
+
+  it('defaults new forms to FLV while preserving older manual and fallback selections', () => {
+    expect(DEFAULT_ASSET_VALUATION_METHOD).toBe('FLV');
+    expect(restoreAssetValuationMethods(['FML', 'OLV'], false)).toEqual(['FML', 'OLV']);
+    expect(restoreAssetValuationMethods(['FLV'], false)).toEqual(['FLV']);
+    expect(restoreAssetValuationMethods([], true)).toEqual([]);
+    expect(restoreAssetValuationMethods([], false)).toEqual(['FML']);
+    expect(restoreAssetValuationMethods(undefined, true)).toEqual(['FML']);
   });
 
   it('orders saved comparison records and keeps each one\'s saved index', () => {

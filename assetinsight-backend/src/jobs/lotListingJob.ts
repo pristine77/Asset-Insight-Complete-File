@@ -6,7 +6,7 @@ import {
   uploadBufferToR2,
   uploadFilePathToR2,
 } from "../utils/r2Storage/r2Upload.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
   prepareImageWithoutWatermark,
@@ -44,7 +44,7 @@ import {
 } from "../service/scheduleAReportPdfService.js";
 import { generateAuctioneerSpecSheetPdfFromReport } from "../service/auctioneerSpecSheetPdfService.js";
 import { generateAuctioneerSpecSheetDocxFromReport } from "../service/auctioneerSpecSheetDocxService.js";
-import { generateImagesZip } from "./assetReportJob/imagesZip.js";
+import { uploadImagesZip } from "./assetReportJob/imagesZip.js";
 import {
   buildLotImageNameMaps,
   buildOrderedLotImageZipEntries,
@@ -101,7 +101,7 @@ import {
   isEstimatedValueMissing,
   parseEstimatedValue,
 } from "../utils/lotListingFmv.js";
-import { stageAndPublishLotListingArtifacts } from "../service/lotListingArtifactPublicationService.js";
+import { stageAndPublishLotListingArtifacts, type LotListingArtifact } from "../service/lotListingArtifactPublicationService.js";
 
 export type LotListingJobInput = {
   /** Internal worker option for administrator-requested recovery. */
@@ -749,7 +749,6 @@ function buildLotListingExportData(input: {
 async function generateLotListingFiles(
   reportData: any,
   imageUrls: string[],
-  options: { includeMediaArchive?: boolean } = {},
 ) {
   // Keep the two image-heavy CR generators out of each other's memory peak.
   // The report worker already supplies throughput across independent reports.
@@ -768,16 +767,10 @@ async function generateLotListingFiles(
     console.error("[LotListing] CR DOCX generation failed; continuing with Excel/images:", error);
     return undefined as Buffer | undefined;
   });
-  const includeMediaArchive = options.includeMediaArchive !== false;
-  if (!includeMediaArchive) {
-    return {
-      xlsxBuffer,
-      specPdfBuffer,
-      crDocxBuffer,
-      imagesZip: undefined as Buffer | undefined,
-    };
-  }
+  return { xlsxBuffer, specPdfBuffer, crDocxBuffer };
+}
 
+function lotListingMediaArchive(key: string, reportData: any, imageUrls: string[]): LotListingArtifact {
   const { urlRenameMap } = buildLotImageNameMaps(reportData.lots || [], imageUrls);
   const orderedEntries = buildOrderedLotImageZipEntries(
     reportData.lots || [],
@@ -791,18 +784,18 @@ async function generateLotListingFiles(
     reportData.lots || [],
     reportData.videoUrls || []
   );
-  const imagesZip = await generateImagesZip(activeImageUrls, urlRenameMap, {
-    optimizeSize: true,
-    maxSizeKB: 500,
-    // imageUrls already point at the normalized/watermarked report media. A
-    // second watermark pass is expensive for large reports and visibly stacks
-    // the logo when a ZIP is regenerated.
-    watermark: false,
-    filenames: activeFilenames,
-    rawFiles: orderedVideos.map(({ url, filename }) => ({ url, filename })),
-  });
-
-  return { xlsxBuffer, specPdfBuffer, crDocxBuffer, imagesZip };
+  return {
+    key,
+    streamArchive: (bucket, archiveKey, signal) => uploadImagesZip(bucket, archiveKey, activeImageUrls, urlRenameMap, {
+      optimizeSize: true,
+      maxSizeKB: 500,
+      // The stored images already carry the chosen watermark.
+      watermark: false,
+      filenames: activeFilenames,
+      rawFiles: orderedVideos.map(({ url, filename }) => ({ url, filename })),
+      signal,
+    }),
+  };
 }
 
 function resolveInitialImageConcurrency(imageCount: number): number {
@@ -2736,7 +2729,7 @@ export async function runLotListingJob({
       excel: `${artifactPrefix}/${artifactNames.excel}`,
       specPdf: `${artifactPrefix}/${artifactNames.crPdf}`,
       crDocx: `${artifactPrefix}/${artifactNames.crDocx}`,
-      images: `${artifactPrefix}/${artifactNames.imagesZip}`,
+      images: `${artifactPrefix}/${randomUUID()}/${artifactNames.imagesZip}`,
     };
     const scheduleABuffer = includeInitialDeliveryArtifacts
       ? await generateScheduleAPdfFromReport({ ...reportData, imageUrls })
@@ -2777,10 +2770,9 @@ export async function runLotListingJob({
     const initialArtifactReportData = includeInitialDeliveryArtifacts
       ? reportData
       : { ...reportData, bank_photos_enabled: false };
-    const { xlsxBuffer, specPdfBuffer, crDocxBuffer, imagesZip } = await generateLotListingFiles(
+    const { xlsxBuffer, specPdfBuffer, crDocxBuffer } = await generateLotListingFiles(
       initialArtifactReportData,
       imageUrls,
-      { includeMediaArchive: includeInitialDeliveryArtifacts },
     );
 
     if (progressId) {
@@ -2796,12 +2788,12 @@ export async function runLotListingJob({
         : {}),
       ...(scheduleAUrl ? { schedule_a_pdf: scheduleAUrl } : {}),
       excel: `${getR2PublicUrl(artifactKeys.excel)}?v=${timestamp}`,
-      ...(imagesZip
+      ...(includeInitialDeliveryArtifacts
         ? { images: `${getR2PublicUrl(artifactKeys.images)}?v=${timestamp}` }
         : {}),
     };
     const completedAt = new Date();
-    const publicationArtifacts = [
+    const publicationArtifacts: LotListingArtifact[] = [
       {
         buffer: xlsxBuffer,
         contentType:
@@ -2811,8 +2803,8 @@ export async function runLotListingJob({
       ...(scheduleABuffer
         ? [{ buffer: scheduleABuffer, contentType: "application/pdf", key: artifactKeys.scheduleA }]
         : []),
-      ...(imagesZip
-        ? [{ buffer: imagesZip, contentType: "application/zip", key: artifactKeys.images }]
+      ...(includeInitialDeliveryArtifacts
+        ? [lotListingMediaArchive(artifactKeys.images, initialArtifactReportData, imageUrls)]
         : []),
       ...(specPdfBuffer
         ? [{ buffer: specPdfBuffer, contentType: "application/pdf", key: artifactKeys.specPdf }]
@@ -2835,6 +2827,7 @@ export async function runLotListingJob({
         generationToken,
         executionToken: executionToken || undefined,
         assertOwned: executionContext?.assertOwned,
+        signal: executionContext?.signal,
         claimFilter: { status: "preview", job_status: "processing" },
         waitForPublishLeaseMs: 70 * 1_000,
         artifacts: publicationArtifacts,
@@ -2871,8 +2864,9 @@ export async function runLotListingJob({
       report = publication.listing;
     } else {
       await Promise.all(
-        publicationArtifacts.map((artifact) =>
-          uploadBufferToR2(
+        publicationArtifacts.map((artifact) => "streamArchive" in artifact
+          ? artifact.streamArchive(process.env.R2_BUCKET_NAME!, artifact.key)
+          : uploadBufferToR2(
             artifact.buffer,
             artifact.contentType,
             process.env.R2_BUCKET_NAME!,
@@ -3333,7 +3327,7 @@ export async function runRegenerateLotListingJob({
       excel: `${artifactPrefix}/${artifactNames.excel}`,
       specPdf: `${artifactPrefix}/${artifactNames.crPdf}`,
       crDocx: `${artifactPrefix}/${artifactNames.crDocx}`,
-      images: `${artifactPrefix}/${artifactNames.imagesZip}`,
+      images: `${artifactPrefix}/${randomUUID()}/${artifactNames.imagesZip}`,
     };
     const scheduleAUrl = `${getR2PublicUrl(artifactKeys.scheduleA)}?v=${timestamp}`;
     const scheduleABuffer = await generateScheduleAPdfFromReport({
@@ -3351,13 +3345,10 @@ export async function runRegenerateLotListingJob({
         listingId, generationToken, executionContext,
       }),
     });
-    const { xlsxBuffer, specPdfBuffer, crDocxBuffer, imagesZip } = await generateLotListingFiles(
+    const { xlsxBuffer, specPdfBuffer, crDocxBuffer } = await generateLotListingFiles(
       reportData,
       imageUrls,
     );
-    if (!imagesZip) {
-      throw new Error("Lot Listing media archive was not generated");
-    }
     await setReportGenerationProgress({
       kind: "lotListing",
       reportId: listingId,
@@ -3421,6 +3412,7 @@ export async function runRegenerateLotListingJob({
       generationToken,
       executionToken: executionToken || undefined,
       assertOwned: executionContext?.assertOwned,
+      signal: executionContext?.signal,
       waitForPublishLeaseMs: 70 * 1_000,
       artifacts: [
         {
@@ -3434,11 +3426,7 @@ export async function runRegenerateLotListingJob({
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
           key: artifactKeys.excel,
         },
-        {
-          buffer: imagesZip,
-          contentType: "application/zip",
-          key: artifactKeys.images,
-        },
+        lotListingMediaArchive(artifactKeys.images, reportData, imageUrls),
         ...(specPdfBuffer
           ? [
               {

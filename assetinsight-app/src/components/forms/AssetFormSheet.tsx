@@ -65,6 +65,12 @@ import {
   type HiddenLocationSnapshot,
 } from '../../utils/mobileLocation';
 import { countFormLotVideos, countSavedLotVideos, videoCountLabel } from '../../utils/videoCounts';
+import {
+  DEFAULT_ASSET_VALUATION_METHOD,
+  restoreAssetValuationMethods,
+  VALUATION_METHOD_ORDER,
+  type AssetValuationMethod,
+} from '../../utils/valuationMethodOrder';
 import AuctioneerFormBoundary, { type AuctioneerFormControl } from './AuctioneerFormBoundary';
 import AuctioneerFormHeader from './AuctioneerFormHeader';
 import { confirmCloseLotting } from './confirmCloseLotting';
@@ -163,9 +169,11 @@ const AssetFormSheet = ({
 
   // Valuation methods
   const [includeValuationTable, setIncludeValuationTable] = useState(continuation?.includeValuationTable ?? false);
-  const [selectedValuationMethods, setSelectedValuationMethods] = useState<
-    Array<'FML' | 'TKV' | 'OLV' | 'FLV'>
-  >(continuation?.selectedValuationMethods ?? ['FLV']); // Forced Liquidation is the default (owner, 2026-11-28).
+  const [selectedValuationMethods, setSelectedValuationMethods] = useState<AssetValuationMethod[]>(() =>
+    continuation
+      ? restoreAssetValuationMethods(continuation.selectedValuationMethods, continuation.includeValuationTable)
+      : [DEFAULT_ASSET_VALUATION_METHOD]
+  );
 
   // Lots state
   const [lots, setLotsRaw] = useState<MixedLot[]>(() => auctioneer ? auctioneerSeedLots(auctioneer) : []);
@@ -380,12 +388,9 @@ const AssetFormSheet = ({
         setWatermarkImages(restoreImageWatermarkPreference(data.formData.watermarkImages));
         if (typeof data.formData.includeValuationTable === 'boolean')
           setIncludeValuationTable(data.formData.includeValuationTable);
-        if (
-          Array.isArray(data.formData.selectedValuationMethods) &&
-          data.formData.selectedValuationMethods.length > 0
-        ) {
-          setSelectedValuationMethods(data.formData.selectedValuationMethods);
-        }
+        setSelectedValuationMethods(restoreAssetValuationMethods(
+          data.formData.selectedValuationMethods, data.formData.includeValuationTable,
+        ));
 
         // Restore lots with images
         const restoredLots: MixedLot[] = data.lots.map((savedLot) => ({
@@ -520,12 +525,9 @@ const AssetFormSheet = ({
       setWatermarkImages(restoreImageWatermarkPreference(data.formData.watermarkImages));
       if (typeof data.formData.includeValuationTable === 'boolean')
         setIncludeValuationTable(data.formData.includeValuationTable);
-      if (
-        Array.isArray(data.formData.selectedValuationMethods) &&
-        data.formData.selectedValuationMethods.length > 0
-      ) {
-        setSelectedValuationMethods(data.formData.selectedValuationMethods);
-      }
+      setSelectedValuationMethods(restoreAssetValuationMethods(
+        data.formData.selectedValuationMethods, data.formData.includeValuationTable,
+      ));
 
       const restoredLots: MixedLot[] = data.lots.map((savedLot) => ({
         id: savedLot.id,
@@ -1046,12 +1048,9 @@ const AssetFormSheet = ({
       setWatermarkImages(restoreImageWatermarkPreference(data.watermarkImages));
       if (typeof data.includeValuationTable === 'boolean')
         setIncludeValuationTable(data.includeValuationTable);
-      if (
-        Array.isArray(data.selectedValuationMethods) &&
-        data.selectedValuationMethods.length > 0
-      ) {
-        setSelectedValuationMethods(data.selectedValuationMethods);
-      }
+      setSelectedValuationMethods(restoreAssetValuationMethods(
+        data.selectedValuationMethods, data.includeValuationTable,
+      ));
     }
   }, [savedInputData, visible, setCurrency]);
 
@@ -1323,7 +1322,7 @@ const AssetFormSheet = ({
 
         // Valuation
         include_valuation_table: includeValuationTable,
-        valuation_methods: includeValuationTable ? selectedValuationMethods : undefined,
+        valuation_methods: selectedValuationMethods,
         include_damage_analysis: includeDamageAnalysis,
         bank_photos_enabled: bankPhotosEnabled,
         watermark_images: watermarkImages,
@@ -1583,6 +1582,20 @@ const AssetFormSheet = ({
   };
   handleSubmitRef.current = handleSubmit;
 
+  const handlePrimarySubmit = () => {
+    if (!auctioneer || saveOnly || uploadPaused) {
+      void handleSubmit();
+      return;
+    }
+    const scope = recoveryScopeRef.current;
+    const draftIdentity = draftIdentityRef.current;
+    confirmCloseLotting(auctioneer.contract.contractNo, () => {
+      if (recoveryScopeRef.current === scope && draftIdentityRef.current === draftIdentity) {
+        void handleSubmitRef.current();
+      }
+    });
+  };
+
   const resetForm = () => {
     uploadAcceptedRef.current = false;
     draftIdentityRef.current = randomUUID();
@@ -1611,7 +1624,7 @@ const AssetFormSheet = ({
     setWatermarkImages(DEFAULT_IMAGE_WATERMARK);
     setHiddenLocation(null);
     setIncludeValuationTable(false);
-    setSelectedValuationMethods(['FLV']);
+    setSelectedValuationMethods([DEFAULT_ASSET_VALUATION_METHOD]);
     scheduleAItem.choose(undefined);
     setLots([]);
     setActiveStep('details');
@@ -1998,8 +2011,7 @@ const AssetFormSheet = ({
 
         {includeValuationTable && (
           <View style={styles.methodsGrid}>
-            {/* Forced Liquidation first (owner, 2026-11-28: "make the forced Liquidation the Default and number 1"). */}
-            {(['FLV', 'TKV', 'OLV', 'FML'] as const).map((method) => (
+            {VALUATION_METHOD_ORDER.map((method) => (
               <TouchableOpacity
                 key={method}
                 style={[
@@ -2170,8 +2182,7 @@ const AssetFormSheet = ({
           styles.submitButtonDetails,
           (submitting || (!saveOnly && currencyLoading) || (!saveOnly && lots.reduce((sum, lot) => sum + lot.files.length + lot.extraFiles.length, 0) === 0)) && styles.submitButtonDisabled,
         ]}
-        // Create Lot & Close asks first (owner, 2026-11-27; confirmCloseLotting).
-        onPress={() => (auctioneer && !saveOnly && !uploadPaused) ? confirmCloseLotting(auctioneer.contract.contractNo, () => void handleSubmit()) : void handleSubmit()}
+        onPress={handlePrimarySubmit}
         accessibilityRole="button" accessibilityLabel={saveOnly ? 'Save offline asset report' : uploadPaused ? 'Resume upload' : auctioneer ? 'Create Lot & Close' : 'Submit asset report'}
         disabled={submitting || (!saveOnly && currencyLoading) || (!saveOnly && lots.reduce((sum, lot) => sum + lot.files.length + lot.extraFiles.length, 0) === 0)}>
         {submitting ? (
@@ -2394,8 +2405,7 @@ const AssetFormSheet = ({
               styles.submitButton,
               (submitting || (!saveOnly && currencyLoading) || (!saveOnly && totalImages === 0)) && styles.submitButtonDisabled,
             ]}
-            // Create Lot & Close asks first (owner, 2026-11-27; confirmCloseLotting).
-            onPress={() => (auctioneer && !saveOnly && !uploadPaused) ? confirmCloseLotting(auctioneer.contract.contractNo, () => void handleSubmit()) : void handleSubmit()}
+            onPress={handlePrimarySubmit}
             accessibilityRole="button" accessibilityLabel={saveOnly ? 'Save offline asset report' : uploadPaused ? 'Resume upload' : auctioneer ? 'Create Lot & Close' : 'Submit asset report'}
             disabled={submitting || (!saveOnly && currencyLoading) || (!saveOnly && totalImages === 0)}>
             {submitting ? (
@@ -2442,7 +2452,7 @@ const AssetFormSheet = ({
           closeDisabled={submitting || savingDraftPreview || currencyLoading || !lots.some((lot) => lot.files.length + lot.extraFiles.length > 0)}
           submitting={submitting} paused={uploadPaused}
           onPress={() => void handleSubmit({ nextLot: true })}
-          onSubmit={() => void handleSubmit()} /> : null}
+          onSubmit={handlePrimarySubmit} /> : null}
 
         <Modal visible={savingDraftPreview} transparent animationType="fade">
           <View style={styles.progressOverlay}>

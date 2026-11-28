@@ -4,16 +4,17 @@
  * upload and the Auctioneer link treat them the same. Storage is a stand-in;
  * files are real temporary files.
  */
-import { mkdtemp, writeFile, access } from "node:fs/promises";
+import { mkdtemp, writeFile, access, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const storage = vi.hoisted(() => {
   process.env.PREVIEW_LOT_VIDEO_MAX_BYTES = String(64 * 1024);
   return {
+    headR2Object: vi.fn(),
     uploadFilePathToR2: vi.fn(async (_path: string, _type: string, _bucket: string, key: string) =>
       `https://assetinsight.test/${key}`),
   };
@@ -22,11 +23,13 @@ const storage = vi.hoisted(() => {
 vi.mock("../src/utils/r2Storage/r2Upload.js", () => ({
   getCurrentR2StorageTarget: () => ({ bucketName: "asset-insight", publicBaseUrl: "https://assetinsight.test", generation: "current" }),
   getR2PublicUrl: (key: string) => `https://assetinsight.test/${key}`,
+  headR2Object: storage.headR2Object,
   uploadFilePathToR2: storage.uploadFilePathToR2,
 }));
 
 import {
   appendVideosToPreviewLot,
+  assertSavedPreviewVideoLot,
   PREVIEW_LOT_VIDEO_MAX_PER_LOT,
   previewLotVideoUploadMiddleware,
   removeVideoFromPreviewLot,
@@ -49,7 +52,12 @@ const cameraClip = "https://assetinsight.test/uploads/lot-listing/videos/camera.
 
 beforeEach(async () => {
   storage.uploadFilePathToR2.mockClear();
+  storage.headR2Object.mockReset();
   dir = await mkdtemp(path.join(os.tmpdir(), "preview-video-"));
+});
+
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
 });
 
 describe("appendVideosToPreviewLot", () => {
@@ -95,6 +103,46 @@ describe("appendVideosToPreviewLot", () => {
     expect(await exists(fake.path)).toBe(false);
   });
 
+  it.each([
+    ["HEIF image", Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypheic"), Buffer.alloc(64)])],
+    ["truncated format box", Buffer.concat([Buffer.from([0, 0, 1, 0]), MP4.subarray(4)])],
+    ["header without media", MP4.subarray(0, 24)],
+  ])("refuses a %s renamed MP4", async (_label, bytes) => {
+    await expect(appendVideosToPreviewLot({
+      reportId, lotKey: "1", files: [await upload("clip.mp4", bytes)], rootVideoUrls: [],
+      previewData: { lots: [{ lot_id: "1" }] },
+    })).rejects.toMatchObject({ statusCode: 400 });
+    expect(storage.uploadFilePathToR2).not.toHaveBeenCalled();
+  });
+
+  it("selects the stable lot ID ahead of another lot's number or position", async () => {
+    const previewData = { lots: [{ lot_id: "1", lot_number: "2" }, { lot_id: "2", lot_number: "3" }] };
+    const result = await appendVideosToPreviewLot({
+      reportId, lotKey: "2", files: [await upload("clip.mp4", MP4)], rootVideoUrls: [], previewData,
+    });
+    expect(result.lotIndex).toBe(1);
+    expect(result.previewData.lots[0].video_urls).toBeUndefined();
+    expect(result.previewData.lots[1].video_urls).toEqual([result.added[0].url]);
+    expect(() => assertSavedPreviewVideoLot(
+      previewData,
+      { lots: [{ lot_id: "1", lot_number: "3" }] },
+      "3"
+    )).toThrow(expect.objectContaining({ statusCode: 409 }));
+  });
+
+  it("reattaches an immutable object after confirming a same-content retry receipt", async () => {
+    const file = await upload("again.mp4", MP4);
+    storage.uploadFilePathToR2.mockRejectedValueOnce({ $metadata: { httpStatusCode: 412 } });
+    storage.headR2Object.mockResolvedValueOnce({ size: file.size, contentType: "video/mp4" });
+    const result = await appendVideosToPreviewLot({
+      reportId, lotKey: "1", files: [file], rootVideoUrls: [], previewData: { lots: [{ lot_id: "1" }] },
+    });
+    expect(result.videoUrls).toEqual([result.added[0].url]);
+    expect(storage.uploadFilePathToR2.mock.calls[0].at(-1)).toEqual({ preventOverwrite: true });
+    expect(storage.headR2Object).toHaveBeenCalledTimes(1);
+    expect(await exists(file.path)).toBe(false);
+  });
+
   it("stores the same video once and skips one the lot already has", async () => {
     const first = await appendVideosToPreviewLot({
       reportId, lotKey: "1", files: [await upload("a.mp4", MP4), await upload("a-copy.mp4", MP4)],
@@ -130,7 +178,9 @@ describe("appendVideosToPreviewLot", () => {
 
 describe("previewLotVideoUploadMiddleware", () => {
   const app = express();
-  app.post("/videos", previewLotVideoUploadMiddleware, (req, res) => {
+  app.post("/videos", previewLotVideoUploadMiddleware, async (req, res) => {
+    const files: Express.Multer.File[] = (req as any).files?.videos || [];
+    await Promise.all(files.map((file) => rm(file.path, { force: true })));
     res.json({ received: ((req as any).files?.videos || []).map((file: any) => file.originalname) });
   });
 
@@ -150,7 +200,17 @@ describe("previewLotVideoUploadMiddleware", () => {
     const tooBig = await request(app).post("/videos")
       .attach("videos", Buffer.concat([MP4, Buffer.alloc(70 * 1024)]), { filename: "long.mp4", contentType: "video/mp4" });
     expect(tooBig.status).toBe(413);
-    expect(tooBig.body.message).toBe("Each video must be 0 MB or smaller.");
+    expect(tooBig.body.message).toBe("Each video must be 64 KB or smaller.");
+  });
+
+  it("refuses repeated preview fields and accepts a full five-clip batch with one preview field", async () => {
+    const repeated = await request(app).post("/videos").field("preview_data", "{}").field("preview_data", "{}");
+    expect(repeated.status).toBe(400);
+    const batch = request(app).post("/videos").field("preview_data", "{}");
+    for (let index = 0; index < 5; index++) batch.attach("videos", MP4, { filename: `clip${index}.mp4` });
+    const accepted = await batch;
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.received).toHaveLength(5);
   });
 });
 

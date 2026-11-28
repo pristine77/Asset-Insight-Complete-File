@@ -8,10 +8,12 @@ import lotListingService, {
 } from './lotListingService';
 import AutoSaveService from './autoSaveService';
 import OfflineCaptureStore from './offlineCaptureStore';
+import { captureAuthOperation } from './authSessionOperation';
 import { scheduleAItemLotField } from './scheduleAItemLotField';
 import { proposalItemLotField } from './proposalItemLotField';
 import { pauseActiveUploads, createUploadOperation, isUploadFinalizing, type UploadOperation } from './uploadCancellation';
 import { LocalMediaStore } from './localMediaStore';
+import { restoreAssetValuationMethods } from '../utils/valuationMethodOrder';
 import {
   type ConnectivityResult,
   getConnectivityStatus,
@@ -58,7 +60,14 @@ const getOfflineQueueDir = (): string => `${FileSystem.documentDirectory || ''}o
 
 let didInit = false;
 let processing = false;
+let queueMutation: Promise<unknown> = Promise.resolve();
 let networkSub: (() => void) | null = null;
+
+function mutateQueue<T>(mutation: () => Promise<T>): Promise<T> {
+  const result = queueMutation.then(mutation);
+  queueMutation = result.catch(() => undefined);
+  return result;
+}
 
 /*
  * Automatic pause on connection loss (revised 2026-10-01).
@@ -178,12 +187,13 @@ async function persistFileForQueue(args: {
   return copyFileToQueue(args.sourceUri, args.filename);
 }
 
-async function deleteLocalFile(uri: string): Promise<void> {
+async function deleteLocalFile(uri: string, assertCurrent?: () => void): Promise<void> {
   // This queue only owns files it created. Gallery/camera/shared draft originals are never deleted here.
   if (!uri.startsWith(getOfflineQueueDir())) return;
   try {
     const info = await FileSystem.getInfoAsync(uri);
     if (info.exists) {
+      assertCurrent?.();
       await FileSystem.deleteAsync(uri, { idempotent: true });
     }
   } catch {
@@ -191,9 +201,8 @@ async function deleteLocalFile(uri: string): Promise<void> {
   }
 }
 
-async function loadQueue(): Promise<OfflineQueueJob[]> {
-  const owner = OfflineCaptureStore.getOwnerId();
-  if (!owner) return [];
+async function loadQueue(owner = OfflineCaptureStore.getOwnerId()): Promise<OfflineQueueJob[]> {
+  if (!owner || owner !== OfflineCaptureStore.getOwnerId()) return [];
   const raw = await AsyncStorage.getItem(`${QUEUE_KEY}:owner:${encodeURIComponent(owner)}`);
   if (owner !== OfflineCaptureStore.getOwnerId()) return [];
   if (!raw) return [];
@@ -208,7 +217,7 @@ async function loadQueue(): Promise<OfflineQueueJob[]> {
 async function saveQueue(queue: OfflineQueueJob[], owner = OfflineCaptureStore.getOwnerId()): Promise<void> {
   if (!owner || owner !== OfflineCaptureStore.getOwnerId()) return;
   await AsyncStorage.setItem(`${QUEUE_KEY}:owner:${encodeURIComponent(owner)}`, JSON.stringify(queue));
-  listeners.forEach((listener) => listener(queue));
+  if (owner === OfflineCaptureStore.getOwnerId()) listeners.forEach((listener) => listener(queue));
 }
 
 function computeBackoffMs(attempts: number): number {
@@ -227,20 +236,21 @@ async function isOnline(): Promise<boolean> {
 }
 
 async function enqueueJob(job: Omit<OfflineQueueJob, 'attempts'>): Promise<void> {
-  const queue = await loadQueue();
-  const submissionId = String(job.details?.client_submission_id || '').trim();
-  if (
-    submissionId &&
-    queue.some(
-      (queued) =>
-        queued.type === job.type &&
-        String(queued.details?.client_submission_id || '').trim() === submissionId
-    )
-  ) {
-    return;
-  }
-  queue.push({ ...job, attempts: 0 });
-  await saveQueue(queue);
+  const owner = OfflineCaptureStore.getOwnerId();
+  const assertCurrent = captureAuthOperation();
+  await mutateQueue(async () => {
+    assertCurrent();
+    const queue = await loadQueue(owner);
+    assertCurrent();
+    if (owner !== OfflineCaptureStore.getOwnerId()) return;
+    const submissionId = String(job.details?.client_submission_id || '').trim();
+    if (submissionId && queue.some((queued) =>
+      queued.type === job.type &&
+      String(queued.details?.client_submission_id || '').trim() === submissionId
+    )) return;
+    queue.push({ ...job, attempts: 0 });
+    await saveQueue(queue, owner);
+  });
 }
 
 async function persistAssetLots(
@@ -487,7 +497,7 @@ async function processQueue(selected?: Set<string>): Promise<void> {
   const operation = createUploadOperation();
   processing = true;
   try {
-    const queue = await loadQueue();
+    const queue = await mutateQueue(() => loadQueue(owner));
     if (queue.length === 0) return;
 
     if (!(await isOnline())) return;
@@ -578,7 +588,20 @@ async function processQueue(selected?: Set<string>): Promise<void> {
       }
     }
 
-    await saveQueue(updated, owner);
+    await mutateQueue(async () => {
+      if (!operation.isActive() || owner !== OfflineCaptureStore.getOwnerId()) return;
+      const latest = await loadQueue(owner);
+      if (!operation.isActive() || owner !== OfflineCaptureStore.getOwnerId()) return;
+      const previousIds = new Set(queue.map((job) => job.id));
+      const updatedById = new Map(updated.map((job) => [job.id, job]));
+      // An upload can outlast the creation of a different queued draft.
+      const saved = latest.flatMap((job) => {
+        if (!previousIds.has(job.id)) return [job];
+        const replacement = updatedById.get(job.id);
+        return replacement ? [replacement] : [];
+      });
+      await saveQueue(saved, owner);
+    });
   } finally {
     processing = false;
   }
@@ -666,7 +689,7 @@ export const OfflineQueueService = {
       details: {
         ...details,
         include_damage_analysis: details.include_damage_analysis !== false,
-        valuation_methods: details.valuation_methods?.length ? details.valuation_methods : ['FML'],
+        valuation_methods: restoreAssetValuationMethods(details.valuation_methods, details.include_valuation_table),
         mixed_lots: mixedLots,
       },
       lots: persisted.lots,
@@ -739,35 +762,56 @@ export const OfflineQueueService = {
     };
   },
 
-  async deleteJob(id: string): Promise<void> {
-    const q = await loadQueue();
-    const job = q.find((item) => item.id === id);
-    if (job) {
-      for (const uri of job.fileUris ?? []) {
-        await deleteLocalFile(uri);
+  async deleteJob(id: string, expected?: { snapshot: OfflineQueueJob; assertCurrent: () => void }): Promise<void> {
+    const owner = OfflineCaptureStore.getOwnerId();
+    const assertSession = captureAuthOperation();
+    const assertCurrent = () => {
+      assertSession();
+      expected?.assertCurrent();
+      if (!owner || owner !== OfflineCaptureStore.getOwnerId()) {
+        throw new Error('The signed-in account changed. Your queued upload is unchanged.');
       }
-      if (job.ownedDraftId) {
-        await AutoSaveService.deleteDraftMedia(job.ownedDraftId);
+    };
+    const job = await mutateQueue(async () => {
+      assertCurrent();
+      const q = await loadQueue(owner);
+      assertCurrent();
+      if (processing) throw new Error('Wait for the queued upload to finish before deleting it.');
+      const current = q.find((item) => item.id === id);
+      if (expected && (!current || JSON.stringify(current) !== JSON.stringify(expected.snapshot))) {
+        throw new Error('This queued upload changed. Refresh Drafts before deleting it.');
       }
+      if (!current) return;
+      // Persist the exact queue removal before touching any disposable copies.
+      await saveQueue(q.filter((item) => item.id !== id), owner);
+      return current;
+    });
+    if (!job) return;
+    for (const uri of job.fileUris ?? []) {
+      assertCurrent();
+      await deleteLocalFile(uri, assertCurrent);
     }
-    await saveQueue(q.filter((item) => item.id !== id));
+    assertCurrent();
+    if (job.ownedDraftId) await AutoSaveService.deleteDraftMedia(job.ownedDraftId);
   },
 
   async retryJob(id: string): Promise<OfflineQueueRetryResult> {
+    const owner = OfflineCaptureStore.getOwnerId();
+    const assertCurrent = captureAuthOperation();
     await waitForQueueIdle();
-    const q = await loadQueue();
-    await saveQueue(
-      q.map((job) =>
-        job.id === id
-          ? {
-              ...job,
-              nextAttemptAt: undefined,
-            }
-          : job
-      )
-    );
+    await mutateQueue(async () => {
+      assertCurrent();
+      const q = await loadQueue(owner);
+      assertCurrent();
+      await saveQueue(q.map((job) => job.id === id ? { ...job, nextAttemptAt: undefined } : job), owner);
+    });
+    assertCurrent();
+    if (owner !== OfflineCaptureStore.getOwnerId()) {
+      throw new Error('The signed-in account changed. Reopen Drafts before retrying.');
+    }
     await processQueue(new Set([id]));
-    const remaining = (await loadQueue()).find((job) => job.id === id);
+    assertCurrent();
+    const remaining = (await loadQueue(owner)).find((job) => job.id === id);
     if (!remaining) {
       return {
         status: 'submitted',
@@ -785,9 +829,17 @@ export const OfflineQueueService = {
   },
 
   async retryAll(): Promise<void> {
-    const q = await loadQueue();
-    await saveQueue(q.map((job) => ({ ...job, nextAttemptAt: undefined })));
-    await processQueue(new Set(q.map((job) => job.id)));
+    const owner = OfflineCaptureStore.getOwnerId();
+    const assertCurrent = captureAuthOperation();
+    const selected = await mutateQueue(async () => {
+      assertCurrent();
+      const q = await loadQueue(owner);
+      assertCurrent();
+      await saveQueue(q.map((job) => ({ ...job, nextAttemptAt: undefined })), owner);
+      return new Set(q.map((job) => job.id));
+    });
+    assertCurrent();
+    if (owner === OfflineCaptureStore.getOwnerId()) await processQueue(selected);
   },
 
   async forceSyncOnce(): Promise<void> {
@@ -795,16 +847,12 @@ export const OfflineQueueService = {
   },
 
   async clearAllJobs(): Promise<void> {
-    const q = await loadQueue();
-    for (const job of q) {
-      for (const uri of job.fileUris ?? []) {
-        await deleteLocalFile(uri);
-      }
-      if (job.ownedDraftId) {
-        await AutoSaveService.deleteDraftMedia(job.ownedDraftId);
-      }
+    const owner = OfflineCaptureStore.getOwnerId();
+    for (const job of await loadQueue(owner)) {
+      await this.deleteJob(job.id, { snapshot: job, assertCurrent: () => {
+        if (owner !== OfflineCaptureStore.getOwnerId()) throw new Error('The signed-in account changed.');
+      } });
     }
-    await saveQueue([]);
   },
 };
 

@@ -75,6 +75,35 @@ describe("complete ZIP reads retained media independently of public CDN access",
     expect(Buffer.concat(chunks).includes(Buffer.from([0x50, 0x4b, 0x05, 0x06]))).toBe(false);
   });
 
+  it("streams a 500 MiB Lot Listing video while the ZIP sink consumes it", async () => {
+    const chunk = Buffer.alloc(1024 * 1024, 0x42);
+    const chunkCount = 500;
+    let emitted = 0;
+    let consumed = 0;
+    let greatestReadAhead = 0;
+    const bytes = async function* () {
+      for (let index = 0; index < chunkCount; index++) {
+        emitted += chunk.length;
+        greatestReadAhead = Math.max(greatestReadAhead, emitted - consumed);
+        yield chunk;
+      }
+    };
+    transport.stream.mockResolvedValue({
+      stream: Readable.from(bytes(), { objectMode: false }), contentLength: chunkCount * chunk.length,
+    });
+    const sink = new Writable({ write(data: Buffer, _encoding, done) {
+      consumed += data.length;
+      setImmediate(done);
+    } });
+    await writeImagesZip(sink, [], undefined, {
+      rawFiles: [{ url: "https://assetinsight.test/video.mp4", filename: "500MiB-video.mp4" }],
+    });
+    expect(emitted).toBe(chunkCount * chunk.length);
+    expect(consumed).toBeGreaterThan(emitted);
+    expect(greatestReadAhead).toBeLessThan(16 * chunk.length);
+    expect(transport.stream).toHaveBeenCalledTimes(1);
+  });
+
   it("streams a large original that exceeds the photo prefetch budget", async () => {
     const exemplar = Buffer.alloc(256 * 1024, 0x9d);
     const repetitions = 65;

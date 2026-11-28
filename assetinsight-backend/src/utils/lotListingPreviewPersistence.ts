@@ -3,6 +3,8 @@ import { getExplicitCoordinates } from "./auctionLocations.js";
 import { normalizeReportContractKey } from "./reportContractIdentity.js";
 import { normalizeLotListingValuationMethods } from "./lotListingValuationMethods.js";
 import { assertSavedReportCurrency, keepSavedReportCurrency } from "./reportCurrencyLock.js";
+import { getCanonicalLotListingPreview } from "./reportPreviewAvailability.js";
+import { normalizeEditableLotNumber } from "./lotNumbers.js";
 
 function clonePlain<T>(value: T): T {
   return value ? JSON.parse(JSON.stringify(value)) : value;
@@ -29,6 +31,31 @@ function previewTotal(lots: any[]): number {
   return lots.reduce((sum, lot) => sum + previewAmount(lot?.estimated_value), 0);
 }
 
+/** Ordinary preview edits carry the server's saved video links forward. */
+export function keepSavedLotListingPreviewVideos(previewData: any, listing: any) {
+  const savedPreview = getCanonicalLotListingPreview(listing);
+  const savedLots = Array.isArray(savedPreview?.lots) ? savedPreview.lots : listing?.lots || [];
+  const savedLotsById = new Map<string, any>();
+  const savedLegacyLotsByNumber = new Map<string, any>();
+  for (const lot of savedLots) {
+    const id = String(lot?.lot_id ?? "").trim();
+    if (id) {
+      savedLotsById.set(id, savedLotsById.has(id) ? undefined : lot);
+    } else {
+      const number = normalizeEditableLotNumber(lot?.lot_number);
+      if (number) savedLegacyLotsByNumber.set(number, savedLegacyLotsByNumber.has(number) ? undefined : lot);
+    }
+  }
+  const lots = Array.isArray(previewData?.lots) ? previewData.lots.map((lot: any) => {
+    const id = String(lot?.lot_id ?? "").trim();
+    const saved = id ? savedLotsById.get(id) : savedLegacyLotsByNumber.get(normalizeEditableLotNumber(lot?.lot_number));
+    return { ...lot, video_urls: Array.isArray(saved?.video_urls) ? [...saved.video_urls] : [] };
+  }) : [];
+  const { videoUrls: _clientVideos, ...fields } = previewData || {};
+  const savedVideoUrls = Array.isArray(savedPreview?.videoUrls) ? savedPreview.videoUrls : listing?.videoUrls;
+  return { ...fields, lots, ...(Array.isArray(savedVideoUrls) ? { videoUrls: [...savedVideoUrls] } : {}) };
+}
+
 /**
  * Build the root + preview mutation shared by owner and assigned-approver
  * endpoints. Atomic updates bypass Mongoose document validation hooks, so this
@@ -37,7 +64,8 @@ function previewTotal(lots: any[]): number {
  */
 export function buildLotListingPreviewPersistence(
   nextPreviewData: any,
-  listing: any
+  listing: any,
+  updatedVideoUrls?: string[]
 ): {
   previewData: any;
   set: Record<string, unknown>;
@@ -49,7 +77,9 @@ export function buildLotListingPreviewPersistence(
     normalizeLotListingValuationMethods(listing?.valuation_methods)
   );
   const previewData = {
-    ...(nextPreviewData || {}),
+    ...(updatedVideoUrls === undefined
+      ? keepSavedLotListingPreviewVideos(nextPreviewData, listing)
+      : nextPreviewData),
     valuation_methods: valuationMethods,
   };
   // The currency stays the one the listing was valued in (owner, 2026-10-31;
@@ -61,6 +91,7 @@ export function buildLotListingPreviewPersistence(
   const set: Record<string, unknown> = {
     preview_data: previewData,
     lots,
+    ...(updatedVideoUrls === undefined ? {} : { videoUrls: updatedVideoUrls }),
     valuation_methods: valuationMethods,
     include_damage_analysis: resolveBoolean(
       previewData.include_damage_analysis,

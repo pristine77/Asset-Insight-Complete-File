@@ -10,7 +10,7 @@ describe("countLotVideoUrls", () => {
   it("counts each distinct non-empty lot video once", () => {
     const lots = [
       { video_urls: ["https://cdn.test/a.mp4", "https://cdn.test/b.mp4"] },
-      { video_urls: ["https://cdn.test/a.mp4", "", "   "] },
+      { video_urls: [" https://cdn.test/a.mp4 ", "", "   "] },
       { video_urls: ["https://cdn.test/c.mp4"] },
     ];
     expect(countLotVideoUrls(lots)).toBe(3);

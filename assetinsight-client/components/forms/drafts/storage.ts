@@ -508,17 +508,34 @@ export async function listScopedDrafts(
 export async function deleteScopedDraft(
   userId: string,
   kind: FormDraftKind,
-  scopeId?: string
+  scopeId?: string,
+  options?: {
+    expected: Pick<ScopedDraftSummary, "revision" | "savedAt">;
+    isCurrent: () => boolean;
+  }
 ) {
   const database = await getDatabase();
   const scope = scopeFor(userId, kind, scopeId);
   const transaction = database.transaction(["drafts", "media"], "readwrite");
   const record = await transaction.objectStore("drafts").get(scope);
+  if (options) {
+    const stored = record && summarizeStoredDraft(record, userId);
+    if (!options.isCurrent() || (record && (
+      !stored ||
+      stored.kind !== kind ||
+      stored.revision !== options.expected.revision ||
+      stored.savedAt !== options.expected.savedAt
+    ))) {
+      await transaction.done;
+      return false;
+    }
+  }
   await transaction.objectStore("drafts").delete(scope);
   for (const id of record?.mediaIds || []) {
     await transaction.objectStore("media").delete(id);
   }
   await transaction.done;
+  return true;
 }
 
 export function getScopedDraftKey(

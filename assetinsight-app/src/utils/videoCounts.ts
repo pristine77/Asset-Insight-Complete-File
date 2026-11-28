@@ -34,7 +34,7 @@ export function countPreviewLotVideos(lots: readonly PreviewLotLike[] | null | u
   return new Set(
     lots.flatMap((lot) =>
       Array.isArray(lot?.video_urls)
-        ? (lot.video_urls as unknown[]).filter((url): url is string => typeof url === 'string' && url.trim().length > 0)
+        ? (lot.video_urls as unknown[]).flatMap((url) => typeof url === 'string' && url.trim() ? [url.trim()] : [])
         : []
     )
   ).size;

@@ -435,7 +435,7 @@ class CameraViewActivity : BaseActivity() {
                 )
 
                 view.setPadding(
-                    maxOf(visibleBars.left, cutout.left),
+                    maxOf(visibleBars.left, stableNavigation.left, cutout.left),
                     maxOf(visibleBars.top, cutout.top),
                     0,
                     maxOf(visibleBars.bottom, cutout.bottom)

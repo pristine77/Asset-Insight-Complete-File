@@ -47,7 +47,11 @@ jest.mock('../services/reportDraftService', () => ({
     cloud.media.every((item: any) => item.url && item.uploadedAt && item.verifiedSize > 0),
   default: { get: jest.fn(), list: jest.fn(async () => []), delete: jest.fn(async () => undefined) },
 }));
-jest.mock('../services/draftSyncService', () => ({ __esModule: true, default: { syncDraft: jest.fn() } }));
+jest.mock('../services/draftSyncService', () => ({
+  __esModule: true,
+  default: { syncDraft: jest.fn() },
+  withDraftDiscard: (_owner: string, _id: string, discard: () => Promise<unknown>) => discard(),
+}));
 jest.mock('../services/offlineSubmissionService', () => ({ prepareOfflineSubmission: jest.fn(async (draft: unknown) => draft) }));
 
 const UPDATED_AT = '2026-10-02T10:00:00.000Z';

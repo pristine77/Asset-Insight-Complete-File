@@ -34,7 +34,7 @@ describe('countPreviewLotVideos', () => {
   it('counts distinct non-empty video URLs across the lots', () => {
     expect(countPreviewLotVideos([
       { video_urls: ['https://x/camera.mp4', 'https://x/added.mp4', '  '] },
-      { video_urls: ['https://x/camera.mp4', 7, null] },
+      { video_urls: [' https://x/camera.mp4 ', 7, null] },
       { video_urls: 'not-a-list' },
       {},
       null,

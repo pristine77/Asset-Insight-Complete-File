@@ -22,7 +22,7 @@ import salvageService from '../services/salvageService';
 import { salvageDisplayText } from '../utils/salvageDisplayText';
 import { previewLoadError } from '../services/previewLoadError';
 import { getAuthOperationEpoch } from '../services/authSessionOperation';
-import { countDraftMediaVideos, videoCountLabel } from '../utils/videoCounts';
+import { countDraftMediaVideos, isDraftVideoMedia, videoCountLabel } from '../utils/videoCounts';
 
 type ReportType = 'Asset' | 'RealEstate' | 'LotListing' | 'Salvage';
 type PreviewMode = 'pending' | 'submitted';
@@ -310,7 +310,7 @@ const PreviewsScreen = ({
         draftProcessedRevision: Number(draft.previewProcessedRevision || 0),
         lotCount: Array.isArray(draft.lots) ? draft.lots.length : 0,
         imageCount: Array.isArray(draft.media)
-          ? draft.media.filter((media) => media.slot !== 'video').length
+          ? draft.media.filter((media) => !isDraftVideoMedia(media)).length
           : 0,
         // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
         videoCount: countDraftMediaVideos(draft.media),

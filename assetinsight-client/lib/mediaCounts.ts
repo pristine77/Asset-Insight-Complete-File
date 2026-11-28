@@ -19,7 +19,9 @@ export function countLotVideoUrls(lots: unknown): number {
     const videoUrls = (lot as { video_urls?: unknown } | null | undefined)?.video_urls;
     if (!Array.isArray(videoUrls)) continue;
     for (const url of videoUrls) {
-      if (typeof url === "string" && url.trim().length > 0) urls.add(url);
+      if (typeof url !== "string") continue;
+      const normalized = url.trim();
+      if (normalized) urls.add(normalized);
     }
   }
   return urls.size;

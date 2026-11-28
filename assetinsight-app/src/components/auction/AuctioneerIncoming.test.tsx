@@ -296,6 +296,8 @@ describe('own work as the server sends it, without claimedByMe', () => {
   it.each([
     ['nothing about the claimant', {}],
     ['another user’s id', { claimedBy: { id: 'someone-else', name: 'Another user' } }],
+    ['an explicit refusal', { claimedByMe: false, workItemId: 'work-1' }],
+    ['conflicting ownership hints', { claimedByMe: true, claimedBy: { id: 'someone-else' }, workItemId: 'work-1' }],
   ])('still refuses a claim with %s', async (_label, extra) => {
     jest.mocked(auctioneerService.getIncoming).mockResolvedValue([{ ...available, status: 'claimed', ...extra }]);
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);

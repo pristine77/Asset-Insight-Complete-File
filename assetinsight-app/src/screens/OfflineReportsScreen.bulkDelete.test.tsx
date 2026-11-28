@@ -12,6 +12,7 @@ import AutoSaveService from '../services/autoSaveService';
 import OfflineCaptureStore from '../services/offlineCaptureStore';
 import reportDraftService from '../services/reportDraftService';
 import DraftSyncService from '../services/draftSyncService';
+import api from '../services/api';
 import backgroundUploadManager, { type BackgroundUploadRequest } from '../services/backgroundUploadManager';
 import { setUploadOwner } from '../services/uploadCancellation';
 
@@ -41,7 +42,11 @@ jest.mock('../services/reportDraftService', () => ({
   isVerifiedCloudBackupOfLocal: () => false,
   default: { get: jest.fn(), list: jest.fn(async () => []), delete: jest.fn(async () => undefined) },
 }));
-jest.mock('../services/draftSyncService', () => ({ __esModule: true, default: { syncDraft: jest.fn() } }));
+jest.mock('../services/draftSyncService', () => ({
+  __esModule: true,
+  default: { syncDraft: jest.fn() },
+  withDraftDiscard: (_owner: string, _id: string, discard: () => Promise<unknown>) => discard(),
+}));
 jest.mock('../services/offlineSubmissionService', () => ({ prepareOfflineSubmission: jest.fn(async (draft: unknown) => draft) }));
 
 const UPDATED_AT = '2026-11-26T10:00:00.000Z';
@@ -80,6 +85,7 @@ beforeEach(() => {
   backgroundUploadManager.resetForTests();
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   jest.mocked(reportDraftService.list).mockResolvedValue([]);
+  jest.mocked(api.get).mockResolvedValue({ data: { data: [] } });
   jest.mocked(AutoSaveService.deleteDraft).mockReset().mockResolvedValue(undefined);
   jest.mocked(DraftSyncService.syncDraft).mockResolvedValue({ status: 'skipped' } as any);
 });
@@ -87,6 +93,7 @@ afterEach(async () => {
   await cleanup();
   backgroundUploadManager.resetForTests();
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
 async function openDrafts(firstTitle: string) {
@@ -138,10 +145,41 @@ it('cannot select a draft the background line is uploading, and reports a draft 
   await confirmAlert('Delete Drafts');
 
   expect(jest.mocked(AutoSaveService.deleteDraft).mock.calls.map(([id]) => id)).toEqual(['b', 'c']);
-  expect(Alert.alert).toHaveBeenLastCalledWith('1 deleted, 1 not deleted', expect.stringContaining('Report b: could not be deleted'));
+  expect(Alert.alert).toHaveBeenLastCalledWith('1 deleted, 1 need attention', expect.stringContaining('Report b: deletion could not be confirmed'));
   // The failed draft stays selected so it can be retried.
   expect(screen.getByRole('checkbox', { name: 'Select Report b' }).props.accessibilityState.checked).toBe(true);
   expect(backgroundUploadManager.statusFor('a')).toBeTruthy();
+});
+
+it('drops selection when a refresh returns a newer revision of a selected draft', async () => {
+  jest.useFakeTimers();
+  showDrafts([localDraft('a'), localDraft('b')]);
+  await openDrafts('Report a');
+  await fireEvent.press(screen.getByRole('button', { name: 'Select drafts' }));
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'Select Report a' }));
+  showDrafts([{ ...localDraft('a'), updatedAt: '2026-11-26T10:01:00.000Z' }, localDraft('b')]);
+  await act(async () => { jest.advanceTimersByTime(15_000); });
+  expect(screen.getByRole('checkbox', { name: 'Select Report a' }).props.accessibilityState.checked).toBe(false);
+  expect(screen.getByRole('button', { name: 'Delete selected' }).props.accessibilityState.disabled).toBe(true);
+  expect(AutoSaveService.deleteDraft).not.toHaveBeenCalled();
+});
+
+it('keeps legacy saved inputs outside bulk delete but allows individual deletion', async () => {
+  showDrafts([localDraft('a')]);
+  jest.mocked(api.get).mockResolvedValue({ data: { data: [{
+    _id: 'saved-legacy-a', name: 'Legacy input', formType: 'asset', formData: {},
+    createdAt: UPDATED_AT, updatedAt: UPDATED_AT,
+  }] } });
+  await openDrafts('Legacy input');
+  await fireEvent.press(screen.getByRole('button', { name: 'Select drafts' }));
+  expect(screen.getByRole('checkbox', { name: 'Select Legacy input' }).props.accessibilityState.disabled).toBe(true);
+  await fireEvent.press(screen.getByRole('checkbox', { name: 'Select all' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Delete 1 selected' }));
+  await confirmAlert('Delete Drafts');
+  expect(api.delete).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!);
+  await confirmAlert('Delete Draft');
+  expect(api.delete).toHaveBeenCalledWith('/saved-inputs/saved-legacy-a', { skipAuthRefreshReplay: true });
 });
 
 it('pages long lists ten at a time and keeps selections across pages', async () => {

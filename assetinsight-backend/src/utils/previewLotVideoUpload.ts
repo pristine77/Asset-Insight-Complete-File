@@ -22,8 +22,9 @@ import multer from "multer";
 import { getPositiveIntEnv } from "./concurrency.js";
 import { reportJobStorage } from "./multerStorage.js";
 import { cleanupMulterFiles } from "./reportTempFiles.js";
-import { getCurrentR2StorageTarget, getR2PublicUrl, uploadFilePathToR2 } from "./r2Storage/r2Upload.js";
-import { findPreviewLotIndex, normalizePreviewLotKey } from "./previewLotImageUpload.js";
+import { getCurrentR2StorageTarget, getR2PublicUrl, headR2Object, uploadFilePathToR2 } from "./r2Storage/r2Upload.js";
+import { normalizePreviewLotKey } from "./previewLotImageUpload.js";
+import { matchesSupportMediaSignature } from "./supportMediaSignature.js";
 
 /** Largest single video accepted from a preview (default 500 MB). */
 export const PREVIEW_LOT_VIDEO_MAX_BYTES = getPositiveIntEnv(
@@ -43,11 +44,19 @@ class PreviewVideoUploadError extends Error {
   }
 }
 
-const maxSizeLabel = () => `${Math.round(PREVIEW_LOT_VIDEO_MAX_BYTES / (1024 * 1024))} MB`;
+const maxSizeLabel = () => PREVIEW_LOT_VIDEO_MAX_BYTES < 1024 * 1024
+  ? `${Math.floor(PREVIEW_LOT_VIDEO_MAX_BYTES / 1024)} KB`
+  : `${Math.floor(PREVIEW_LOT_VIDEO_MAX_BYTES / (1024 * 1024))} MB`;
 
 const multerUpload = multer({
   storage: reportJobStorage,
-  limits: { files: PREVIEW_LOT_VIDEO_MAX_FILES, fileSize: PREVIEW_LOT_VIDEO_MAX_BYTES, fieldSize: 16 * 1024 * 1024 },
+  limits: {
+    files: PREVIEW_LOT_VIDEO_MAX_FILES,
+    fileSize: PREVIEW_LOT_VIDEO_MAX_BYTES,
+    fields: 1,
+    parts: PREVIEW_LOT_VIDEO_MAX_FILES + 2,
+    fieldSize: 16 * 1024 * 1024,
+  },
   fileFilter: (_req, file, cb) => {
     const extension = (file.originalname.match(/\.[^./\\]+$/)?.[0] || "").toLowerCase();
     // Windows browsers often send no type for .mov; the bytes are checked later.
@@ -99,12 +108,22 @@ export async function detectPreviewVideoMedia(
 ): Promise<{ extension: ".mp4" | ".mov"; contentType: "video/mp4" | "video/quicktime" } | null> {
   const handle = await fs.open(filePath, "r");
   try {
-    const header = Buffer.alloc(12);
-    const { bytesRead } = await handle.read(header, 0, 12, 0);
-    if (bytesRead < 12 || header.toString("latin1", 4, 8) !== "ftyp") return null;
-    return header.toString("latin1", 8, 12) === "qt  "
-      ? { extension: ".mov", contentType: "video/quicktime" }
-      : { extension: ".mp4", contentType: "video/mp4" };
+    const header = Buffer.alloc(24);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    if (bytesRead !== header.length) return null;
+    const description = matchesSupportMediaSignature("video/quicktime", header)
+      ? { extension: ".mov", contentType: "video/quicktime" } as const
+      : matchesSupportMediaSignature("video/mp4", header)
+        ? { extension: ".mp4", contentType: "video/mp4" } as const
+        : null;
+    if (!description) return null;
+    const file = await handle.stat();
+    if (!file.isFile() || file.size > PREVIEW_LOT_VIDEO_MAX_BYTES) return null;
+    const shortSize = header.readUInt32BE(0);
+    const boxSize = shortSize === 1 ? header.readBigUInt64BE(8) : BigInt(shortSize);
+    // The format box consists of the brand/version plus optional 4-byte
+    // compatible brands. A video also needs media boxes after that header.
+    return boxSize % 4n === 0n && boxSize + 8n <= BigInt(file.size) ? description : null;
   } finally {
     await handle.close();
   }
@@ -116,7 +135,7 @@ async function sha256File(filePath: string): Promise<string> {
   return digest.digest("hex");
 }
 
-/** One object per lot and content: retrying the same upload rewrites the same key. */
+/** One immutable object per report, lot and content. */
 export function buildPreviewVideoObjectKey(input: {
   reportId: unknown;
   lotKey: unknown;
@@ -124,7 +143,7 @@ export function buildPreviewVideoObjectKey(input: {
   extension: string;
 }): string {
   const reportId = String(input.reportId || "").trim();
-  const lotKey = normalizePreviewLotKey(input.lotKey);
+  const lotKey = String(input.lotKey ?? "").trim();
   if (!reportId) throw new Error("Report identity is required for preview video upload.");
   if (!lotKey) throw new Error("Lot identity is required for preview video upload.");
   const scope = createHash("sha256").update(`lot-listing-video\0${reportId}\0${lotKey}`).digest("hex").slice(0, 24);
@@ -133,6 +152,34 @@ export function buildPreviewVideoObjectKey(input: {
 
 const urlList = (value: unknown): string[] =>
   Array.isArray(value) ? value.map((item) => String(item || "").trim()).filter(Boolean) : [];
+
+function stableLotId(lot: any): string {
+  return String(lot?.lot_id ?? lot?.id ?? lot?._id ?? "").trim();
+}
+
+function findPreviewVideoLotIndex(previewData: any, lotKey: string): number {
+  const lots = Array.isArray(previewData?.lots) ? previewData.lots : [];
+  const wanted = String(lotKey ?? "").trim();
+  if (!wanted) return -1;
+  const exact = lots.flatMap((lot: any, index: number) => stableLotId(lot) === wanted ? [index] : []);
+  if (exact.length) return exact.length === 1 ? exact[0] : -1;
+  const number = normalizePreviewLotKey(wanted);
+  if (!number) return -1;
+  const numbered = lots.flatMap((lot: any, index: number) =>
+    normalizePreviewLotKey(lot?.lot_number) === number ? [index] : []);
+  return numbered.length === 1 ? numbered[0] : -1;
+}
+
+export function assertSavedPreviewVideoLot(savedPreview: any, editedPreview: any, lotKey: string): void {
+  const savedIndex = findPreviewVideoLotIndex(savedPreview, lotKey);
+  const editedIndex = findPreviewVideoLotIndex(editedPreview, lotKey);
+  if (savedIndex < 0 || editedIndex < 0) {
+    throw new PreviewVideoUploadError("Lot not found. Refresh the preview and try again.", 404);
+  }
+  if (stableLotId(savedPreview.lots[savedIndex]) !== stableLotId(editedPreview.lots[editedIndex])) {
+    throw new PreviewVideoUploadError("The lot changed. Refresh the preview and try again.", 409);
+  }
+}
 
 /**
  * Takes one video off a lot (owner, 2026-11-27: "add video remove option").
@@ -150,7 +197,7 @@ export function removeVideoFromPreviewLot(input: {
 }): { previewData: any; videoUrls: string[]; lotIndex: number; removed: string } {
   const previewData = input.previewData && typeof input.previewData === "object" ? input.previewData : {};
   const lots = Array.isArray(previewData.lots) ? [...previewData.lots] : [];
-  const lotIndex = findPreviewLotIndex(previewData, input.lotKey);
+  const lotIndex = findPreviewVideoLotIndex(previewData, input.lotKey);
   if (lotIndex < 0 || !lots[lotIndex]) throw new PreviewVideoUploadError("Lot not found for video removal.", 404);
   const url = typeof input.url === "string" ? input.url.trim() : "";
   const lotVideos = urlList(lots[lotIndex].video_urls);
@@ -195,15 +242,18 @@ export async function appendVideosToPreviewLot(input: {
   try {
     const previewData = input.previewData && typeof input.previewData === "object" ? input.previewData : {};
     const lots = Array.isArray(previewData.lots) ? [...previewData.lots] : [];
-    const lotIndex = findPreviewLotIndex(previewData, input.lotKey);
+    const lotIndex = findPreviewVideoLotIndex(previewData, input.lotKey);
     if (lotIndex < 0 || !lots[lotIndex]) throw new PreviewVideoUploadError("Lot not found for video upload.", 404);
     if (!input.files.length) throw new PreviewVideoUploadError("Choose at least one MP4 or MOV video.");
+    if (input.files.length > PREVIEW_LOT_VIDEO_MAX_FILES) {
+      throw new PreviewVideoUploadError(`Add up to ${PREVIEW_LOT_VIDEO_MAX_FILES} videos at a time.`);
+    }
 
     const lot = { ...lots[lotIndex] };
     const lotVideos = urlList(lot.video_urls);
     const rootVideos = urlList(input.rootVideoUrls);
     const known = new Set([...rootVideos, ...lotVideos]);
-    const lotIdentity = String(lot.lot_id || lot.id || lot._id || `index-${lotIndex}`);
+    const lotIdentity = stableLotId(lot) || `lot-number:${normalizePreviewLotKey(lot.lot_number)}`;
 
     // Check every file before storing any, so a refused batch leaves nothing behind.
     const prepared: { file: Express.Multer.File; key: string; url: string; contentType: string; name: string }[] = [];
@@ -235,7 +285,20 @@ export async function appendVideosToPreviewLot(input: {
 
     const added: PreviewLotVideoUploadResult["added"] = [];
     for (const item of prepared) {
-      const stored = await uploadFilePathToR2(item.file.path, item.contentType, target.bucketName, item.key, Number(item.file.size) || undefined);
+      let stored: string;
+      try {
+        stored = await uploadFilePathToR2(
+          item.file.path, item.contentType, target.bucketName, item.key, item.file.size,
+          { preventOverwrite: true }
+        );
+      } catch (error: any) {
+        if (error?.$metadata?.httpStatusCode !== 412) throw error;
+        // A retry can find the same bytes from an earlier report save that
+        // lost its write race, or from a video the owner previously removed.
+        const receipt = await headR2Object(target.bucketName, item.key, { timeoutMs: 10_000 });
+        if (receipt.size !== item.file.size || receipt.contentType !== item.contentType) throw error;
+        stored = item.url;
+      }
       lotVideos.push(stored);
       rootVideos.push(stored);
       added.push({ url: stored, name: item.name });
@@ -244,7 +307,7 @@ export async function appendVideosToPreviewLot(input: {
     lot.video_urls = lotVideos;
     lots[lotIndex] = lot;
     const previewCopy = Array.isArray(previewData.videoUrls)
-      ? { videoUrls: [...urlList(previewData.videoUrls), ...added.map((item) => item.url).filter((url) => !urlList(previewData.videoUrls).includes(url))] }
+      ? { videoUrls: [...new Set([...urlList(previewData.videoUrls), ...added.map((item) => item.url)])] }
       : {};
     return {
       previewData: { ...previewData, lots, ...previewCopy },

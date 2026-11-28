@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { setTimeout as sleep } from "node:timers/promises";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import LotListing from "../src/models/lotListing.model.js";
@@ -89,6 +90,88 @@ const artifacts = [
 ];
 
 describe("Lot Listing artifact publication", () => {
+  it("does not put a streamed archive on the report until its writer finishes", async () => {
+    const generationToken = "lot-streamed-publish";
+    const listing = await createPublishingListing(generationToken, "streaming-execution");
+    const key = "lot-listings/generated/report/attempt/images.zip";
+    let finish!: () => void;
+    const upload = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const publishing = stageAndPublishLotListingArtifacts({
+      reportId: String(listing._id), generationToken, executionToken: "streaming-execution",
+      artifacts: [artifacts[0], { key, streamArchive: upload }],
+      finalizeSet: { status: "approved", job_status: "done", "files.images": `https://assetinsight.test/${key}` },
+    });
+    try {
+      await vi.waitFor(() => expect(upload).toHaveBeenCalledWith(process.env.R2_BUCKET_NAME, key, expect.any(AbortSignal)));
+      expect((await LotListing.findById(listing._id).lean())?.files?.images).toBeUndefined();
+      expect(r2Mocks.copyR2Object).not.toHaveBeenCalled();
+    } finally {
+      finish?.();
+    }
+    expect((await publishing).published).toBe(true);
+    expect((await LotListing.findById(listing._id).lean())?.files?.images).toBe(`https://assetinsight.test/${key}`);
+    expect(r2Mocks.copyR2Object).toHaveBeenCalledTimes(1);
+    expect(r2Mocks.deleteFromR2.mock.calls.map((call) => call[1])).not.toContain(key);
+  });
+
+  it("keeps the previous URL if a video fails during streaming and clears the isolated attempt", async () => {
+    const generationToken = "lot-streamed-failure";
+    const listing = await createPublishingListing(generationToken);
+    const key = "lot-listings/generated/report/failed-attempt/images.zip";
+    const previous = "https://assetinsight.test/previous.zip";
+    await LotListing.updateOne({ _id: listing._id }, { $set: { "files.images": previous } });
+    const failure = new Error("Failed to include video 1 of 1 in the media ZIP.");
+    await expect(stageAndPublishLotListingArtifacts({
+      reportId: String(listing._id), generationToken,
+      artifacts: [artifacts[0], { key, streamArchive: async () => { throw failure; } }],
+      finalizeSet: { status: "approved", job_status: "done", "files.images": `https://assetinsight.test/${key}` },
+    })).rejects.toBe(failure);
+    expect((await LotListing.findById(listing._id).lean())?.files?.images).toBe(previous);
+    expect(r2Mocks.copyR2Object).not.toHaveBeenCalled();
+    expect(r2Mocks.deleteFromR2).toHaveBeenCalledWith(process.env.R2_BUCKET_NAME, key);
+  });
+
+  it("allows the full lease wait even when the archive took longer than that wait to write", async () => {
+    const generationToken = "lot-streamed-lease-wait";
+    const listing = await createPublishingListing(generationToken);
+    const key = "lot-listings/generated/report/lease-wait/images.zip";
+    const result = await stageAndPublishLotListingArtifacts({
+      reportId: String(listing._id), generationToken,
+      artifacts: [{
+        key,
+        streamArchive: async () => {
+          await sleep(600);
+          await LotListing.updateOne({ _id: listing._id }, { $set: {
+            artifact_publish_token: "another-publication",
+            artifact_publish_expires_at: new Date(Date.now() + 250),
+          } });
+        },
+      }],
+      waitForPublishLeaseMs: 500,
+      finalizeSet: { status: "approved", job_status: "done", "files.images": `https://assetinsight.test/${key}` },
+    });
+    expect(result.published).toBe(true);
+  });
+
+  it("does not publish a written archive when cancellation arrives during artifact promotion", async () => {
+    const generationToken = "lot-streamed-cancel";
+    const listing = await createPublishingListing(generationToken);
+    const key = "lot-listings/generated/report/aborted/images.zip";
+    const controller = new AbortController();
+    const canceled = new Error("The worker lost its execution");
+    r2Mocks.copyR2Object.mockImplementationOnce(async () => { controller.abort(canceled); });
+
+    await expect(stageAndPublishLotListingArtifacts({
+      reportId: String(listing._id), generationToken, signal: controller.signal,
+      artifacts: [artifacts[0], { key, streamArchive: async () => undefined }],
+      finalizeSet: { status: "approved", job_status: "done", "files.images": `https://assetinsight.test/${key}` },
+    })).rejects.toBe(canceled);
+    const current = await LotListing.findById(listing._id).lean();
+    expect(current?.files?.images).toBeUndefined();
+    expect(current?.artifact_publish_token).toBeUndefined();
+    expect(r2Mocks.deleteFromR2).toHaveBeenCalledWith(process.env.R2_BUCKET_NAME, key);
+  });
+
   it.each(["preview", "approved"] as const)(
     "shows active %s publication until its complete files are atomically visible",
     async (finalStatus) => {

@@ -65,6 +65,14 @@ object CameraLayoutAssertions {
                             val referenceLabel = "$width x $height font=$font inset=$inset"
                             CameraLandscapeReferenceAssertions.assertLayout(root, referenceLabel)
                             checked++
+                            val placeRail = root.javaClass.getDeclaredMethod("placeRail", Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+                            for (onLeft in listOf(true, false)) {
+                                placeRail.invoke(root, onLeft)
+                                root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                                root.layout(0, 0, w, h)
+                                CameraLandscapeReferenceAssertions.assertLayout(root, "$referenceLabel railOnLeft=$onLeft", onLeft)
+                                checked++
+                            }
                             val doneTop = root.findViewById<View>(R.id.textViewDone).top
                             root.findViewById<View>(R.id.buttonFrontCamera).visibility = View.GONE
                             root.findViewById<View>(R.id.imageViewRecordVideo).alpha = 0.2f

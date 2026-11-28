@@ -71,7 +71,7 @@ vi.mock("../src/service/xlsx/assetXlsxService.js", () => ({ generateLotListingXl
 vi.mock("../src/service/scheduleAReportPdfService.js", () => ({ generateScheduleAPdfFromReport: vi.fn(async () => Buffer.from("schedule")) }));
 vi.mock("../src/service/auctioneerSpecSheetPdfService.js", () => ({ generateAuctioneerSpecSheetPdfFromReport: vi.fn(async () => Buffer.from("pdf")) }));
 vi.mock("../src/service/auctioneerSpecSheetDocxService.js", () => ({ generateAuctioneerSpecSheetDocxFromReport: vi.fn(async () => Buffer.from("docx")) }));
-vi.mock("../src/jobs/assetReportJob/imagesZip.js", () => ({ generateImagesZip: vi.fn(async () => Buffer.from("zip")) }));
+vi.mock("../src/jobs/assetReportJob/imagesZip.js", () => ({ uploadImagesZip: vi.fn(async () => undefined) }));
 vi.mock("../src/utils/sendVerificationEmail.js", () => ({ sendEmail: vi.fn(async () => {}) }));
 vi.mock("../src/service/notificationService.js", () => ({ notifyUser: vi.fn(async () => {}) }));
 vi.mock("../src/service/auctionsoftLotListingPush.js", () => ({ pushAuctionsoftLotListingIfReady: vi.fn(async () => {}) }));

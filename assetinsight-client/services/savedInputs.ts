@@ -1,4 +1,5 @@
-import API from "@/lib/api";
+import API, { type RetriableAxiosConfig } from "@/lib/api";
+import { assertAuthSessionCurrent, captureAuthSession, type AuthSessionSnapshot } from "@/lib/auth-storage";
 
 // Asset form data
 export type AssetFormData = {
@@ -241,8 +242,16 @@ export const SavedInputService = {
     return data.data;
   },
 
-  async delete(id: string): Promise<void> {
-    await API.delete(`/saved-inputs/${id}`);
+  async delete(id: string, session: AuthSessionSnapshot = captureAuthSession()): Promise<void> {
+    const response = await API.delete(`/saved-inputs/${encodeURIComponent(id)}`, {
+      timeout: 60_000,
+      _retry: true,
+      _authSession: session,
+    } as RetriableAxiosConfig);
+    assertAuthSessionCurrent(session);
+    if (response.status !== 200 || response.data?.message !== "Input deleted successfully") {
+      throw new Error("Deletion could not be confirmed. Reopen Drafts to check its status.");
+    }
   },
 
   // Draft methods for cross-device sync

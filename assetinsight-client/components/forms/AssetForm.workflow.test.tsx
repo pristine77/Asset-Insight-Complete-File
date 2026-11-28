@@ -415,6 +415,39 @@ describe("AssetForm manual save and submission workflow", () => {
     expect(request.details).toMatchObject({ valuation_methods: ["FLV"] });
   });
 
+  it.each([
+    { table: false, saved: undefined, checked: ["FML"] },
+    { table: false, saved: [], checked: ["FML"] },
+    { table: false, saved: ["FLV"], checked: ["FLV"] },
+    { table: true, saved: ["FMV", "OLV"], checked: ["OLV", "FML"] },
+    { table: true, saved: [], checked: [] },
+  ])("restores valuation choices from a saved draft with table $table and methods $saved", async ({ table, saved, checked }) => {
+    const draft = makeAssetResumeDraft(RESOLVED_ASSET_LOCATION);
+    draft.formData = {
+      ...draft.formData,
+      include_valuation_table: table,
+      valuation_methods: saved,
+    };
+    const status = vi.fn();
+    render(<AssetForm resumeDraft={draft} onDraftStatusChange={status} />);
+
+    await waitFor(() => expect(status).toHaveBeenCalledWith("saved", "Draft and photos restored"));
+    const group = document.getElementById("asset-valuationMethods");
+    const selected = Array.from(group?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked') || []);
+    expect(selected.map((box) => box.closest("label")?.textContent?.slice(0, 3))).toEqual(checked);
+    if (checked.length === 0) return;
+
+    fillRequiredReportFields();
+    addTestMedia();
+    fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+    await waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
+    const request = mocks.enqueue.mock.calls[0][0] as BackgroundUploadRequest;
+    expect(request.details).toMatchObject({
+      include_valuation_table: table,
+      valuation_methods: expect.arrayContaining(checked),
+    });
+  });
+
   it("closes only after durable handoff and protects the next report from late upload cleanup", async () => {
     const persistence = deferred<string>();
     const upload = deferred<Record<string, unknown>>();

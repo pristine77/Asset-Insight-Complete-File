@@ -953,7 +953,11 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
     publishDraftStatus("dirty", "Unsaved changes");
   }, [draftFingerprint, draftHydrated, restoreBlocked, userId]);
 
-  const restoreFormFields = (formData: Partial<AssetDraftFormData>) => {
+  const restoreFormFields = (
+    formData: Omit<Partial<AssetDraftFormData>, "selectedValuationMethods"> & {
+      selectedValuationMethods?: unknown;
+    }
+  ) => {
     submissionActivityIdRef.current = formData.submissionActivityId;
     forceNewSubmissionRef.current = formData.forceNewSubmission === true;
     supersededSubmissionIdRef.current = formData.supersededSubmissionId || null;
@@ -1043,9 +1047,20 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
     if (typeof formData.includeValuationTable === "boolean") {
       setIncludeValuationTable(formData.includeValuationTable);
     }
-    if (Array.isArray(formData.selectedValuationMethods)) {
-      setSelectedValuationMethods(formData.selectedValuationMethods);
-    }
+    // Drafts from before the FLV default used FMV when the optional table
+    // was off and no method was saved. Keep that basis when reopening them.
+    const savedMethods = formData.selectedValuationMethods;
+    const methods: ValuationMethod[] = Array.isArray(savedMethods)
+      ? savedMethods
+          .map((method) => method === "FMV" ? "FML" : method)
+          .filter(
+            (method): method is ValuationMethod =>
+              method === "FML" || method === "TKV" || method === "OLV" || method === "FLV"
+          )
+      : ["FML"];
+    setSelectedValuationMethods(
+      methods.length === 0 && !formData.includeValuationTable ? ["FML"] : methods
+    );
     if (typeof formData.includeDamageAnalysis === "boolean") {
       setIncludeDamageAnalysis(formData.includeDamageAnalysis);
     }
@@ -1203,15 +1218,6 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
       "selectedValuationMethods",
       "valuation_methods"
     );
-    const normalizedMethods = Array.isArray(selectedMethods)
-      ? selectedMethods.filter(
-          (method): method is ValuationMethod =>
-            method === "FML" ||
-            method === "TKV" ||
-            method === "OLV" ||
-            method === "FLV"
-        )
-      : undefined;
     const languageValue = value("language");
     const normalizedLanguage =
       languageValue === "fr" || languageValue === "es"
@@ -1248,7 +1254,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         "includeValuationTable",
         "include_valuation_table"
       ),
-      selectedValuationMethods: normalizedMethods,
+      selectedValuationMethods: selectedMethods,
       includeDamageAnalysis: booleanValue(
         "includeDamageAnalysis",
         "include_damage_analysis"
@@ -3056,6 +3062,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         </div>
         {auctioneer && onAcceptedAndContinue ? (
           <AuctioneerContinueAction
+            key={JSON.stringify([userId, auctioneer.workItemId, auctioneer.cycleKey, auctioneer.contract.contractNo])}
             disabled={submitting || draftSaving || restoreBlocked}
             contractNo={auctioneer.contract.contractNo}
             onClick={() => void onSubmit(undefined, true)}

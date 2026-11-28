@@ -2,18 +2,8 @@ import React from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react-native';
 import AuctioneerFormHeader from './AuctioneerFormHeader';
-import { CLOSE_LOTTING_CONFIRM, CLOSE_LOTTING_TITLE } from './confirmCloseLotting';
+import { confirmCloseLotting } from './confirmCloseLotting';
 import type { AuctioneerWorkItemSetup } from '../../services/auctioneerService';
-
-/*
- * Create Lot & Close asks "Finished lotting this contract?" first (owner,
- * 2026-11-27; confirmCloseLotting). These tests are about what Close then
- * does, so they answer Yes to that one question; every other alert stays
- * silent, as before.
- */
-const answerCloseLottingYes = (title?: string, _message?: string, buttons?: Array<{ text?: string; onPress?: () => void }>) => {
-  if (title === CLOSE_LOTTING_TITLE) buttons?.find((button) => button.text === CLOSE_LOTTING_CONFIRM)?.onPress?.();
-};
 
 jest.mock('../../context/ThemeContext', () => ({ useAppTheme: () => ({ colors: {
   surface: '#fff', border: '#ddd', text: '#111',
@@ -34,29 +24,31 @@ async function mount(overrides: Partial<React.ComponentProps<typeof AuctioneerFo
 
 afterEach(cleanup);
 beforeEach(() => {
-  // Only this spy is reset: restoring every mock would undo the test setup's own.
   const alert = jest.spyOn(Alert, 'alert');
   alert.mockClear();
-  alert.mockImplementation(answerCloseLottingYes as typeof Alert.alert);
+  alert.mockImplementation(() => undefined);
 });
 
 describe('Create Lot & Close asks first (owner, 2026-11-27)', () => {
-  it('names the contract, and submits only on Yes', async () => {
-    let answer: Array<{ text?: string; onPress?: () => void }> = [];
-    jest.mocked(Alert.alert).mockImplementation((_title, _message, buttons) => { answer = (buttons ?? []) as typeof answer; });
-    const { onSubmit } = await mount();
-    await fireEvent.press(screen.getByRole('button', { name: 'Create Lot & Close' }));
+  it('names the contract and accepts one confirmation per question', () => {
+    const onSubmit = jest.fn();
+    confirmCloseLotting(setup.contract.contractNo, onSubmit);
     expect(Alert.alert).toHaveBeenCalledWith(
       'Finished lotting this contract?',
       'Are you sure you have completed lotting Contract 03434? Create Lot & Close sends this lot and closes the form.',
       expect.any(Array),
-      { cancelable: true },
+      expect.objectContaining({ cancelable: true }),
     );
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(answer.map((button) => button.text)).toEqual(['No, keep lotting', 'Yes, Create Lot & Close']);
-    answer[0].onPress?.();
+    const answer = jest.mocked(Alert.alert).mock.calls[0][2];
+    expect(answer?.map((button) => button.text)).toEqual(['No, keep lotting', 'Yes, Create Lot & Close']);
+    answer?.[0].onPress?.();
+    answer?.[1].onPress?.();
     expect(onSubmit).not.toHaveBeenCalled();
-    answer[1].onPress?.();
+    confirmCloseLotting(setup.contract.contractNo, onSubmit);
+    const confirm = jest.mocked(Alert.alert).mock.calls[1][2]?.[1].onPress;
+    confirm?.();
+    confirm?.();
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 

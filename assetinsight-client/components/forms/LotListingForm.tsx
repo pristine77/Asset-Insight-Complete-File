@@ -2828,6 +2828,7 @@ export default function LotListingForm({
         </span> : null}
         {auctioneer && onAcceptedAndContinue ? (
           <AuctioneerContinueAction
+            key={JSON.stringify([userId, auctioneer.workItemId, auctioneer.cycleKey, auctioneer.contract.contractNo])}
             disabled={submitting || restoreBlocked || draftSaving}
             contractNo={auctioneer.contract.contractNo}
             onClick={() => void onSubmit(undefined, true)}

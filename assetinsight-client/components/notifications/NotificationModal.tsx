@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Bell, CheckCheck, ChevronRight, ListChecks, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { toast } from "@/components/ui/toast";
 import {
@@ -16,6 +16,7 @@ import { previewReminderDetails } from "@/lib/previewReminderNotification";
 import { crmNotificationHref } from "@/lib/crmNotification";
 import PreviewReminderContent from "./PreviewReminderContent";
 import { useAuthContext } from "@/context/AuthContext";
+import { captureAuthSession, isAuthSessionCurrent, type AuthSessionSnapshot } from "@/lib/auth-storage";
 
 function notificationHref(item: WorkspaceNotification) {
   const crmHref = crmNotificationHref(item);
@@ -43,7 +44,18 @@ function relativeDate(value: string) {
 export default function NotificationModal({ onClose }: { onClose: () => void }) {
   const { user } = useAuthContext();
   const ownerId = user?._id || user?.id;
+  const session = captureAuthSession();
+  return <NotificationInbox key={JSON.stringify([ownerId, session.revision])} ownerId={ownerId} session={session} onClose={onClose} />;
+}
+
+function NotificationInbox({ onClose, ownerId, session }: {
+  onClose: () => void;
+  ownerId?: string;
+  session: AuthSessionSnapshot;
+}) {
   const router = useRouter();
+  const mounted = useRef(false);
+  const deletingRef = useRef(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<WorkspaceNotification | null>(null);
   const returnFocusRef = useRef<string | null>(null);
@@ -52,6 +64,12 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
   const { data, isLoading, error } = useSWR(cacheKey, () => NotificationsService.list(1, 10), {
     revalidateOnFocus: true,
   });
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     const previous = document.body.style.overflow;
@@ -60,7 +78,7 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
       if (event.key === "Tab" && panelRef.current) {
-        const controls = Array.from(panelRef.current.querySelectorAll<HTMLElement>("button, a[href], [tabindex='0']"));
+        const controls = Array.from(panelRef.current.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), a[href], [tabindex='0']"));
         const first = controls[0], last = controls[controls.length - 1];
         if (event.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) {
           event.preventDefault(); last?.focus();
@@ -78,7 +96,10 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
     };
   }, [onClose]);
 
-  const items = useMemo(() => data?.items || [], [data?.items]);
+  const items = useMemo(() => (data?.items || []).filter((item) => !deletedIds.has(item.id)), [data?.items, deletedIds]);
+  const deletedUnread = (data?.items || []).filter((item) => !item.read && deletedIds.has(item.id)).length;
+  const unreadCount = Math.max(0, (data?.unreadCount || 0) - deletedUnread);
+  const isCurrent = () => Boolean(ownerId && mounted.current && isAuthSessionCurrent(session));
 
   useEffect(() => {
     if (selected) detailRef.current?.focus();
@@ -89,11 +110,13 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
   }, [selected]);
 
   const refreshNotificationCaches = async () => {
-    await mutate((key) => typeof key === "string" && key.startsWith("/notifications?") && key.endsWith(`&cacheOwner=${encodeURIComponent(ownerId || "")}`));
+    if (ownerId && isAuthSessionCurrent(session)) {
+      await mutate((key) => typeof key === "string" && key.startsWith("/notifications?") && key.endsWith(`&cacheOwner=${encodeURIComponent(ownerId)}`));
+    }
   };
 
   const markRead = async (item: WorkspaceNotification) => {
-    if (!item.read) {
+    if (!item.read && isCurrent()) {
       try {
         await NotificationsService.markRead(item.id);
         await refreshNotificationCaches();
@@ -102,13 +125,13 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
   };
 
   const markAllRead = async () => {
-    await NotificationsService.markAllRead();
-    await refreshNotificationCaches();
-  };
-
-  const remove = async (item: WorkspaceNotification) => {
-    await NotificationsService.remove(item.id);
-    await refreshNotificationCaches();
+    if (!isCurrent() || deletingRef.current) return;
+    try {
+      await NotificationsService.markAllRead();
+      await refreshNotificationCaches();
+    } catch {
+      if (isCurrent()) toast.error("Notifications could not be marked as read.");
+    }
   };
 
   // Delete several at once (owner, 2026-11-26: "multi notification
@@ -119,7 +142,7 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
   // refuses stays listed and selected.
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
-  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   // Only notifications still in the list count; a refresh can drop some.
   const pickedItems = items.filter((item) => picked.has(item.id));
   const allPicked = items.length > 0 && pickedItems.length === items.length;
@@ -142,26 +165,36 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
     setPicked(new Set());
   };
 
-  const deleteSelected = async () => {
-    const targets = pickedItems;
-    if (bulkDeleting || targets.length === 0) return;
+  const deleteItems = async (targets: WorkspaceNotification[], bulk: boolean) => {
+    if (!isCurrent() || deletingRef.current || targets.length === 0) return;
     const noun = targets.length === 1 ? "notification" : "notifications";
-    if (!window.confirm(`Delete ${targets.length} selected ${noun}?`)) return;
-    setBulkDeleting(true);
+    deletingRef.current = true;
     try {
-      const results = await Promise.allSettled(targets.map((item) => NotificationsService.remove(item.id)));
+      if (bulk && !window.confirm(`Delete ${targets.length} selected ${noun}?`)) return;
+      if (!isCurrent()) return;
+      setDeleting(true);
+      const results = await Promise.allSettled(targets.map((item) => NotificationsService.remove(item.id, session)));
+      const confirmed = targets.filter((_, index) => results[index].status === "fulfilled");
       const failed = targets.filter((_, index) => results[index].status === "rejected");
-      const deleted = targets.length - failed.length;
-      await refreshNotificationCaches().catch(() => undefined);
-      if (deleted > 0) toast.success(`Deleted ${deleted} ${deleted === 1 ? "notification" : "notifications"}`);
+      void refreshNotificationCaches().catch(() => undefined);
+      if (!isCurrent()) return;
+      if (confirmed.length > 0) {
+        setDeletedIds((current) => new Set([...current, ...confirmed.map((item) => item.id)]));
+        if (bulk) toast.success(`Deleted ${confirmed.length} ${confirmed.length === 1 ? "notification" : "notifications"}`);
+      }
       if (failed.length > 0) {
-        setPicked(new Set(failed.map((item) => item.id)));
-        toast.error(`${failed.length} ${failed.length === 1 ? "notification" : "notifications"} could not be deleted. They are still selected; try again.`);
-      } else {
+        if (bulk) {
+          setPicked(new Set(failed.map((item) => item.id)));
+          toast.error(`${failed.length} ${failed.length === 1 ? "notification" : "notifications"} could not be deleted. Try again.`);
+        } else {
+          toast.error("Notification could not be deleted. Try again.");
+        }
+      } else if (bulk) {
         stopSelecting();
       }
     } finally {
-      setBulkDeleting(false);
+      deletingRef.current = false;
+      if (isCurrent()) setDeleting(false);
     }
   };
 
@@ -181,17 +214,17 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
             <span className={styles.iconFrame} aria-hidden><Bell size={19} /></span>
             <div>
               <h2 id="notification-modal-title">Notifications</h2>
-              <p>{data?.unreadCount || 0} unread</p>
+              <p>{unreadCount} unread</p>
             </div>
           </div>
           <div className={styles.headerActions}>
-            {(data?.unreadCount || 0) > 0 ? (
-              <button type="button" className={styles.textButton} onClick={() => void markAllRead()}>
+            {unreadCount > 0 ? (
+              <button type="button" className={styles.textButton} disabled={deleting} onClick={() => void markAllRead()}>
                 <CheckCheck size={16} /> Mark all read
               </button>
             ) : null}
             {!selected && !selecting && items.length > 0 ? (
-              <button type="button" className={styles.textButton} onClick={() => setSelecting(true)}>
+              <button type="button" className={styles.textButton} disabled={deleting} onClick={() => setSelecting(true)}>
                 <ListChecks size={16} /> Select
               </button>
             ) : null}
@@ -207,14 +240,14 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
             <PreviewReminderContent item={selected} onOpenPreview={onClose} />
           </div> : isLoading ? (
             Array.from({ length: 4 }).map((_, index) => <div className={styles.skeleton} key={index} />)
-          ) : error ? (
+          ) : error && !data ? (
             <div className={styles.state}>Notifications could not be loaded. Try again shortly.</div>
           ) : items.length === 0 ? (
             <div className={styles.state}><Bell size={28} /><strong>You are all caught up</strong><span>New report and CRM updates will appear here.</span></div>
           ) : (
             <>
             {selecting ? (
-              <div className={styles.toolbar} role="toolbar" aria-label="Select notifications">
+              <div className={styles.toolbar} role="group" aria-label="Select notifications">
                 <label className={styles.selectAll}>
                   <input
                     type="checkbox"
@@ -223,23 +256,23 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
                       if (input) input.indeterminate = pickedItems.length > 0 && !allPicked;
                     }}
                     onChange={toggleAllPicked}
-                    disabled={bulkDeleting}
+                    disabled={deleting}
                   />
                   <span>Select all</span>
                 </label>
                 <span className={styles.selectionCount} aria-live="polite">{pickedItems.length} selected</span>
                 <div className={styles.toolbarActions}>
-                  <button type="button" className={styles.cancelButton} onClick={stopSelecting} disabled={bulkDeleting}>
+                  <button type="button" className={styles.cancelButton} onClick={stopSelecting} disabled={deleting}>
                     Cancel
                   </button>
                   <button
                     type="button"
                     className={styles.bulkDeleteButton}
-                    onClick={() => void deleteSelected()}
-                    disabled={bulkDeleting || pickedItems.length === 0}
+                    onClick={() => void deleteItems(pickedItems, true)}
+                    disabled={deleting || pickedItems.length === 0}
                   >
                     <Trash2 size={15} aria-hidden />
-                    {bulkDeleting ? "Deleting..." : pickedItems.length > 0 ? `Delete ${pickedItems.length} selected` : "Delete selected"}
+                    {deleting ? "Deleting..." : pickedItems.length > 0 ? `Delete ${pickedItems.length} selected` : "Delete selected"}
                   </button>
                 </div>
               </div>
@@ -254,7 +287,7 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
                       className={styles.itemCheck}
                       checked={picked.has(item.id)}
                       onChange={() => togglePicked(item.id)}
-                      disabled={bulkDeleting}
+                      disabled={deleting}
                       aria-label={`Select ${item.title}`}
                     />
                     <span className={styles.unreadDot} aria-hidden />
@@ -288,7 +321,7 @@ export default function NotificationModal({ onClose }: { onClose: () => void }) 
                 </Link>
                 )}
                 {selecting ? null : (
-                  <button type="button" className={styles.deleteButton} onClick={() => void remove(item)} aria-label={`Delete ${item.title}`}>
+                  <button type="button" className={styles.deleteButton} disabled={deleting} onClick={() => void deleteItems([item], false)} aria-label={`Delete ${item.title}`}>
                     <Trash2 size={15} />
                   </button>
                 )}

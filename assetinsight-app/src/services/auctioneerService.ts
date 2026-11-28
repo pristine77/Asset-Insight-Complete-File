@@ -56,13 +56,14 @@ export function isOwnIncomingWork(
   item: Pick<AuctioneerIncomingItem, 'claimedByMe' | 'claimedBy' | 'workItemId'>,
   ownerId: string | null | undefined
 ): boolean {
-  if (item.claimedByMe === true) return true;
   const claimant =
     item.claimedBy && typeof item.claimedBy === 'object' && typeof item.claimedBy.id === 'string'
-      ? item.claimedBy.id
+      ? item.claimedBy.id.trim().toLowerCase()
       : '';
-  if (ownerId && claimant && claimant === ownerId) return true;
-  return typeof item.workItemId === 'string' && item.workItemId.trim().length > 0;
+  if (ownerId && claimant && claimant !== ownerId.trim().toLowerCase()) return false;
+  if (typeof item.claimedByMe === 'boolean') return item.claimedByMe;
+  if (!ownerId) return false;
+  return Boolean(claimant) || (typeof item.workItemId === 'string' && item.workItemId.trim().length > 0);
 }
 
 export interface AuctioneerCapturePermission {

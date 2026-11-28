@@ -444,6 +444,13 @@ const PreviewScreen = ({
   const reportContextKey = `${reportType}:${reportId}:${mode}:${source}`;
   const reportContextRef = useRef(reportContextKey);
   reportContextRef.current = reportContextKey;
+  const authEpoch = getAuthOperationEpoch();
+  const mediaContext = useMemo(() => ({ reportContextKey, authEpoch }), [reportContextKey, authEpoch]);
+  const mediaContextRef = useRef(mediaContext);
+  mediaContextRef.current = mediaContext;
+  const mediaOperationRef = useRef<object | null>(null);
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
   const previewScrollRef = useRef<ScrollView>(null);
   const previewContentRef = useRef<View>(null);
   const firstLotRef = useRef<View>(null);
@@ -478,6 +485,7 @@ const PreviewScreen = ({
   galleryStateRef.current = { entries: galleryEntries, index: galleryIndex };
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [specFieldEditor, setSpecFieldEditor] = useState<SpecFieldEditorState | null>(null);
+  const [mediaBusy, setMediaBusy] = useState(false);
   const [uploadingLotKey, setUploadingLotKey] = useState<string | null>(null);
   // Lot Listing videos (2026-11-27): one upload at a time, one shared player.
   const [uploadingVideoLotKey, setUploadingVideoLotKey] = useState<string | null>(null);
@@ -487,7 +495,7 @@ const PreviewScreen = ({
   const lastSpecTapRef = useRef<{ key: string; time: number } | null>(null);
   const previewBusyRef = useRef(false);
   previewBusyRef.current =
-    loading || refreshing || saving || submitting || filesGenerating || uploadingLotKey !== null;
+    loading || refreshing || saving || submitting || filesGenerating || mediaOperationRef.current !== null;
 
   const isAsset = reportType === "Asset";
   const isLotListing = reportType === "LotListing";
@@ -580,7 +588,8 @@ const PreviewScreen = ({
   const loadPreviewData = useCallback(async () => {
     const requestRevision = ++previewRequestRevisionRef.current;
     const isCurrent = () =>
-      reportContextRef.current === reportContextKey &&
+      mediaContextRef.current === mediaContext &&
+      getAuthOperationEpoch() === mediaContext.authEpoch &&
       previewRequestRevisionRef.current === requestRevision;
     resetAssetLotSelection();
     setGalleryVisible(false);
@@ -590,7 +599,6 @@ const PreviewScreen = ({
       setLoading(true);
       setSaving(false);
       setSubmitting(false);
-      setUploadingLotKey(null);
 
       let endpoint = "";
       if (!isAssignedApproval) {
@@ -649,15 +657,24 @@ const PreviewScreen = ({
       if (!isCurrent()) return;
       console.error("Error loading preview:", error);
       Alert.alert("Error", error.response?.data?.message || "Failed to load preview data");
-      onBack();
+      onBackRef.current();
     } finally {
       if (isCurrent()) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [isAsset, isAssignedApproval, isLotListing, mode, onBack, reportId, reportType,
-    reportContextKey, resetAssetLotSelection]);
+  }, [isAsset, isAssignedApproval, isLotListing, mode, reportId, mediaContext, resetAssetLotSelection]);
+
+  useEffect(() => {
+    setMediaBusy(false);
+    setUploadingLotKey(null);
+    setUploadingVideoLotKey(null);
+    setVideoUploadProgress(null);
+    setPlayingVideoUrl(null);
+    setRemovingVideoUrl(null);
+    return () => { mediaOperationRef.current = null; };
+  }, [mediaContext]);
 
   useEffect(() => {
     loadPreviewData();
@@ -679,10 +696,12 @@ const PreviewScreen = ({
   }, []);
 
   const onRefresh = useCallback(() => {
-    if (saving || submitting || uploadingLotKey !== null) return;
+    if (loading || refreshing || saving || submitting || mediaOperationRef.current ||
+        (previewBusyRef.current && !filesGenerating)) return;
+    previewBusyRef.current = true;
     setRefreshing(true);
     loadPreviewData();
-  }, [loadPreviewData, saving, submitting, uploadingLotKey]);
+  }, [filesGenerating, loadPreviewData, loading, refreshing, saving, submitting]);
 
   const updateField = (field: string, value: any) => {
     if ((isAsset || isLotListing) && previewBusyRef.current) return;
@@ -837,67 +856,92 @@ const PreviewScreen = ({
     );
   };
 
-  const addPhotosToLot = async (lot: any, lotIndex: number) => {
-    if ((isAsset || isLotListing) && previewBusyRef.current) return;
-    const contextAtStart = reportContextKey;
-    // Only another report makes the picker result or the server reply stale.
-    // The preview reloads whenever the app re-renders (a new onBack from App,
-    // e.g. a notification count); treating that as stale dropped the reply and
-    // left "Adding" on the button (seen with videos on the S24, 2026-11-27).
-    // The request sends the latest preview, never a copy from before a reload.
-    const isCurrent = () => reportContextRef.current === contextAtStart;
-    const permissionGranted = await ensurePhotoPickerAccess();
-    if (!isCurrent()) return;
-    if (!permissionGranted) {
-      Alert.alert("Photos permission needed", "Please allow photo access to add images to this lot.");
+  const isCurrentMediaContext = () =>
+    mediaContextRef.current === mediaContext && getAuthOperationEpoch() === mediaContext.authEpoch;
+
+  const beginMediaOperation = (lot: any, lotIndex: number) => {
+    const lots = previewDataRef.current?.lots;
+    if (!isCurrentMediaContext() || previewBusyRef.current || mediaOperationRef.current || lots?.[lotIndex] !== lot) return;
+    const lotKey = getLotUploadKey(lot, lotIndex);
+    if (lots.some((other: any, index: number) => index !== lotIndex && getLotUploadKey(other, index) === lotKey)) {
+      Alert.alert("Lot needs review", "This lot shares an identifier with another lot. Correct the lot details before changing its media.");
       return;
     }
+    const operation = {};
+    mediaOperationRef.current = operation;
+    previewBusyRef.current = true;
+    setMediaBusy(true);
+    return {
+      lotKey,
+      isCurrent: () => mediaOperationRef.current === operation && isCurrentMediaContext(),
+      finish: () => {
+        if (mediaOperationRef.current !== operation) return;
+        mediaOperationRef.current = null;
+        setMediaBusy(false);
+      },
+    };
+  };
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsMultipleSelection: true,
-      selectionLimit: 0,
-      quality: 1,
-      exif: false,
-    });
+  const applyMediaMutation = (response: any) => {
+    const payload = response?.data;
+    if (!payload?.preview_data) throw new Error("Missing saved preview");
+    const nextPreview = applyDamageAnalysisLotPolicy(payload.preview_data);
+    previewDataRef.current = nextPreview;
+    setPreviewData(nextPreview);
+    if (Array.isArray(payload.imageUrls)) {
+      setImageUrls(payload.imageUrls);
+      setImageCount(payload.imageUrls.length);
+    }
+    if (payload.preview_files) setPreviewFiles(payload.preview_files);
+    setFilesGenerating(Boolean(response.files_regeneration_queued || payload.files_generating || payload.files_regenerating));
+    setHasChanges(false);
+  };
 
-    if (!isCurrent() || result.canceled || !result.assets?.length) return;
-
-    const lotKey = getLotUploadKey(lot, lotIndex);
-    const selectedImages = result.assets.map((asset, index) => ({
-      uri: asset.uri,
-      name: asset.fileName || `preview-lot-${lotIndex + 1}-${index + 1}.jpg`,
-      type: asset.mimeType || "image/jpeg",
-    }));
-
-    setUploadingLotKey(lotKey);
-    resetAssetLotSelection();
-    const latestPreview = previewDataRef.current;
+  const addPhotosToLot = async (lot: any, lotIndex: number) => {
+    const operation = beginMediaOperation(lot, lotIndex);
+    if (!operation) return;
+    const { lotKey, isCurrent, finish } = operation;
     try {
-      const response = isLotListing
-        ? await lotListingService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview)
-        : isAssignedApproval
-          ? await assignedApprovalService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview)
+      const permissionGranted = await ensurePhotoPickerAccess();
+      if (!isCurrent()) return;
+      if (!permissionGranted) {
+        Alert.alert("Photos permission needed", "Please allow photo access to add images to this lot.");
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsMultipleSelection: true,
+        selectionLimit: 0,
+        quality: 1,
+        exif: false,
+      });
+
+      if (!isCurrent() || result.canceled || !result.assets?.length) return;
+
+      const selectedImages = result.assets.map((asset, index) => ({
+        uri: asset.uri,
+        name: asset.fileName || `preview-lot-${lotIndex + 1}-${index + 1}.jpg`,
+        type: asset.mimeType || "image/jpeg",
+      }));
+
+      setUploadingLotKey(lotKey);
+      resetAssetLotSelection();
+      const latestPreview = previewDataRef.current;
+      const response = isAssignedApproval
+        ? await assignedApprovalService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview)
+        : isLotListing
+          ? await lotListingService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview)
           : await assetService.uploadPreviewLotImages(reportId, lotKey, selectedImages, latestPreview);
       if (!isCurrent()) return;
-      const payload = response?.data || {};
-      if (payload.preview_data) {
-        setPreviewData(applyDamageAnalysisLotPolicy(payload.preview_data));
-      }
-      if (Array.isArray(payload.imageUrls)) {
-        setImageUrls(payload.imageUrls);
-        setImageCount(payload.imageUrls.length);
-      }
-      if (payload.preview_files) {
-        setPreviewFiles(payload.preview_files || {});
-      }
-      setHasChanges(false);
+      applyMediaMutation(response);
       Alert.alert("Images added", response?.files_regeneration_queued ? "Files are regenerating with the added photos." : "Photos were added to this lot.");
     } catch (error: any) {
       if (!isCurrent()) return;
       Alert.alert("Upload failed", error?.response?.data?.message || "Could not upload photos for this lot.");
     } finally {
       if (isCurrent()) setUploadingLotKey(null);
+      finish();
     }
   };
 
@@ -905,67 +949,63 @@ const PreviewScreen = ({
   const canUploadLotVideos = isLotListing && !isAssignedApproval;
 
   const addVideosToLot = async (lot: any, lotIndex: number) => {
-    if (!canUploadLotVideos || previewBusyRef.current || uploadingVideoLotKey || uploadingLotKey) return;
-    const contextAtStart = reportContextKey;
-    // As for photos: only another report makes the picker result stale.
-    const isCurrent = () => reportContextRef.current === contextAtStart;
-    const permissionGranted = await ensurePhotoPickerAccess();
-    if (!isCurrent()) return;
-    if (!permissionGranted) {
-      Alert.alert("Media permission needed", "Please allow access to your videos to add them to this lot.");
-      return;
-    }
-
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Videos,
-      allowsMultipleSelection: true,
-      selectionLimit: PREVIEW_LOT_VIDEO_MAX_FILES,
-      quality: 1,
-    });
-    if (!isCurrent() || result.canceled || !result.assets?.length) return;
-
-    const videos = result.assets.filter(isPreviewLotVideoAsset);
-    if (videos.length < result.assets.length) {
-      Alert.alert("Not added", "Only MP4 or MOV videos can be added to a lot.");
-      if (!videos.length) return;
-    }
-    const tooLarge = videos.find((asset) => Number(asset.fileSize) > PREVIEW_LOT_VIDEO_MAX_BYTES);
-    if (tooLarge) {
-      Alert.alert("Video too large", `Each video must be ${PREVIEW_LOT_VIDEO_MAX_BYTES / (1024 * 1024)} MB or smaller. Trim it or record a shorter clip.`);
-      return;
-    }
-
-    const lotKey = getLotUploadKey(lot, lotIndex);
-    // A video upload can take minutes. The preview reloads whenever the app
-    // re-renders (a new notification count, coming back from the picker), so
-    // only another report makes this reply stale. Found on the S24, 2026-11-27:
-    // the reply was dropped and the button stayed on "Adding 0%".
-    const isSameReport = () => reportContextRef.current === contextAtStart;
-    setUploadingVideoLotKey(lotKey);
-    setVideoUploadProgress(null);
+    if (!canUploadLotVideos) return;
+    const operation = beginMediaOperation(lot, lotIndex);
+    if (!operation) return;
+    const { lotKey, isCurrent, finish } = operation;
     try {
+      const permissionGranted = await ensurePhotoPickerAccess();
+      if (!isCurrent()) return;
+      if (!permissionGranted) {
+        Alert.alert("Media permission needed", "Please allow access to your videos to add them to this lot.");
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Videos,
+        allowsMultipleSelection: true,
+        selectionLimit: PREVIEW_LOT_VIDEO_MAX_FILES,
+        quality: 1,
+      });
+      if (!isCurrent() || result.canceled || !result.assets?.length) return;
+
+      const videos = result.assets.filter(isPreviewLotVideoAsset);
+      if (videos.length < result.assets.length) {
+        Alert.alert("Not added", "Only MP4 or MOV videos can be added to a lot.");
+        if (!videos.length) return;
+      }
+      const tooLarge = videos.find((asset) => Number(asset.fileSize) > PREVIEW_LOT_VIDEO_MAX_BYTES);
+      if (tooLarge) {
+        Alert.alert("Video too large", `Each video must be ${PREVIEW_LOT_VIDEO_MAX_BYTES / (1024 * 1024)} MB or smaller. Trim it or record a shorter clip.`);
+        return;
+      }
+
+      if (videos.length > PREVIEW_LOT_VIDEO_MAX_FILES) {
+        Alert.alert("Too many videos", `Choose up to ${PREVIEW_LOT_VIDEO_MAX_FILES} videos at a time.`);
+        return;
+      }
+      setUploadingVideoLotKey(lotKey);
       const response = await lotListingService.uploadPreviewLotVideos(
         reportId,
         lotKey,
-        videos.map((asset, index) => ({
-          uri: asset.uri,
-          name: asset.fileName || `preview-lot-${lotIndex + 1}-video-${index + 1}.mp4`,
-          type: asset.mimeType || null,
-        })),
+        videos.map((asset, index) => {
+          const pickedName = asset.fileName || asset.uri.split(/[?#]/)[0].split("/").pop();
+          const fallbackExtension = asset.mimeType?.toLowerCase() === "video/quicktime" ? "mov" : "mp4";
+          return {
+            uri: asset.uri,
+            name: pickedName && /\.(mp4|m4v|mov)$/i.test(pickedName)
+              ? pickedName
+              : `preview-lot-${lotIndex + 1}-video-${index + 1}.${fallbackExtension}`,
+            type: asset.mimeType || null,
+          };
+        }),
         previewDataRef.current,
         (progress) => {
-          if (isSameReport()) setVideoUploadProgress(progress);
+          if (isCurrent()) setVideoUploadProgress(progress);
         }
       );
-      if (!isSameReport()) return;
-      const payload = response?.data || {};
-      if (payload.preview_data) {
-        setPreviewData(applyDamageAnalysisLotPolicy(payload.preview_data));
-      }
-      if (payload.preview_files) {
-        setPreviewFiles(payload.preview_files || {});
-      }
-      setHasChanges(false);
+      if (!isCurrent()) return;
+      applyMediaMutation(response);
       Alert.alert(
         "Videos added",
         response?.files_regeneration_queued
@@ -975,7 +1015,7 @@ const PreviewScreen = ({
             : "Videos were added to this lot. They go into the listing files and YouTube like camera videos."
       );
     } catch (error: any) {
-      if (!isSameReport()) return;
+      if (!isCurrent()) return;
       const status = error?.response?.status;
       Alert.alert(
         "Upload failed",
@@ -983,22 +1023,20 @@ const PreviewScreen = ({
           (status === 413
             ? "This video is too large to upload. Try a shorter clip."
             : status === 404
-              ? "The server cannot take videos yet. It needs the latest Asset Insight update."
+              ? "The server could not find this lot or report. Reopen the preview and try again."
               : "Could not upload videos for this lot. Check your connection and try again.")
       );
     } finally {
-      if (isSameReport()) {
+      if (isCurrent()) {
         setUploadingVideoLotKey(null);
         setVideoUploadProgress(null);
       }
+      finish();
     }
   };
 
   const removeVideoFromLot = (lot: any, lotIndex: number, url: string, videoNumber: number) => {
-    if (!canUploadLotVideos || previewBusyRef.current || uploadingVideoLotKey || removingVideoUrl) return;
-    const contextAtStart = reportContextKey;
-    // As for uploads, only another report makes the reply stale.
-    const isCurrent = () => reportContextRef.current === contextAtStart;
+    if (!canUploadLotVideos || previewBusyRef.current) return;
     const lotLabel = getLotDisplayNumber(lot, lotIndex);
     Alert.alert(
       "Remove video",
@@ -1009,30 +1047,26 @@ const PreviewScreen = ({
           text: "Remove",
           style: "destructive",
           onPress: async () => {
-            if (!isCurrent()) return;
+            const operation = beginMediaOperation(lot, lotIndex);
+            if (!operation) return;
+            const { lotKey, isCurrent, finish } = operation;
             setRemovingVideoUrl(url);
             try {
               const response = await lotListingService.removePreviewLotVideo(
                 reportId,
-                getLotUploadKey(lot, lotIndex),
+                lotKey,
                 url,
                 previewDataRef.current
               );
               if (!isCurrent()) return;
-              const payload = response?.data || {};
-              if (payload.preview_data) {
-                setPreviewData(applyDamageAnalysisLotPolicy(payload.preview_data));
-              }
-              if (payload.preview_files) {
-                setPreviewFiles(payload.preview_files || {});
-              }
-              setHasChanges(false);
-              if (playingVideoUrl === url) setPlayingVideoUrl(null);
+              applyMediaMutation(response);
+              setPlayingVideoUrl((activeUrl) => activeUrl === url ? null : activeUrl);
             } catch (error: any) {
               if (!isCurrent()) return;
               Alert.alert("Not removed", error?.response?.data?.message || "Could not remove the video. Check your connection and try again.");
             } finally {
               if (isCurrent()) setRemovingVideoUrl(null);
+              finish();
             }
           },
         },
@@ -1993,9 +2027,9 @@ const PreviewScreen = ({
                         <Feather name="image" size={12} color="#6B7280" /> Photos ({lotImages.length})
                       </Text>
                       <TouchableOpacity
-                        style={[styles.addPhotosButton, uploadingLotKey === lotUploadKey && styles.disabledButton]}
+                        style={[styles.addPhotosButton, mediaBusy && styles.disabledButton]}
                         onPress={() => addPhotosToLot(lot, idx)}
-                        disabled={uploadingLotKey === lotUploadKey}
+                        disabled={previewBusyRef.current}
                       >
                         {uploadingLotKey === lotUploadKey ? (
                           <ActivityIndicator size="small" color={themeColor} />
@@ -2144,8 +2178,9 @@ const PreviewScreen = ({
                   <View style={styles.valuationMethodsContainer}>
                     <Text style={styles.valuationMethodsTitle}>Valuation Methods Selected</Text>
                     <View style={styles.methodBadges}>
-                      {/* Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too"). */}
-                      {sortValuationMethods<string>(previewData.valuation_methods).map((method: string, idx: number) => (
+                      {sortValuationMethods<string>(
+                        previewData.valuation_methods.filter((method: unknown) => typeof method === "string"),
+                      ).map((method, idx) => (
                         <View key={idx} style={styles.methodBadge}>
                           <Text style={styles.methodBadgeText}>{method}</Text>
                         </View>
@@ -2181,8 +2216,7 @@ const PreviewScreen = ({
                 {Array.isArray(previewData?.valuation_data?.methods) && previewData.valuation_data.methods.length > 0 && (
                   <View style={styles.comparisonTableContainer}>
                     <Text style={styles.comparisonTableTitle}>Comparison Table</Text>
-                    {/* Cards in the report order (owner, 2026-11-28); `idx` stays the saved
-                        index so each edit still updates its own record. */}
+                    {/* Keep each saved index so a reordered card edits its own record. */}
                     {orderValuationRecords<any>(previewData.valuation_data.methods).map(({ record: method, index: idx }) => (
                       <View key={idx} style={styles.methodCard}>
                         <View style={styles.methodCardHeader}>
@@ -2429,9 +2463,9 @@ const PreviewScreen = ({
                         <Feather name="image" size={12} color="#6B7280" /> Photos ({lotImages.length})
                       </Text>
                       <TouchableOpacity
-                        style={[styles.addPhotosButton, uploadingLotKey === lotUploadKey && styles.disabledButton]}
+                        style={[styles.addPhotosButton, mediaBusy && styles.disabledButton]}
                         onPress={() => addPhotosToLot(lot, idx)}
-                        disabled={uploadingLotKey === lotUploadKey}
+                        disabled={previewBusyRef.current}
                       >
                         {uploadingLotKey === lotUploadKey ? (
                           <ActivityIndicator size="small" color={themeColor} />
@@ -2489,9 +2523,9 @@ const PreviewScreen = ({
                       </Text>
                       {canUploadLotVideos ? (
                         <TouchableOpacity
-                          style={[styles.addPhotosButton, (uploadingVideoLotKey !== null || uploadingLotKey !== null) && styles.disabledButton]}
+                          style={[styles.addPhotosButton, mediaBusy && styles.disabledButton]}
                           onPress={() => void addVideosToLot(lot, idx)}
-                          disabled={uploadingVideoLotKey !== null || uploadingLotKey !== null}
+                          disabled={previewBusyRef.current}
                           accessibilityRole="button"
                           accessibilityLabel={`Add video to lot ${lotLabel}`}
                         >
@@ -2530,7 +2564,7 @@ const PreviewScreen = ({
                               <TouchableOpacity
                                 style={styles.lotImageDeleteBtn}
                                 onPress={() => removeVideoFromLot(lot, idx, url, videoIdx + 1)}
-                                disabled={removingVideoUrl !== null || uploadingVideoLotKey !== null}
+                                disabled={previewBusyRef.current}
                                 activeOpacity={0.85}
                                 accessibilityRole="button"
                                 accessibilityLabel={`Remove video ${videoIdx + 1} from lot ${lotLabel}`}

@@ -11,12 +11,16 @@ const sheet = fs.readFileSync(path.resolve(__dirname, 'AssetFormSheet.tsx'), 'ut
 
 describe('Asset form valuation methods', () => {
   it('starts a new form with Forced Liquidation ticked, keeping a continued selection', () => {
-    expect(sheet).toContain(">(continuation?.selectedValuationMethods ?? ['FLV']);");
-    expect(sheet).toContain("setSelectedValuationMethods(['FLV']);");
-    expect(sheet).not.toContain("?? ['FML']");
+    expect(sheet).toContain('restoreAssetValuationMethods(continuation.selectedValuationMethods, continuation.includeValuationTable)');
+    expect(sheet).toContain(': [DEFAULT_ASSET_VALUATION_METHOD]');
+    expect(sheet).toContain('setSelectedValuationMethods([DEFAULT_ASSET_VALUATION_METHOD]);');
   });
 
   it('lists Forced Liquidation first, Fair Market Value last', () => {
-    expect(sheet).toContain("{(['FLV', 'TKV', 'OLV', 'FML'] as const).map((method) => (");
+    expect(sheet).toContain('{VALUATION_METHOD_ORDER.map((method) => (');
+  });
+
+  it('includes the selected methods in the submission even when the table is off', () => {
+    expect(sheet).toContain('valuation_methods: selectedValuationMethods,');
   });
 });

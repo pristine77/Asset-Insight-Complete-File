@@ -3,6 +3,7 @@ import AutoSaveService, { OfflineReportDraft } from './autoSaveService';
 import OfflineQueueService from './offlineQueueService';
 import reportDraftService, { ReportDraft } from './reportDraftService';
 import OfflineCaptureStore from './offlineCaptureStore';
+import { getAuthOperationEpoch } from './authSessionOperation';
 import {
   canAttemptDraftCloudSync,
   classifyDraftCloudSyncError,
@@ -14,6 +15,20 @@ let syncing = false;
 let syncInterval: ReturnType<typeof setInterval> | null = null;
 let appStateSub: { remove: () => void } | null = null;
 const inFlightDrafts = new Map<string, Promise<DraftCloudSyncResult>>();
+const discardingDrafts = new Set<string>();
+
+export async function withDraftDiscard<T>(ownerId: string, draftId: string, discard: () => Promise<T>): Promise<T> {
+  const key = `${ownerId}:${draftId}`;
+  if (inFlightDrafts.has(key) || discardingDrafts.has(key)) {
+    throw new Error('This draft is syncing. Wait for it to finish and refresh Drafts before deleting.');
+  }
+  discardingDrafts.add(key);
+  try {
+    return await discard();
+  } finally {
+    discardingDrafts.delete(key);
+  }
+}
 
 export type DraftCloudSyncResult =
   | { status: 'synced'; cloud: ReportDraft }
@@ -32,17 +47,27 @@ async function syncDraft(
   if (!canAttemptDraftCloudSync(draft, options)) return { status: 'skipped' };
   if (!draft.ownerId || draft.ownerId !== OfflineCaptureStore.getOwnerId()) return { status: 'skipped' };
   const ownerId = draft.ownerId;
+  const actorEpoch = getAuthOperationEpoch();
+  const isCurrent = () => ownerId === OfflineCaptureStore.getOwnerId() && getAuthOperationEpoch() === actorEpoch;
   const updatedAt = draft.updatedAt;
   const localRevision = draft.localRevision;
   const key = `${ownerId}:${draft.id}`;
 
+  if (discardingDrafts.has(key)) return { status: 'skipped' };
   const active = inFlightDrafts.get(key);
   if (active) return active;
 
   const operation = (async (): Promise<DraftCloudSyncResult> => {
     try {
+      const current = await OfflineCaptureStore.getDraft(draft.id);
+      if (!isCurrent() || !current || current.ownerId !== ownerId ||
+        current.localRevision !== localRevision || current.updatedAt !== updatedAt ||
+        ['accepted', 'submitted', 'discarded'].includes(current.submissionState || '') ||
+        !canAttemptDraftCloudSync(current, options)) {
+        return { status: 'skipped' };
+      }
       const cloud = await reportDraftService.upsertFromLocalDraft(draft);
-      if (ownerId !== OfflineCaptureStore.getOwnerId()) return { status: 'skipped' };
+      if (!isCurrent()) return { status: 'skipped' };
       await AutoSaveService.markDraftCloudSynced(
         draft.id,
         cloud.id || cloud._id || '',
@@ -52,7 +77,7 @@ async function syncDraft(
       );
       return { status: 'synced', cloud };
     } catch (error: any) {
-      if (ownerId !== OfflineCaptureStore.getOwnerId()) return { status: 'skipped' };
+      if (!isCurrent()) return { status: 'skipped' };
       const failure = classifyDraftCloudSyncError(error, draft.cloudSyncAttempts || 0);
       await AutoSaveService.markDraftCloudSyncError(draft.id, failure.message, {
         kind: failure.kind,

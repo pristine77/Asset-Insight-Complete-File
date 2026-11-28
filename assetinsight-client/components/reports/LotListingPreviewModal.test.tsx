@@ -36,6 +36,7 @@ vi.mock("@/services/lotListing", async (importOriginal) => {
     isPreviewLotVideoFile: actual.isPreviewLotVideoFile,
     PREVIEW_LOT_VIDEO_ACCEPT: actual.PREVIEW_LOT_VIDEO_ACCEPT,
     PREVIEW_LOT_VIDEO_MAX_BYTES: actual.PREVIEW_LOT_VIDEO_MAX_BYTES,
+    PREVIEW_LOT_VIDEO_MAX_FILES: actual.PREVIEW_LOT_VIDEO_MAX_FILES,
     refreshLotListingSpecPdf: vi.fn(),
     submitLotListingForApproval: mocks.submitForApproval,
     resubmitLotListing: vi.fn(),
@@ -470,8 +471,9 @@ describe("LotListingPreviewModal lot videos", () => {
     const response = withVideo();
     mocks.uploadVideos.mockResolvedValue({
       message: "Videos uploaded.",
-      data: { preview_data: { ...response.data.preview_data,
-        lots: [{ ...response.data.preview_data.lots[0], video_urls: [cameraClip, added] }] } },
+      data: { lotIndex: 0, duplicatesSkipped: 0, added: [{ url: added, name: "walkaround.mp4" }],
+        videoUrls: [cameraClip, added], preview_data: { ...response.data.preview_data,
+          lots: [{ ...response.data.preview_data.lots[0], video_urls: [cameraClip, added] }] } },
     });
     render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
       loadPreviewDataOverride={vi.fn().mockResolvedValue(response)} />);
@@ -482,7 +484,7 @@ describe("LotListingPreviewModal lot videos", () => {
     const clip = new File(["clip"], "walkaround.mp4", { type: "video/mp4" });
     fireEvent.change(screen.getByLabelText("Choose videos for lot 1"), { target: { files: [clip] } });
     await waitFor(() => expect(mocks.uploadVideos).toHaveBeenCalledTimes(1));
-    expect(mocks.uploadVideos).toHaveBeenCalledWith("video-preview", "lot-1", [clip], expect.any(Object), expect.any(Function));
+    expect(mocks.uploadVideos).toHaveBeenCalledWith("video-preview", "lot-1", [clip], expect.any(Object), expect.any(Function), expect.any(Object), expect.any(AbortSignal));
     expect(await screen.findByText("Videos (2)")).toBeInTheDocument();
     expect(screen.getByTestId("preview-video-count")).toHaveTextContent(/^2\s*Videos$/);
     expect(screen.getByLabelText("Lot 1 video 2")).toHaveAttribute("src", added);
@@ -498,6 +500,28 @@ describe("LotListingPreviewModal lot videos", () => {
     });
     expect(mocks.toastError).toHaveBeenCalledWith("Only MP4 or MOV videos can be added to a lot.");
     expect(mocks.uploadVideos).not.toHaveBeenCalled();
+  });
+
+  it("refuses an oversized batch before sending it", async () => {
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
+      loadPreviewDataOverride={vi.fn().mockResolvedValue(withVideo())} />);
+    const input = await screen.findByLabelText("Choose videos for lot 1");
+    const files = Array.from({ length: 6 }, (_, index) => new File(["clip"], `video-${index}.mp4`, { type: "video/mp4" }));
+    fireEvent.change(input, { target: { files } });
+    expect(mocks.toastError).toHaveBeenCalledWith("Choose up to 5 videos per upload.");
+    expect(mocks.uploadVideos).not.toHaveBeenCalled();
+  });
+
+  it("retains the preview if a successful HTTP response does not confirm the video mutation", async () => {
+    mocks.uploadVideos.mockResolvedValue({ message: "Videos uploaded.", data: {} });
+    render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
+      loadPreviewDataOverride={vi.fn().mockResolvedValue(withVideo())} />);
+    const input = await screen.findByLabelText("Choose videos for lot 1");
+    const clip = new File(["clip"], "walkaround.mp4", { type: "video/mp4" });
+    fireEvent.change(input, { target: { files: [clip] } });
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("could not be confirmed")));
+    expect(screen.getByLabelText("Lot 1 video 1")).toHaveAttribute("src", cameraClip);
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
   it("lets an approver watch the lot's videos but not add any", async () => {
@@ -529,14 +553,15 @@ describe("LotListingPreviewModal removing a lot video", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     mocks.removeVideo.mockResolvedValue({
       message: "Video removed.",
-      data: { preview_data: { ...response.data.preview_data,
-        lots: [{ ...response.data.preview_data.lots[0], video_urls: [] }] } },
+      data: { lotIndex: 0, duplicatesSkipped: 0, added: [cameraClip], videoUrls: [],
+        preview_data: { ...response.data.preview_data,
+          lots: [{ ...response.data.preview_data.lots[0], video_urls: [] }] } },
     });
     render(<LotListingPreviewModal isOpen reportId="video-preview" onClose={vi.fn()}
       loadPreviewDataOverride={vi.fn().mockResolvedValue(response)} />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove video 1 from lot 1" }));
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("no longer go into the listing files or YouTube"));
-    await waitFor(() => expect(mocks.removeVideo).toHaveBeenCalledWith("video-preview", "lot-1", cameraClip, expect.any(Object)));
+    expect(window.confirm).toHaveBeenCalledWith("Remove Video 1 from lot 1?");
+    await waitFor(() => expect(mocks.removeVideo).toHaveBeenCalledWith("video-preview", "lot-1", cameraClip, expect.any(Object), expect.any(Object)));
     expect(await screen.findByText("Videos (0)")).toBeInTheDocument();
     expect(mocks.toastSuccess).toHaveBeenCalledWith("Video removed.");
   });

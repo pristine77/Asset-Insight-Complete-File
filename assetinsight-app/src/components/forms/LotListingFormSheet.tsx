@@ -1531,6 +1531,20 @@ const LotListingFormSheet = ({
   };
   handleSubmitRef.current = handleSubmit;
 
+  const handlePrimarySubmit = () => {
+    if (!auctioneer || arrivalPhotos || saveOnly || uploadPaused) {
+      void handleSubmit();
+      return;
+    }
+    const scope = recoveryScopeRef.current;
+    const draftIdentity = draftIdentityRef.current;
+    confirmCloseLotting(auctioneer.contract.contractNo, () => {
+      if (recoveryScopeRef.current === scope && draftIdentityRef.current === draftIdentity) {
+        void handleSubmitRef.current();
+      }
+    });
+  };
+
   const resetForm = async () => {
     uploadAcceptedRef.current = false;
     setRecoveredAuctionTask(undefined);
@@ -1662,8 +1676,7 @@ const LotListingFormSheet = ({
                   accessibilityRole="button"
                   accessibilityLabel={arrivalPhotos ? (saveOnly ? 'Save offline arrival photos' : 'Send arrival photos') : saveOnly ? 'Save offline lot listing' : uploadPaused ? 'Resume upload' : auctioneer ? 'Create Lot & Close' : 'Submit lot listing'}
                   style={[styles.submitBtn, auctioneer && styles.importedSubmitBtn, (arrivalPhotos ? !canTapSubmit : (!saveOnly && (!canTapSubmit || currencyLoading)) || savingDraftPreview) && styles.submitBtnDisabled]}
-                  // Create Lot & Close asks first (owner, 2026-11-27; confirmCloseLotting).
-                  onPress={() => (auctioneer && !arrivalPhotos && !saveOnly && !uploadPaused) ? confirmCloseLotting(auctioneer.contract.contractNo, () => void handleSubmit()) : void handleSubmit()}
+                  onPress={handlePrimarySubmit}
                   hitSlop={HEADER_HIT_SLOP}
                   // Arrival photos need only photos: no currency, contract or draft.
                   disabled={(arrivalPhotos ? !canTapSubmit : (!saveOnly && (!canTapSubmit || currencyLoading)) || savingDraftPreview) || submitting}>
@@ -1685,7 +1698,7 @@ const LotListingFormSheet = ({
           closeDisabled={!canSubmit || currencyLoading || submitting || savingDraftPreview}
           submitting={submitting} paused={uploadPaused}
           onPress={() => void handleSubmit('LottingBoard', { nextLot: true })}
-          onSubmit={() => void handleSubmit()} /> : null}
+          onSubmit={handlePrimarySubmit} /> : null}
 
         {/* Progress Overlay */}
         <Modal testID="lot-upload-progress" visible={visible && (submitting || savingDraftPreview)} transparent animationType="fade"
@@ -2735,8 +2748,10 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   summaryItem: {
+    flex: 1,
+    minWidth: 0,
     alignItems: 'center',
-    paddingHorizontal: 24,
+    paddingHorizontal: 6,
   },
   summaryValue: {
     fontSize: 18,
@@ -2750,6 +2765,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textTransform: 'uppercase',
     letterSpacing: 0.3,
+    textAlign: 'center',
   },
   summaryDivider: {
     width: 1,

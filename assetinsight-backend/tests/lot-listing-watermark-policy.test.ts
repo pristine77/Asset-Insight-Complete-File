@@ -8,7 +8,7 @@ import { generateLotListingXlsxFromReport } from "../src/service/xlsx/assetXlsxS
 import { prepareImageWithoutWatermark, processImageWithLogo } from "../src/utils/imageProcessing.js";
 import { readMulterFileBuffer } from "../src/utils/reportTempFiles.js";
 import { uploadBufferToR2 } from "../src/utils/r2Storage/r2Upload.js";
-import { generateImagesZip } from "../src/jobs/assetReportJob/imagesZip.js";
+import { uploadImagesZip } from "../src/jobs/assetReportJob/imagesZip.js";
 import { analyzeAssetImages } from "../src/service/assetOpenAIService.js";
 import { resolveReportGenerationStateForProfile } from "../src/utils/reportFileState.js";
 import { getReportDownloadAccessForGeneration } from "../src/service/reportReleaseService.js";
@@ -68,7 +68,7 @@ vi.mock("../src/service/xlsx/assetXlsxService.js", () => ({ generateLotListingXl
 vi.mock("../src/service/scheduleAReportPdfService.js", () => ({ generateScheduleAPdfFromReport: vi.fn(async () => Buffer.from("schedule")) }));
 vi.mock("../src/service/auctioneerSpecSheetPdfService.js", () => ({ generateAuctioneerSpecSheetPdfFromReport: vi.fn(async () => Buffer.from("pdf")) }));
 vi.mock("../src/service/auctioneerSpecSheetDocxService.js", () => ({ generateAuctioneerSpecSheetDocxFromReport: vi.fn(async () => Buffer.from("docx")) }));
-vi.mock("../src/jobs/assetReportJob/imagesZip.js", () => ({ generateImagesZip: vi.fn(async () => Buffer.from("zip")) }));
+vi.mock("../src/jobs/assetReportJob/imagesZip.js", () => ({ uploadImagesZip: vi.fn(async () => undefined) }));
 vi.mock("../src/utils/sendVerificationEmail.js", () => ({ sendEmail: vi.fn(async () => {}) }));
 vi.mock("../src/service/notificationService.js", () => ({ notifyUser: vi.fn(async () => {}) }));
 vi.mock("../src/service/auctionsoftLotListingPush.js", () => ({ pushAuctionsoftLotListingIfReady: vi.fn(async () => {}) }));
@@ -193,7 +193,7 @@ describe("Lot Listing initial-job watermark orchestration", () => {
         const input = { listingId: String(stored._id), generationToken: token,
           user: { id: String(stored.user), email: "reviewed-specs@example.test" }, previewDataSnapshot: snapshot };
         if (round === 1) {
-          vi.mocked(generateImagesZip).mockRejectedValueOnce(new Error("Fixture archive interruption"));
+          vi.mocked(uploadImagesZip).mockRejectedValueOnce(new Error("Fixture archive interruption"));
           await expect(runRegenerateLotListingJob(input)).rejects.toThrow("Fixture archive interruption");
           await LotListing.updateOne({ _id: stored._id }, { $set: { job_status: "queued", status: "processing" } });
         }
@@ -261,7 +261,7 @@ describe("Lot Listing initial-job watermark orchestration", () => {
     expect(stored.videoUrls).toHaveLength(1);
     expect(stored.preview_data.videoUrls).toEqual(stored.videoUrls);
     expect(stored.preview_data.lots[0].video_urls).toEqual(stored.videoUrls);
-    expect(vi.mocked(generateImagesZip).mock.calls.at(-1)?.[2]?.rawFiles).toEqual([
+    expect(vi.mocked(uploadImagesZip).mock.calls.at(-1)?.[4]?.rawFiles).toEqual([
       { url: stored.videoUrls[0], filename: expect.stringMatching(/Lot-001_Video-001_.*\.mp4$/) },
     ]);
     const uploadedClips = vi.mocked(uploadBufferToR2).mock.calls.filter(([, mime]) => mime === "video/mp4");
@@ -272,7 +272,7 @@ describe("Lot Listing initial-job watermark orchestration", () => {
     vi.clearAllMocks();
     await runRegenerateLotListingJob({ listingId: String(stored._id), generationToken: token,
       user: { id: String(stored.user), email: "video@example.test" }, previewDataSnapshot: stored.preview_data });
-    expect(vi.mocked(generateImagesZip).mock.calls.at(-1)?.[2]?.rawFiles?.map((entry) => entry.url)).toEqual(stored.videoUrls);
+    expect(vi.mocked(uploadImagesZip).mock.calls.at(-1)?.[4]?.rawFiles?.map((entry) => entry.url)).toEqual(stored.videoUrls);
     expect(vi.mocked(uploadBufferToR2).mock.calls.every(([, mime]) => !/^(image|video)\//.test(mime))).toBe(true);
     expect(analyzeAssetImages).not.toHaveBeenCalled();
     expect((await LotListing.findById(stored._id).lean())?.videoUrls).toEqual(stored.videoUrls);
@@ -330,7 +330,7 @@ describe("Lot Listing initial-job watermark orchestration", () => {
   it.each([undefined, "00730A"])("keeps allocated or manually edited numbers after an initial artifact failure and retry (%s)", async (manualNumber) => {
     vi.mocked(detectBundleLotNumbersFromPhotos).mockResolvedValue(new Map([[0, null]]));
     const jobInput = await importedInput();
-    vi.mocked(generateImagesZip).mockRejectedValueOnce(new Error("Interrupted initial artifact generation"));
+    vi.mocked(uploadImagesZip).mockRejectedValueOnce(new Error("Interrupted initial artifact generation"));
     await expect(runLotListingJob(jobInput)).rejects.toThrow("Interrupted initial artifact generation");
     const failed: any = await LotListing.findById(jobInput.listingId).lean();
     expect(failed.preview_data.lots[0].lot_number).toBe("13");
@@ -377,7 +377,7 @@ describe("Lot Listing initial-job watermark orchestration", () => {
     expect(stored.preview_data.lots[0]).toMatchObject({ image_urls: urls.slice(0, 2), image_indexes: [0, 1], extra_image_urls: urls.slice(2), extra_image_indexes: [2], cover_index: 1 });
     expect(stored.status).toBe("preview");
     expect(stored.job_status).toBe("done");
-    expect(generateImagesZip).toHaveBeenCalledWith(expect.arrayContaining(urls), expect.anything(), expect.objectContaining({ watermark: false }));
+    expect(uploadImagesZip).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.arrayContaining(urls), expect.anything(), expect.objectContaining({ watermark: false }));
   });
 
   it("retains explicit opt-in, stamps each newly prepared photo once, and does not stamp again for ZIP", async () => {
@@ -390,7 +390,7 @@ describe("Lot Listing initial-job watermark orchestration", () => {
     expect(stored.watermark_images).toBe(true);
     expect(stored.preview_data.watermark_images).toBe(true);
     expect(stored.imageUrls).toHaveLength(3);
-    expect(generateImagesZip).toHaveBeenCalledWith(expect.arrayContaining(stored.imageUrls), expect.anything(), expect.objectContaining({ watermark: false }));
+    expect(uploadImagesZip).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.arrayContaining(stored.imageUrls), expect.anything(), expect.objectContaining({ watermark: false }));
   });
 
   it.each([undefined, "approved", "pending_approval"])("publishes and auto-releases saved edits with target %s, without photo reuploads", async (target) => {
@@ -504,7 +504,7 @@ describe("Lot Listing initial-job watermark orchestration", () => {
       generation_progress: { previousStatus: "approved" },
       release_status: "pending_release",
     } });
-    vi.mocked(generateImagesZip).mockRejectedValueOnce(new Error("Photo archive could not be generated"));
+    vi.mocked(uploadImagesZip).mockRejectedValueOnce(new Error("Photo archive could not be generated"));
     const input = { listingId: String(stored._id), generationToken: token,
       user: { id: String(stored.user), email: "regeneration@example.test" }, previewDataSnapshot: stored.preview_data };
     await expect(runRegenerateLotListingJob(input)).rejects.toThrow("Photo archive could not be generated");

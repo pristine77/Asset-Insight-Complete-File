@@ -6,12 +6,12 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import InputsHistoryModal from "./InputsHistoryModal";
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), delete: vi.fn(), localDelete: vi.fn(), smartDelete: vi.fn(), error: vi.fn(), success: vi.fn(), userId: "user-1" }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), delete: vi.fn(), localList: vi.fn(), localDelete: vi.fn(), smartDelete: vi.fn(), savedList: vi.fn(), savedDelete: vi.fn(), error: vi.fn(), success: vi.fn(), userId: "user-1" }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock("@/context/AuthContext", () => ({ useAuthContext: () => ({ user: { _id: mocks.userId } }) }));
 vi.mock("@/components/forms/drafts/storage", () => ({
   deleteScopedDraft: mocks.localDelete,
-  listScopedDrafts: vi.fn(async () => []),
+  listScopedDrafts: mocks.localList,
 }));
 vi.mock("@/components/forms/smartUpload/storage", () => ({ deleteSmartUploadDraft: mocks.smartDelete }));
 vi.mock("@/services/reportDrafts", () => ({
@@ -19,8 +19,8 @@ vi.mock("@/services/reportDrafts", () => ({
   draftKindForRecord: (draft: any) => (draft.type === "lotListing" ? "lot-listing" : "asset"),
 }));
 vi.mock("@/services/reportFormNavigation", () => ({ navigateToReportForm: vi.fn() }));
-vi.mock("@/services/savedInputs", () => ({ SavedInputService: { getAll: vi.fn(async () => []) } }));
-vi.mock("@/components/ui/toast", () => ({ toast: { error: mocks.error, success: mocks.success, info: vi.fn() } }));
+vi.mock("@/services/savedInputs", () => ({ SavedInputService: { getAll: mocks.savedList, delete: mocks.savedDelete } }));
+vi.mock("@/components/ui/toast", () => ({ toast: { error: mocks.error, success: mocks.success } }));
 
 const base = {
   user: "user-1", type: "asset", storageMode: "r2_media", revision: 3, contractNo: "95200", formData: {},
@@ -31,24 +31,43 @@ describe("Drafts window", () => {
   beforeEach(() => {
     for (const value of Object.values(mocks)) if (typeof value === "function") value.mockReset();
     mocks.userId = "user-1";
+    mocks.localList.mockResolvedValue([]);
+    mocks.localDelete.mockResolvedValue(true);
+    mocks.savedList.mockResolvedValue([]);
+    mocks.savedDelete.mockResolvedValue(undefined);
     vi.spyOn(window, "confirm").mockReturnValue(true);
   });
 
   const draft = { ...base, _id: "kept", clientDraftId: "kept", discardRevision: "a".repeat(64) };
 
-  it("discards the displayed snapshot and clears local copies only after confirmation", async () => {
+  const localMirror = (record: typeof draft, revision = record.revision) => ({
+    userId: record.user,
+    kind: "asset",
+    scopeId: record.clientDraftId,
+    revision,
+    savedAt: record.updatedAt,
+    contractNo: record.contractNo,
+    lotCount: record.lots.length,
+    mediaCount: record.media.length,
+  });
+
+  it("discards the selected cloud snapshot and preserves the separate browser copy", async () => {
     mocks.list.mockResolvedValue([draft]);
+    const snapshot = localMirror(draft);
+    mocks.localList.mockResolvedValue([snapshot]);
     let done!: () => void;
     mocks.delete.mockReturnValue(new Promise<void>((resolve) => { done = resolve; }));
     render(<InputsHistoryModal isOpen onClose={vi.fn()} onLoadInput={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Delete 95200" }));
+    const cloudList = await screen.findByRole("list", { name: "Report drafts" });
+    fireEvent.click(within(cloudList).getByRole("button", { name: "Delete 95200" }));
     expect(mocks.delete).toHaveBeenCalledExactlyOnceWith("kept", draft.discardRevision);
     expect(mocks.localDelete).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Delete 95200" })).toBeInTheDocument();
+    expect(within(cloudList).getByRole("button", { name: "Delete 95200" })).toBeInTheDocument();
     done();
-    await waitFor(() => expect(mocks.localDelete).toHaveBeenCalledExactlyOnceWith("user-1", "asset", "kept"));
-    expect(mocks.smartDelete).toHaveBeenCalledExactlyOnceWith("user-1", "asset", "kept");
-    expect(screen.queryByRole("button", { name: "Delete 95200" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Report drafts" })).not.toBeInTheDocument());
+    expect(screen.getByRole("list", { name: "Local drafts" })).toBeInTheDocument();
+    expect(mocks.localDelete).not.toHaveBeenCalled();
+    expect(mocks.smartDelete).not.toHaveBeenCalled();
   });
 
   it.each(["conflict", "uncertain"])("keeps the row and local photos on %s without fetching a newer token", async (failure) => {
@@ -95,7 +114,7 @@ describe("Drafts window", () => {
     await waitFor(() => expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Deleted 2 drafts"));
     expect(mocks.delete).toHaveBeenNthCalledWith(1, "kept", draft.discardRevision);
     expect(mocks.delete).toHaveBeenNthCalledWith(2, "second", second.discardRevision);
-    expect(mocks.localDelete).toHaveBeenCalledTimes(2);
+    expect(mocks.localDelete).not.toHaveBeenCalled();
     expect(screen.queryByRole("list", { name: "Report drafts" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Delete \d+ selected/ })).not.toBeInTheDocument();
   });
@@ -115,7 +134,7 @@ describe("Drafts window", () => {
     expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Deleted 1 draft");
     expect(screen.getByRole("checkbox", { name: "Select 95200" })).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Select 95201" })).not.toBeInTheDocument();
-    expect(mocks.localDelete).toHaveBeenCalledExactlyOnceWith("user-1", "asset", "second");
+    expect(mocks.localDelete).not.toHaveBeenCalled();
   });
 
   it("pages long lists ten at a time and keeps selections across pages", async () => {
@@ -145,6 +164,62 @@ describe("Drafts window", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous page" }));
     fireEvent.click(screen.getByRole("button", { name: "Previous page" }));
     expect(screen.getByRole("checkbox", { name: "Select 96000" })).toBeChecked();
+  });
+
+  it("keeps selections bound to the current account and ignores late draft listings", async () => {
+    const props = { isOpen: true, onClose: vi.fn(), onLoadInput: vi.fn() };
+    let finishOldList!: (rows: [typeof draft]) => void;
+    mocks.list.mockReturnValueOnce(new Promise((resolve) => { finishOldList = resolve; }));
+    const nextOwner = { ...second, user: "user-2" };
+    mocks.list.mockResolvedValueOnce([nextOwner, draft]);
+    const view = render(<InputsHistoryModal {...props} />);
+    mocks.userId = "user-2";
+    view.rerender(<InputsHistoryModal {...props} />);
+    await screen.findByRole("button", { name: "Delete 95201" });
+    finishOldList([draft]);
+    fireEvent.click(screen.getByRole("button", { name: "Select drafts" }));
+    expect(screen.queryByRole("checkbox", { name: "Select 95200" })).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Select 95201" })).not.toBeChecked();
+  });
+
+  it("stops a bulk deletion when the account changes during its first discard", async () => {
+    mocks.list.mockResolvedValueOnce([draft, second]).mockResolvedValueOnce([]);
+    let finishFirst!: () => void;
+    mocks.delete.mockReturnValueOnce(new Promise<void>((resolve) => { finishFirst = resolve; }));
+    const props = { isOpen: true, onClose: vi.fn(), onLoadInput: vi.fn() };
+    const view = render(<InputsHistoryModal {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select drafts" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 selected" }));
+    expect(screen.getByRole("button", { name: "Close drafts" })).toBeDisabled();
+    mocks.userId = "user-2";
+    view.rerender(<InputsHistoryModal {...props} />);
+    finishFirst();
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+    expect(mocks.delete).toHaveBeenCalledExactlyOnceWith("kept", draft.discardRevision);
+    expect(mocks.success).not.toHaveBeenCalled();
+  });
+
+  it("keeps a changed browser draft selected and counts only confirmed account deletions", async () => {
+    const browserCopy = localMirror(draft);
+    mocks.list.mockResolvedValue([draft]);
+    mocks.localList.mockResolvedValue([browserCopy]);
+    mocks.delete.mockResolvedValue(undefined);
+    mocks.localDelete.mockResolvedValue(false);
+    mocks.savedList.mockResolvedValue([{ _id: "legacy", user: "user-1", name: "Legacy", formType: "asset", formData: {}, updatedAt: base.updatedAt }]);
+    render(<InputsHistoryModal isOpen onClose={vi.fn()} onLoadInput={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select drafts" }));
+    expect(screen.queryByRole("checkbox", { name: "Select Legacy" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 selected" }));
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledExactlyOnceWith("Deleted 1 draft"));
+    expect(mocks.error.mock.calls[0][0]).toContain("1 draft could not be deleted");
+    expect(screen.getByRole("checkbox", { name: "Select browser draft 95200" })).toBeChecked();
+    expect(mocks.localDelete).toHaveBeenCalledExactlyOnceWith("user-1", "asset", "kept", { expected: browserCopy, isCurrent: expect.any(Function) });
+    expect(mocks.savedDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete Legacy" }));
+    await waitFor(() => expect(mocks.savedDelete).toHaveBeenCalledExactlyOnceWith("legacy", expect.objectContaining({ revision: expect.any(Number) })));
   });
 
   it("notes a kept draft whose report stopped, and leaves ordinary drafts plain", async () => {

@@ -1,5 +1,5 @@
 import { getCanonicalLotListingPreview } from "./reportPreviewAvailability.js";
-import { countReportVideos } from "./reportVideoCount.js";
+import { countDistinctVideoUrls } from "./reportVideoCounts.js";
 
 /** Read-only queue DTO. Editors still fetch their complete owner-bound report.
  * Never send every photo, valuation/comparable or condition report on a poll. */
@@ -16,9 +16,7 @@ export function previewQueueSummary(report: any, kind: string) {
   }
   row.lot_count = Array.isArray(lots) ? lots.length : 0;
   row.image_count = Array.isArray(report.imageUrls) ? report.imageUrls.length : 0;
-  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
-  // Counted over the same lots as lot_count, each clip once (reportVideoCount.ts).
-  row.video_count = countReportVideos(report, Array.isArray(lots) ? lots : []);
+  row.video_count = Array.isArray(lots) ? countDistinctVideoUrls(lots.map((lot) => lot?.video_urls)) : 0;
   row.merged_source_count = report.merged_from_report_ids?.length || 0;
   const thumbnail = (Array.isArray(report.imageUrls) ? report.imageUrls : []).find((url: unknown) => typeof url === "string" && url.length > 0);
   row.thumbnail_url = thumbnail || null;

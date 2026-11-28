@@ -14,11 +14,11 @@ import {
   queuePreviewFilesJob,
 } from "../jobs/assetReportJob.js";
 import { calculateAssetLotsTotalValue } from "../utils/assetTotalValue.js";
+import { countDistinctVideoUrls } from "../utils/reportVideoCounts.js";
 import { assignSequentialMergedLotNumbers } from "../utils/mergedAssetLotNumbers.js";
 import { buildOrderedLotImageZipEntries } from "../jobs/assetReportJob/imageNaming.js";
 import { enforceLotsDamageAnalysisPolicy } from "../utils/lotDamagePolicy.js";
 import { LARGE_ASSET_MERGE_MAX_IMAGES, LARGE_ASSET_MERGE_MAX_LOTS } from "../utils/largeAssetMergeLots.js";
-import { countReportVideos } from "../utils/reportVideoCount.js";
 import {
   createAssetPreviewFilesGenerationToken,
   reconcileAssetPreviewFilesQueueFailure,
@@ -228,9 +228,8 @@ function candidateDto(report: any, anchorId: string, activeReportIds: Set<string
           : 0;
       return count + mainCount + extraCount;
     }, 0),
-    // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
-    // Same lots as lotCount; each clip counted once (reportVideoCount.ts).
-    videoCount: countReportVideos(report, lots),
+    // The merge retains trusted report clips, including unassigned originals.
+    videoCount: countDistinctVideoUrls([report.videoUrls]),
     thumbnailUrl: firstLotImage(report),
     isMergedReport: report?.is_merged_report === true,
     owner: {

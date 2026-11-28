@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { advanceAuthSession } from "@/lib/auth-storage";
 import AuctioneerContinueAction, { closeLottingQuestion } from "./AuctioneerContinueAction";
 
 describe("imported lot creation actions", () => {
@@ -64,6 +65,33 @@ describe("Create Lot & Close asks first", () => {
     // Implicit submission clicks the form's submit button, which asks.
     fireEvent.click(screen.getByRole("button", { name: "Create Lot & Close" }));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("drops approval from the previous account session", () => {
+    const { close } = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Create Lot & Close" }));
+    advanceAuthSession();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, Create Lot & Close" }));
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("cannot submit or continue while confirmation is open and the form becomes busy", () => {
+    const close = vi.fn();
+    const renderForm = (disabled: boolean) => (
+      <form onSubmit={(event) => { event.preventDefault(); close(); }}>
+        <AuctioneerContinueAction disabled={disabled} onClick={vi.fn()} />
+      </form>
+    );
+    const { rerender } = render(renderForm(false));
+    fireEvent.click(screen.getByRole("button", { name: "Create Lot & Close" }));
+    expect(screen.getByRole("button", { name: "No, keep lotting" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Create Lot & Continue" })).toBeDisabled();
+    rerender(renderForm(true));
+    const confirm = screen.getByRole("button", { name: "Yes, Create Lot & Close" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
     expect(close).not.toHaveBeenCalled();
   });
 

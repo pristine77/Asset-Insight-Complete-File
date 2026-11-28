@@ -40,7 +40,9 @@ class CameraViewportLayout @JvmOverloads constructor(context: Context, attrs: At
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == display?.displayId) post { followPhoneRotation() }
+            if (displayId == display?.displayId) post {
+                if (isAttachedToWindow) followPhoneRotation()
+            }
         }
     }
 
@@ -71,10 +73,7 @@ class CameraViewportLayout @JvmOverloads constructor(context: Context, attrs: At
 
     private fun followPhoneRotation() {
         if (!landscape) return
-        val onLeft = display?.rotation == Surface.ROTATION_270
-        if (onLeft == railOnLeft) return
-        railOnLeft = onLeft
-        placeRail(onLeft)
+        placeRail(display?.rotation == Surface.ROTATION_270)
     }
 
     /**
@@ -85,6 +84,8 @@ class CameraViewportLayout @JvmOverloads constructor(context: Context, attrs: At
      * camera cutout; a left-side one is this layout's padding.
      */
     private fun placeRail(onLeft: Boolean) {
+        if (onLeft == railOnLeft) return
+        railOnLeft = onLeft
         val rail = findViewById<View>(R.id.bottomPanel)
         edit(rail) {
             if (onLeft) { endToEnd = ConstraintParams.UNSET; startToStart = ConstraintParams.PARENT_ID }

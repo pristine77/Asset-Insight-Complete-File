@@ -114,6 +114,24 @@ describe("scoped v2 form drafts", () => {
 });
 
 describe("scoped v3 IndexedDB drafts", () => {
+  it("deletes only the selected local snapshot and keeps newer media or a stale account intact", async () => {
+    const userId = "explicit-local-discard-owner";
+    const scopeId = "explicit-local-discard";
+    const first = { version: 3, kind: "asset" as const, userId, revision: 3, savedAt: "2026-11-25T00:00:00.000Z", lots: [{ files: [new File(["old"], "old.jpg")] }] };
+    await saveScopedDraft(first, scopeId);
+    const [displayed] = await listScopedDrafts(userId, { includeScoped: true });
+    const newer = { ...first, revision: 4, savedAt: "2026-11-25T01:00:00.000Z", lots: [{ files: [new File(["new"], "new.jpg")] }] };
+    await saveScopedDraft(newer, scopeId);
+    expect(await deleteScopedDraft(userId, "asset", scopeId, { expected: displayed, isCurrent: () => true })).toBe(false);
+    const preserved = await loadScopedDraft<typeof newer>(userId, "asset", scopeId);
+    expect(preserved?.envelope.lots[0].files[0].name).toBe("new.jpg");
+    expect(preserved?.missingMediaCount).toBe(0);
+    expect(await deleteScopedDraft(userId, "asset", scopeId, { expected: newer, isCurrent: () => false })).toBe(false);
+    expect(await hasScopedDraft(userId, "asset", scopeId)).toBe(true);
+    expect(await deleteScopedDraft(userId, "asset", scopeId, { expected: newer, isCurrent: () => true })).toBe(true);
+    expect(await hasScopedDraft(userId, "asset", scopeId)).toBe(false);
+  });
+
   it("lists ordinary draft metadata without exposing another user's drafts", async () => {
     const userId = "draft-list-user";
     const otherUserId = "draft-list-other-user";

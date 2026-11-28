@@ -167,10 +167,10 @@ export function isPreviewLotVideoAsset(asset: {
   uri?: string | null;
 }): boolean {
   const mime = String(asset.mimeType || '').toLowerCase();
-  if (['video/mp4', 'video/quicktime', 'video/x-m4v'].includes(mime)) return true;
-  if (mime && !mime.startsWith('video/')) return false;
   if (asset.type && asset.type !== 'video') return false;
-  return /\.(mp4|m4v|mov)$/i.test(String(asset.fileName || asset.uri || '').split('?')[0]);
+  if (['video/mp4', 'video/quicktime', 'video/x-m4v'].includes(mime)) return true;
+  if (mime && mime !== 'application/octet-stream' && !mime.startsWith('video/')) return false;
+  return /\.(mp4|m4v|mov)$/i.test(String(asset.fileName || asset.uri || '').split(/[?#]/)[0]);
 }
 
 class LotListingService {
@@ -424,7 +424,9 @@ class LotListingService {
       formData.append("videos", {
         uri: video.uri,
         name,
-        type: video.type || (/\.mov$/i.test(name) ? "video/quicktime" : "video/mp4"),
+        type: video.type && video.type.toLowerCase() !== "application/octet-stream"
+          ? video.type
+          : /\.mov$/i.test(name) ? "video/quicktime" : "video/mp4",
       } as any);
     });
     if (previewData) {
@@ -438,6 +440,7 @@ class LotListingService {
         headers: { "Content-Type": "multipart/form-data" },
         // A large video on mobile data can take far longer than a photo.
         timeout: 30 * 60 * 1000,
+        skipAuthRefreshReplay: true,
         onUploadProgress: (progressEvent: any) => {
           if (onUploadProgress && progressEvent.total) {
             onUploadProgress(Math.min(100, Math.round((progressEvent.loaded * 100) / progressEvent.total)));
@@ -460,7 +463,8 @@ class LotListingService {
   ): Promise<any> {
     const response = await api.post(
       `${API_ENDPOINTS.GET_LOT_LISTINGS}/${reportId}/preview/lots/${encodeURIComponent(String(lotKey))}/videos/remove`,
-      { url, ...(previewData ? { preview_data: previewData } : {}) }
+      { url, ...(previewData ? { preview_data: previewData } : {}) },
+      { skipAuthRefreshReplay: true }
     );
     return response.data;
   }

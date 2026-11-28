@@ -21,6 +21,7 @@ import NetInfo from '@react-native-community/netinfo';
 import { getSubmissionError } from '../../services/connectivityService';
 import { proposalItemLotId } from './proposalListPolicy';
 import { CLOSE_LOTTING_CONFIRM, CLOSE_LOTTING_TITLE } from './confirmCloseLotting';
+import { invalidateAuthOperations } from '../../services/authSessionOperation';
 /*
  * Create Lot & Close asks "Finished lotting this contract?" first (owner,
  * 2026-11-27; confirmCloseLotting). These tests are about what Close then
@@ -1596,6 +1597,22 @@ describe.each(['asset', 'lotListing'] as const)('%s Schedule A item choice', typ
   }
   const radio = (name: string) => screen.getByRole('radio', { name });
   const sent = () => jest.mocked(upload).mock.calls[0][0];
+
+  it.each(['cancel', 'account change', 'form close'])('keeps the draft and blocks a stale Close prompt after %s', async (change) => {
+    await mount(unknownSetup());
+    await fireEvent.press(radio('Misc Shop Tools'));
+    jest.mocked(Alert.alert).mockImplementation(() => undefined);
+    await fireEvent.press(screen.getByRole('button', { name: 'Create Lot & Close' }));
+    const answers = jest.mocked(Alert.alert).mock.calls.find(call => call[0] === CLOSE_LOTTING_TITLE)?.[2];
+    const confirm = answers?.find(button => button.text === CLOSE_LOTTING_CONFIRM)?.onPress;
+    expect(confirm).toBeDefined();
+    expect(upload).not.toHaveBeenCalled();
+    if (change === 'cancel') answers?.find(button => button.style === 'cancel')?.onPress?.();
+    if (change === 'account change') invalidateAuthOperations();
+    if (change === 'form close') await cleanup();
+    await act(async () => { confirm?.(); });
+    expect(upload).not.toHaveBeenCalled();
+  });
 
   it('blocks Create Lot & Close until an item is chosen, then sends it on every lot and saves it in the draft', async () => {
     await mount(unknownSetup());

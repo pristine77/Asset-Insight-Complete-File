@@ -14,6 +14,7 @@ import {
   submitLotListingForApproval,
   resubmitLotListing,
   uploadLotListingPreviewLotImages,
+  admitLotListingPreviewVideoUpload,
   uploadLotListingPreviewLotVideos,
   removeLotListingPreviewLotVideo,
 } from "../controller/lotListing.controller.js";
@@ -66,7 +67,7 @@ router.get("/:id/submitted-preview", protect, getLotListingSubmittedPreview);
 router.put("/:id/preview", protect, updateLotListingPreview);
 router.post("/:id/preview/lots/:lotKey/images", protect, uploadMiddleware, uploadLotListingPreviewLotImages);
 // MP4/MOV only, size-limited; listed like camera clips (utils/previewLotVideoUpload.ts).
-router.post("/:id/preview/lots/:lotKey/videos", protect, previewLotVideoUploadMiddleware, uploadLotListingPreviewLotVideos);
+router.post("/:id/preview/lots/:lotKey/videos", protect, admitLotListingPreviewVideoUpload, previewLotVideoUploadMiddleware, uploadLotListingPreviewLotVideos);
 // JSON { url, preview_data }: takes one video off the lot (the stored file is kept).
 router.post("/:id/preview/lots/:lotKey/videos/remove", protect, removeLotListingPreviewLotVideo);
 router.post("/:id/preview/spec-pdf", protect, refreshLotListingSpecPdf);

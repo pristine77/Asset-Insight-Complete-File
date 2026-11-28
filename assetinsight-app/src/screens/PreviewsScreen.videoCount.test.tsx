@@ -37,7 +37,7 @@ beforeEach(() => {
 
 it('names the videos, and 0 videos when there are none', async () => {
   jest.mocked(reportDraftService.list).mockResolvedValue([
-    draft('with-video', 'With video', [media('main', 'image/jpeg'), media('extra', 'image/jpeg'), media('video', 'video/mp4')]),
+    draft('with-video', 'With video', [media('main', 'image/jpeg'), media('extra', 'image/jpeg'), media('main', 'video/mp4')]),
     draft('no-video', 'No video', [media('main', 'image/jpeg')]),
   ] as any);
   await render(<ThemeProvider><PreviewsScreen {...props} /></ThemeProvider>);

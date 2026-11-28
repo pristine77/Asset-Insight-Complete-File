@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import LotListing from "../models/lotListing.model.js";
 import {
   copyR2Object,
@@ -13,6 +14,11 @@ export type LotListingArtifactBuffer = {
   buffer: Buffer;
   contentType: string;
   key: string;
+};
+
+export type LotListingArtifact = LotListingArtifactBuffer | {
+  key: string;
+  streamArchive: (bucket: string, key: string, signal?: AbortSignal) => Promise<void>;
 };
 
 export type LotListingArtifactPublicationResult =
@@ -61,14 +67,11 @@ export function isLotListingArtifactPublicationLive(
   );
 }
 
-function sleep(milliseconds: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
-}
-
 /**
  * Upload complete artifacts to attempt-scoped staging keys, then copy them to
  * immutable attempt-scoped public keys while holding a short report-owned
- * lease. The report's logical generation and execution tokens fence both the
+ * lease. Large ZIPs stream directly to an isolated attempt key. The report's
+ * logical generation and execution tokens fence both the
  * publication claim and final Mongo transition. Only the atomic URL update
  * exposes a completed set, so an expired worker cannot replace the winner.
  */
@@ -77,7 +80,8 @@ export async function stageAndPublishLotListingArtifacts(input: {
   generationToken: string;
   executionToken?: string;
   assertOwned?: () => Promise<void>;
-  artifacts: LotListingArtifactBuffer[];
+  signal?: AbortSignal;
+  artifacts: LotListingArtifact[];
   finalizeSet: Record<string, unknown>;
   finalizeUnset?: string[];
   claimFilter?: Record<string, unknown>;
@@ -93,28 +97,34 @@ export async function stageAndPublishLotListingArtifacts(input: {
   }
 
   const stagingPrefix = `lot-listings/.staging/${reportId}/${generationToken}/${crypto.randomUUID()}`;
-  const staged = input.artifacts.map((artifact, index) => ({
+  const archives = input.artifacts.filter((artifact) => "streamArchive" in artifact);
+  const staged = input.artifacts.filter((artifact) => "buffer" in artifact).map((artifact, index) => ({
     ...artifact,
     stagingKey: `${stagingPrefix}/${index}-${artifact.key.split("/").pop()}`,
   }));
 
   const publicationToken = crypto.randomUUID();
-  const waitDeadline = Date.now() + Math.max(0, input.waitForPublishLeaseMs || 0);
   let claimed: any = null;
-  try {
+  let publicationMayBeCommitted = false;
+  const stop = new AbortController();
+  const signal = input.signal ? AbortSignal.any([input.signal, stop.signal]) : stop.signal;
+  const assertActive = async () => {
+    signal.throwIfAborted();
     await input.assertOwned?.();
-    await Promise.all(
-      staged.map((artifact) =>
-        uploadBufferToR2(
-          artifact.buffer,
-          artifact.contentType,
-          bucket,
-          artifact.stagingKey
-        )
-      )
-    );
-
+    signal.throwIfAborted();
+  };
+  try {
+    await assertActive();
+    const attempts = [
+      ...staged.map((artifact) => uploadBufferToR2(artifact.buffer, artifact.contentType, bucket, artifact.stagingKey)),
+      ...archives.map((artifact) => artifact.streamArchive(bucket, artifact.key, signal)),
+    ];
+    // Wait for every writer before cleaning up. A late sibling can otherwise
+    // finish writing after its staging object has been deleted.
+    await Promise.allSettled(attempts.map((attempt) => attempt.catch((error) => stop.abort(error))));
+    const waitDeadline = Date.now() + Math.max(0, input.waitForPublishLeaseMs || 0);
     while (!claimed) {
+      await assertActive();
       const now = new Date();
       claimed = await LotListing.findOneAndUpdate(
         {
@@ -165,7 +175,7 @@ export async function stageAndPublishLotListingArtifacts(input: {
           new Date(current.artifact_publish_expires_at).getTime() - Date.now()
         );
         if (Date.now() < waitDeadline) {
-          await sleep(Math.min(1_000, retryAfterMs, waitDeadline - Date.now()));
+          await sleep(Math.min(1_000, retryAfterMs, waitDeadline - Date.now()), undefined, { signal });
           continue;
         }
         return {
@@ -182,7 +192,7 @@ export async function stageAndPublishLotListingArtifacts(input: {
     let renewalInFlight: Promise<void> | null = null;
     const renew = async () => {
       if (heartbeatError) throw heartbeatError;
-      await input.assertOwned?.();
+      await assertActive();
       const renewal = await LotListing.updateOne(
         {
           _id: reportId,
@@ -225,7 +235,9 @@ export async function stageAndPublishLotListingArtifacts(input: {
       await renew();
       if (renewalInFlight) await renewalInFlight;
       if (heartbeatError) throw heartbeatError;
+      signal.throwIfAborted();
 
+      publicationMayBeCommitted = true;
       const finalized = await LotListing.findOneAndUpdate(
         {
           _id: reportId,
@@ -252,7 +264,10 @@ export async function stageAndPublishLotListingArtifacts(input: {
         },
         { returnDocument: "after" }
       );
-      if (!finalized) throw new LotListingArtifactPublicationLeaseLostError();
+      if (!finalized) {
+        publicationMayBeCommitted = false;
+        throw new LotListingArtifactPublicationLeaseLostError();
+      }
       return { published: true, listing: finalized };
     } catch (error) {
       await LotListing.updateOne(
@@ -279,16 +294,22 @@ export async function stageAndPublishLotListingArtifacts(input: {
       clearInterval(heartbeat);
     }
   } finally {
+    // An ambiguous Mongo response can follow a successful atomic commit. In
+    // that case the exact published ZIP must survive for the reader/retry.
+    const cleanupKeys = [
+      ...staged.map((artifact) => artifact.stagingKey),
+      ...(!publicationMayBeCommitted ? archives.map((artifact) => artifact.key) : []),
+    ];
     await Promise.all(
-      staged.map((artifact) =>
-        deleteFromR2(bucket, artifact.stagingKey).catch((error) => {
+      cleanupKeys.map((key) =>
+        deleteFromR2(bucket, key).catch((error) => {
           // Attempt-scoped staging bytes are unreachable from the report. A
           // cleanup outage must not turn an atomically published report into a
           // failed queue attempt; lifecycle cleanup can remove the orphan.
           console.warn("[LotListing] Failed to clean artifact staging object", {
             reportId,
             generationToken,
-            stagingKey: artifact.stagingKey,
+            key,
             error: error instanceof Error ? error.message : String(error),
           });
         })

@@ -9,7 +9,7 @@ describe("compact owner preview queue", () => {
       preview_data: { client_name: "Preview owner", lots: Array.from({ length: 25 }, (_, i) => ({ title: "PRIVATE LONG DETAILS", image_urls: images.slice(i * 200, (i + 1) * 200) })) },
       files: {}, preview_files: {}, source_details: { private: "DO NOT SEND" }, activity_outbox: [{ private: "DO NOT SEND" }] };
     const row = previewQueueSummary({ ...raw, ...resolveReportGenerationStateForProfile(kind, raw) }, kind);
-    expect(row).toMatchObject({ _id: raw._id, status: "error", preview_available: true, lot_count: 25, image_count: 5000, thumbnail_url: images[0] });
+    expect(row).toMatchObject({ _id: raw._id, status: "error", preview_available: true, lot_count: 25, image_count: 5000, video_count: 0, thumbnail_url: images[0] });
     expect(row.preview_data.client_name).toBe("Preview owner");
     expect(Buffer.byteLength(JSON.stringify(row))).toBeLessThan(2000);
     expect(JSON.stringify(row)).not.toMatch(/PRIVATE|DO NOT SEND|image_urls|activity_outbox/);
@@ -26,5 +26,21 @@ describe("compact owner preview queue", () => {
   it("does not revive explicitly cleared preview lots from old root data", () => {
     expect(previewQueueSummary({ preview_data: { lots: [] }, lots: [{ title: "old" }] }, "lotListing").lot_count).toBe(0);
     expect(previewQueueSummary({ lots: [{ title: "legacy" }] }, "lotListing").lot_count).toBe(1);
+  });
+  it("counts unique saved clips without returning their URLs or reviving old lot assignments", () => {
+    const clip = "https://example.test/first.mp4";
+    const unassigned = "https://example.test/legacy.mov";
+    const removed = "https://example.test/removed.mp4";
+    const report = {
+      preview_data: { lots: [{ video_urls: [clip, null, " "] }, { video_urls: [` ${clip} `] }], videoUrls: [clip, unassigned] },
+      lots: [{ video_urls: [removed] }],
+      videoUrls: [removed],
+    };
+    const row = previewQueueSummary(report, "lotListing");
+    expect(row.video_count).toBe(1);
+    expect(JSON.stringify(row)).not.toMatch(/\.mp4|\.mov|videoUrls|video_urls/);
+    expect(previewQueueSummary({ ...report, preview_data: { lots: [], videoUrls: [] } }, "lotListing").video_count).toBe(0);
+    expect(previewQueueSummary({ videoUrls: [unassigned, unassigned, "", 2] }, "lotListing").video_count).toBe(0);
+    expect(previewQueueSummary({ lots: [{ video_urls: [clip] }] }, "lotListing").video_count).toBe(1);
   });
 });

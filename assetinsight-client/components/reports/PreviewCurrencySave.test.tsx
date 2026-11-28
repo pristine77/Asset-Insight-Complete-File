@@ -9,13 +9,8 @@ vi.mock("@/services/assets", () => ({
   updatePreviewData: vi.fn(), submitForApproval: vi.fn(), resubmitReport: vi.fn(),
   uploadPreviewLotImages: vi.fn(), refreshAssetSpecPdf: vi.fn(),
 }));
-vi.mock("@/services/lotListing", () => ({
-  // What the preview's add/remove video controls (8f26ae2) take from the service.
-  PREVIEW_LOT_VIDEO_ACCEPT: "video/mp4,video/quicktime,video/x-m4v,.mp4,.m4v,.mov",
-  PREVIEW_LOT_VIDEO_MAX_BYTES: 500 * 1024 * 1024,
-  isPreviewLotVideoFile: vi.fn(() => true),
-  uploadLotListingPreviewLotVideos: vi.fn(),
-  removeLotListingPreviewLotVideo: vi.fn(),
+vi.mock("@/services/lotListing", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/lotListing")>(),
   getLotListingPreview: vi.fn(), getLotListingSubmittedPreview: vi.fn(), updateLotListingPreview: vi.fn(),
   submitLotListingForApproval: vi.fn(), resubmitLotListing: vi.fn(),
   uploadLotListingPreviewLotImages: vi.fn(), refreshLotListingSpecPdf: vi.fn(),

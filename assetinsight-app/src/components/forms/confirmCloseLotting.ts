@@ -3,13 +3,10 @@
  * phone: "anywhere there is 'Create Lot and Close', a pop up says something
  * like Are you sure you have completed Lotting the Contract?").
  *
- * Close ends this lotting session for the contract, so it is asked; Create Lot
- * & Continue is not. Used by the header buttons (AuctioneerFormHeader) and the
- * bottom buttons of the Asset and Lot Listing forms whenever they read
- * "Create Lot & Close" -- not while they read Resume upload, Save or Send. The
- * website asks the same (assetinsight-client AuctioneerContinueAction).
+ * The Asset and Lot Listing forms call this for Create Lot & Close actions.
  */
 import { Alert } from 'react-native';
+import { getAuthOperationEpoch } from '../../services/authSessionOperation';
 
 export const CLOSE_LOTTING_TITLE = 'Finished lotting this contract?';
 export const CLOSE_LOTTING_CONFIRM = 'Yes, Create Lot & Close';
@@ -24,8 +21,15 @@ export function closeLottingQuestion(contractNo?: string | number | null): strin
 
 /** Shows the question; `onConfirm` runs only on Yes. */
 export function confirmCloseLotting(contractNo: string | number | null | undefined, onConfirm: () => void): void {
+  const actorEpoch = getAuthOperationEpoch();
+  let settled = false;
+  const dismiss = () => { settled = true; };
   Alert.alert(CLOSE_LOTTING_TITLE, closeLottingQuestion(contractNo), [
-    { text: CLOSE_LOTTING_CANCEL, style: 'cancel' },
-    { text: CLOSE_LOTTING_CONFIRM, onPress: onConfirm },
-  ], { cancelable: true });
+    { text: CLOSE_LOTTING_CANCEL, style: 'cancel', onPress: dismiss },
+    { text: CLOSE_LOTTING_CONFIRM, onPress: () => {
+      if (settled) return;
+      dismiss();
+      if (getAuthOperationEpoch() === actorEpoch) onConfirm();
+    } },
+  ], { cancelable: true, onDismiss: dismiss });
 }

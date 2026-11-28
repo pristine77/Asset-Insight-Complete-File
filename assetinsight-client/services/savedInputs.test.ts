@@ -1,10 +1,46 @@
 import { describe, expect, it, vi } from "vitest";
 import API from "@/lib/api";
+import { advanceAuthSession, captureAuthSession } from "@/lib/auth-storage";
 import {
   getDraftFileMetadata,
   SavedInputService,
   type DraftImageData,
 } from "./savedInputs";
+
+describe("saved input deletion", () => {
+  it("uses the original account, disables refresh replay, and requires a confirmed response", async () => {
+    const session = captureAuthSession();
+    const remove = vi.spyOn(API, "delete")
+      .mockResolvedValueOnce({ status: 200, data: { message: "Input deleted successfully" } })
+      .mockResolvedValueOnce({ status: 200, data: {} });
+    try {
+      await SavedInputService.delete("saved/id", session);
+      expect(remove).toHaveBeenCalledExactlyOnceWith("/saved-inputs/saved%2Fid", {
+        timeout: 60_000,
+        _retry: true,
+        _authSession: session,
+      });
+      await expect(SavedInputService.delete("saved/id", session)).rejects.toThrow(/could not be confirmed/);
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
+  it("ignores a late success response after the account session changed", async () => {
+    const session = captureAuthSession();
+    let complete!: (response: unknown) => void;
+    const remove = vi.spyOn(API, "delete")
+      .mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+    try {
+      const request = SavedInputService.delete("saved-id", session);
+      advanceAuthSession();
+      complete({ status: 200, data: { message: "Input deleted successfully" } });
+      await expect(request).rejects.toThrow(/account session changed/);
+    } finally {
+      remove.mockRestore();
+    }
+  });
+});
 
 describe("draft media identity", () => {
   it("keeps a stable identity and restores a persisted clientFileId", () => {

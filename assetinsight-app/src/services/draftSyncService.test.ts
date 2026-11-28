@@ -3,7 +3,7 @@ import OfflineQueueService from './offlineQueueService';
 import AutoSaveService, { type OfflineReportDraft } from './autoSaveService';
 import OfflineCaptureStore from './offlineCaptureStore';
 import reportDraftService, { type ReportDraft } from './reportDraftService';
-import DraftSyncService from './draftSyncService';
+import DraftSyncService, { withDraftDiscard } from './draftSyncService';
 
 jest.mock('./autoSaveService', () => ({ __esModule: true, default: {
   markDraftCloudSynced: jest.fn(), markDraftCloudSyncError: jest.fn(), getDraft: jest.fn(),
@@ -33,6 +33,7 @@ function deferred<T>() {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(OfflineCaptureStore.getOwnerId).mockReturnValue('owner-a');
+  jest.mocked(OfflineCaptureStore.getDraft).mockImplementation(async () => draftFor(OfflineCaptureStore.getOwnerId() || 'owner-a'));
   jest.mocked(reportDraftService.upsertFromLocalDraft).mockResolvedValue(cloudFor());
   jest.mocked(AutoSaveService.markDraftCloudSynced).mockResolvedValue(undefined);
   jest.mocked(AutoSaveService.markDraftCloudSyncError).mockResolvedValue(undefined);
@@ -43,6 +44,7 @@ it('only acknowledges the exact source owner, timestamp and local revision', asy
   const wait = deferred<ReportDraft>();
   jest.mocked(reportDraftService.upsertFromLocalDraft).mockReturnValue(wait.promise);
   const sync = DraftSyncService.syncDraft(source);
+  await Promise.resolve();
   source.updatedAt = '2026-10-06T10:01:00.000Z'; source.localRevision = 5;
   wait.resolve(cloudFor());
   expect((await sync).status).toBe('synced');
@@ -56,6 +58,7 @@ it('guards late errors against newer local saves including equal timestamp revis
   const wait = deferred<ReportDraft>();
   jest.mocked(reportDraftService.upsertFromLocalDraft).mockReturnValue(wait.promise);
   const sync = DraftSyncService.syncDraft(source);
+  await Promise.resolve();
   source.localRevision = 5;
   wait.reject(new Error('Incomplete cloud backup; originals retained.'));
   expect((await sync).status).toBe('failed');
@@ -71,9 +74,11 @@ it('coalesces duplicate syncs only inside the same owner and draft', async () =>
   );
   const a = DraftSyncService.syncDraft(draftFor());
   const repeated = DraftSyncService.syncDraft(draftFor());
+  await Promise.resolve();
   expect(reportDraftService.upsertFromLocalDraft).toHaveBeenCalledTimes(1);
   jest.mocked(OfflineCaptureStore.getOwnerId).mockReturnValue('owner-b');
   const b = DraftSyncService.syncDraft(draftFor('owner-b'));
+  await Promise.resolve();
   expect(reportDraftService.upsertFromLocalDraft).toHaveBeenCalledTimes(2);
   ownerA.resolve(cloudFor());
   expect((await a).status).toBe('skipped');
@@ -88,11 +93,31 @@ it.each(['success', 'failure'] as const)('does not save a late %s into a changed
   const wait = deferred<ReportDraft>();
   jest.mocked(reportDraftService.upsertFromLocalDraft).mockReturnValue(wait.promise);
   const syncing = DraftSyncService.syncDraft(draftFor());
+  await Promise.resolve();
   jest.mocked(OfflineCaptureStore.getOwnerId).mockReturnValue('owner-b');
   if (result === 'success') wait.resolve(cloudFor()); else wait.reject(new Error('network'));
   expect((await syncing).status).toBe('skipped');
   expect(AutoSaveService.markDraftCloudSyncError).not.toHaveBeenCalled();
   expect(AutoSaveService.markDraftCloudSynced).not.toHaveBeenCalled();
+});
+
+it('protects in-flight cloud copies, and skips old snapshots after a confirmed discard', async () => {
+  const wait = deferred<ReportDraft>();
+  const draft = draftFor();
+  const discard = jest.fn(async () => {});
+  jest.mocked(reportDraftService.upsertFromLocalDraft).mockReturnValueOnce(wait.promise);
+  const syncing = DraftSyncService.syncDraft(draft);
+  await expect(withDraftDiscard(draft.ownerId!, draft.id, discard)).rejects.toThrow('draft is syncing');
+  expect(discard).not.toHaveBeenCalled();
+  wait.resolve(cloudFor());
+  await syncing;
+
+  await withDraftDiscard(draft.ownerId!, draft.id, async () => {
+    expect(await DraftSyncService.syncDraft(draft)).toEqual({ status: 'skipped' });
+    jest.mocked(OfflineCaptureStore.getDraft).mockResolvedValue({ ...draft, submissionState: 'discarded' });
+  });
+  expect(await DraftSyncService.syncDraft(draft)).toEqual({ status: 'skipped' });
+  expect(reportDraftService.upsertFromLocalDraft).toHaveBeenCalledTimes(1);
 });
 
 it('never syncs offline/manual captures even with Force sync', async () => {

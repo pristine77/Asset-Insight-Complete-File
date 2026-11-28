@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { captureAuthSession, isAuthSessionCurrent, type AuthSessionSnapshot } from "@/lib/auth-storage";
 import { ConfirmDialog, formClassNames, primaryButtonClass, secondaryButtonClass } from "./ui/FormUI";
 
 /**
@@ -27,7 +29,14 @@ export default function AuctioneerContinueAction({
   contractNo?: string | number | null;
 }) {
   const closeButton = useRef<HTMLButtonElement>(null);
-  const [asking, setAsking] = useState(false);
+  const [confirmation, setConfirmation] = useState<AuthSessionSnapshot | null>(null);
+  const cancel = useCallback(() => {
+    setConfirmation(null);
+    closeButton.current?.focus();
+  }, []);
+  const focusCancel = useCallback((dialog: HTMLDivElement | null) => {
+    dialog?.querySelector("[data-keep-lotting]")?.closest("button")?.focus();
+  }, []);
   return (
     <div className="flex w-full flex-wrap items-center justify-end gap-2 border-t border-[var(--app-border)] pt-3">
       <p className="text-xs leading-5 text-[var(--app-text-muted)]">
@@ -46,7 +55,7 @@ export default function AuctioneerContinueAction({
         title="Create this lot and close this form; the auction contract stays open"
         onClick={(event) => {
           event.preventDefault();
-          setAsking(true);
+          if (!disabled && !confirmation) setConfirmation(captureAuthSession());
         }}
       >
         Create Lot &amp; Close
@@ -54,26 +63,33 @@ export default function AuctioneerContinueAction({
       <button
         type="button"
         className={formClassNames(secondaryButtonClass, "w-full sm:w-auto")}
-        disabled={disabled}
+          disabled={disabled || confirmation !== null}
         onClick={onClick}
         title="Create this lot, then open a fresh form for the same contract while processing continues"
       >
         Create Lot &amp; Continue
       </button>
-      <ConfirmDialog
-        open={asking}
-        title={CLOSE_LOTTING_TITLE}
-        description={closeLottingQuestion(contractNo)}
-        confirmLabel="Yes, Create Lot & Close"
-        cancelLabel="No, keep lotting"
-        tone="warning"
-        onConfirm={() => {
-          setAsking(false);
-          const button = closeButton.current;
-          button?.form?.requestSubmit(button);
-        }}
-        onCancel={() => setAsking(false)}
-      />
+      {confirmation && createPortal(
+        <div ref={focusCancel}>
+          <ConfirmDialog
+            open
+            title={CLOSE_LOTTING_TITLE}
+            description={closeLottingQuestion(contractNo)}
+            confirmLabel="Yes, Create Lot & Close"
+            cancelLabel={<span data-keep-lotting>No, keep lotting</span>}
+            tone="warning"
+            confirmDisabled={disabled}
+            onConfirm={() => {
+              cancel();
+              const button = closeButton.current;
+              if (!button || button.disabled || disabled || !isAuthSessionCurrent(confirmation)) return;
+              button.form?.requestSubmit(button);
+            }}
+            onCancel={cancel}
+          />
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

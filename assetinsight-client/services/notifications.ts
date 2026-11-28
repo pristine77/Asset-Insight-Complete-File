@@ -1,4 +1,5 @@
-import API from "@/lib/api";
+import API, { type RetriableAxiosConfig } from "@/lib/api";
+import { captureAuthSession, type AuthSessionSnapshot } from "@/lib/auth-storage";
 
 export type WorkspaceNotification = {
   id: string;
@@ -40,7 +41,11 @@ export const NotificationsService = {
     await API.patch("/notifications/read-all");
   },
 
-  async remove(id: string): Promise<void> {
-    await API.delete(`/notifications/${id}`);
+  async remove(id: string, session: AuthSessionSnapshot = captureAuthSession()): Promise<void> {
+    const config: RetriableAxiosConfig = { _authSession: session };
+    const { data } = await API.delete<{ message?: string }>(`/notifications/${encodeURIComponent(id)}`, config);
+    if (data?.message !== "Notification deleted") {
+      throw new Error("Notification deletion could not be confirmed.");
+    }
   },
 };

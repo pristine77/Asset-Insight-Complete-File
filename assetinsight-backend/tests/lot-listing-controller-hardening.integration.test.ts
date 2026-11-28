@@ -115,6 +115,49 @@ async function createAssignedListing(ownerId: unknown, approverId: unknown) {
 }
 
 describe("Lot Listing controller hardening", () => {
+  it("removes only the persisted lot's clip and keeps it removed after a stale editor saves", async () => {
+    const owner = await createUser("admin");
+    const other = await createUser("admin");
+    const clips = ["https://assetinsight.test/uploads/one.mp4", "https://assetinsight.test/uploads/two.mp4"];
+    const preview = {
+      ...assignedPreviewData(), videoUrls: clips, lots: [
+        { ...assignedPreviewData().lots[0], lot_id: "1", lot_number: "2", video_urls: [clips[0]] },
+        { ...assignedPreviewData().lots[0], lot_id: "2", lot_number: "3", video_urls: [clips[1]] },
+      ],
+    };
+    const listing = await LotListing.create({
+      user: owner._id, contract_no: preview.contract_no, sales_date: new Date(preview.sales_date),
+      location: preview.location, videoUrls: clips, lots: preview.lots, preview_data: preview,
+      status: "preview", job_status: "done",
+    });
+    const endpoint = `/api/lot-listing/${listing._id}/preview`;
+    const remove = `${endpoint}/lots/2/videos/remove`;
+
+    expect((await request(app).post(remove).set(authHeader(String(other._id))).send({ url: clips[1] })).status).toBe(404);
+    const wrongLot = await request(app).post(remove).set(authHeader(String(owner._id))).send({
+      url: clips[0], preview_data: { ...preview, lots: preview.lots.map((lot) => ({ ...lot, video_urls: [clips[0]] })) },
+    });
+    expect(wrongLot.status).toBe(404);
+
+    const removed = await request(app).post(remove).set(authHeader(String(owner._id)))
+      .send({ url: clips[1], preview_data: preview });
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(removed.body.data).toMatchObject({ lotIndex: 1, videoUrls: [clips[0]], added: [clips[1]] });
+
+    const staleSave = await request(app).put(endpoint).set(authHeader(String(owner._id))).send({
+      preview_data: {
+        ...preview, lots: preview.lots.map((lot) => ({ ...lot, title: "Edited title" })),
+      },
+    });
+    expect(staleSave.status, JSON.stringify(staleSave.body)).toBe(200);
+    const saved = await LotListing.findById(listing._id).lean();
+    expect(saved?.videoUrls).toEqual([clips[0]]);
+    expect(saved?.preview_data?.videoUrls).toEqual([clips[0]]);
+    expect(saved?.preview_data?.lots).toMatchObject([
+      { title: "Edited title", video_urls: [clips[0]] }, { title: "Edited title", video_urls: [] },
+    ]);
+  });
+
   it.each(["owner-submit", "owner-resubmit", "assigned-approver"] as const)(
     "%s freezes reviewed spec deletion and edit in the exact generation snapshot", async (workflow) => {
       const owner = await createUser("admin");

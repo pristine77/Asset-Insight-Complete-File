@@ -164,13 +164,15 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
 
   const open = useCallback(
     async (item: AuctioneerIncomingItem, reportType: AuctioneerReportType) => {
+      const owner = OfflineCaptureStore.getOwnerId();
+      const ownsWork = isOwnIncomingWork(item, owner);
       if (
         claimLock.current ||
+        item.status === 'abandoned' ||
         uncertainReopens.current.has(item.contractId) ||
-        (item.status !== 'available' && !isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId()))
+        (item.status !== 'available' && !ownsWork)
       ) return;
       claimLock.current = true;
-      const owner = OfflineCaptureStore.getOwnerId();
       const authEpoch = getAuthOperationEpoch();
       const isCurrent = () =>
         mounted.current &&
@@ -179,7 +181,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       setOpening(item.cycleKey);
       setError('');
       try {
-        const next = item.workItemId
+        const next = ownsWork && item.workItemId
           ? await auctioneerService.getSetup(item.workItemId)
           : await auctioneerService.claim(item.cycleKey, reportType);
         if (!isCurrent()) return;

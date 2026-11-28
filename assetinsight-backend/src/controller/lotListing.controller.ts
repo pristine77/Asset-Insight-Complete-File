@@ -42,6 +42,7 @@ import {
 } from "../utils/previewLotImageUpload.js";
 import {
   appendVideosToPreviewLot,
+  assertSavedPreviewVideoLot,
   collectPreviewVideoUploadFiles,
   removeVideoFromPreviewLot,
 } from "../utils/previewLotVideoUpload.js";
@@ -95,7 +96,7 @@ import {
   matchesLotListingGenerationSnapshot,
   stableLotListingPreviewJson,
 } from "../utils/lotListingGenerationIdentity.js";
-import { buildLotListingPreviewPersistence } from "../utils/lotListingPreviewPersistence.js";
+import { buildLotListingPreviewPersistence, keepSavedLotListingPreviewVideos } from "../utils/lotListingPreviewPersistence.js";
 import {
   acquireReportSubmissionAdmission,
   activeUploadSessionConflict,
@@ -660,7 +661,10 @@ function buildLotListingPreviewDataFromRequest(listing: any, input: any = {}) {
     lots: Array.isArray(rawPreviewData?.lots) ? rawPreviewData.lots : [],
   };
 
-  const lotNumberResult = normalizePreviewLotNumbers(rawPreviewData, existingPreviewData);
+  const lotNumberResult = normalizePreviewLotNumbers(
+    keepSavedLotListingPreviewVideos(rawPreviewData, listing),
+    existingPreviewData
+  );
   if (lotNumberResult.message) {
     return { message: lotNumberResult.message, previousPreviewData: existingPreviewData };
   }
@@ -677,8 +681,8 @@ function buildLotListingPreviewDataFromRequest(listing: any, input: any = {}) {
   };
 }
 
-function applyLotListingPreviewData(listing: any, nextPreviewData: any) {
-  const persistence = buildLotListingPreviewPersistence(nextPreviewData, listing);
+function applyLotListingPreviewData(listing: any, nextPreviewData: any, updatedVideoUrls?: string[]) {
+  const persistence = buildLotListingPreviewPersistence(nextPreviewData, listing, updatedVideoUrls);
   listing.preview_data = persistence.previewData;
   listing.markModified("preview_data");
   for (const [field, value] of Object.entries(persistence.set)) {
@@ -1938,6 +1942,31 @@ export const updateLotListingPreview = async (req: AuthRequest, res: Response) =
   }
 };
 
+function canEditLotListingPreviewMedia(listing: any): boolean {
+  return ["preview", "declined", "pending_approval", "approved"].includes(listing.status) ||
+    hasRecoverableFailedPreview("lotListing", listing);
+}
+
+export const admitLotListingPreviewVideoUpload = async (req: AuthRequest, res: Response, next: () => void) => {
+  try {
+    const { id } = req.params;
+    const listing = typeof id === "string" && /^[a-f0-9]{24}$/i.test(id)
+      ? await LotListing.findOne({ _id: id as any, user: req.userId as any })
+      : null;
+    if (!listing) return res.status(404).json({ message: "Lot listing not found" });
+    if (!canEditLotListingPreviewMedia(listing)) {
+      return res.status(400).json({ message: "Cannot update preview in current status" });
+    }
+    if (isLotListingGenerationActive(listing)) {
+      return res.status(400).json({ message: "This report is already generating files and cannot be edited right now." });
+    }
+    return next();
+  } catch (error) {
+    console.error("Error authorizing preview video upload:", error);
+    return res.status(500).json({ message: "Unable to authorize preview video upload." });
+  }
+};
+
 /**
  * Adds photos or videos to one lot of a saved preview. Videos (2026-11-27)
  * follow the photo path exactly - same checks, save and regeneration - and are
@@ -1977,7 +2006,7 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
       return res.status(404).json({ message: "Lot listing not found" });
     }
 
-    if (!["preview", "declined", "pending_approval", "approved"].includes(listing.status) && !hasRecoverableFailedPreview("lotListing", listing)) {
+    if (!canEditLotListingPreviewMedia(listing)) {
       await cleanupMulterFiles(uploadedFiles);
       return res.status(400).json({ message: "Cannot update preview in current status" });
     }
@@ -2003,9 +2032,17 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
       previewData: previewBuild.data,
       previousPreviewData: previewBuild.previousPreviewData,
     });
+    if (media !== "images") {
+      assertSavedPreviewVideoLot(
+        getCanonicalLotListingPreview(listing) || { lots: listing.lots },
+        candidatePreviewData,
+        lotKey || ""
+      );
+    }
 
     let appendResult: { previewData: any; added: unknown[]; duplicatesSkipped: number; lotIndex: number };
-    let applyReportMediaList: () => void;
+    let updatedImageUrls: string[] | undefined;
+    let updatedVideoUrls: string[] | undefined;
     if (media === "images") {
       const imageResult = await appendImagesToPreviewLot({
         kind: "lot-listing",
@@ -2020,10 +2057,7 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
         ),
       });
       appendResult = imageResult;
-      applyReportMediaList = () => {
-        listing.imageUrls = imageResult.imageUrls;
-        listing.markModified("imageUrls");
-      };
+      updatedImageUrls = imageResult.imageUrls;
     } else if (media === "remove-video") {
       const removal = removeVideoFromPreviewLot({
         previewData: candidatePreviewData,
@@ -2033,10 +2067,7 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
       });
       // One removal is one change, like one added file.
       appendResult = { previewData: removal.previewData, added: [removal.removed], duplicatesSkipped: 0, lotIndex: removal.lotIndex };
-      applyReportMediaList = () => {
-        listing.videoUrls = removal.videoUrls;
-        listing.markModified("videoUrls");
-      };
+      updatedVideoUrls = removal.videoUrls;
     } else {
       const videoResult = await appendVideosToPreviewLot({
         previewData: candidatePreviewData,
@@ -2047,10 +2078,7 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
       });
       appendResult = videoResult;
       // The report's own list is what YouTube trusts; only the server adds to it.
-      applyReportMediaList = () => {
-        listing.videoUrls = videoResult.videoUrls;
-        listing.markModified("videoUrls");
-      };
+      updatedVideoUrls = videoResult.videoUrls;
     }
 
     const hasPreviewChanges =
@@ -2058,8 +2086,11 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
       stablePreviewJson(previewBuild.previousPreviewData) !==
         stablePreviewJson(appendResult.previewData);
     if (hasPreviewChanges) {
-      applyLotListingPreviewData(listing, appendResult.previewData);
-      applyReportMediaList();
+      applyLotListingPreviewData(listing, appendResult.previewData, updatedVideoUrls);
+      if (updatedImageUrls) {
+        listing.imageUrls = updatedImageUrls;
+        listing.markModified("imageUrls");
+      }
     }
     const previousWorkflowStatus = listing.status;
 
@@ -2110,9 +2141,12 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
     }
 
     if (hasPreviewChanges) {
+      // A same-millisecond video mutation must still win against only one
+      // saved version, even when both writers saw the same timestamp.
+      if (media !== "images") listing.increment();
       await saveLotListingPreviewMutation(
         listing,
-        shouldRegenerateFiles
+        shouldRegenerateFiles || media !== "images"
           ? {
               expectedStatus: previousWorkflowStatus,
               requireInactiveGeneration: true,

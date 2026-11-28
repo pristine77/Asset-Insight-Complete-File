@@ -34,7 +34,6 @@ describe('native camera reference layout and protected capture behaviour', () =>
       'R.id.textViewPhoto, 70, 55, 176',
       'R.id.imageLeftArrow, 42, 40, 240', 'R.id.imageRightArrow, 42, 40, 240',
       'R.id.textViewDone, 90, 30, 285']) expect(rail).toContain(geometry);
-    // The 7-unit lean toward the outer edge, mirrored when the rail is on the left (19fe66a).
     expect(rail).toContain('val x = (if (railOnLeft) -unit(7f) else unit(7f)) + when');
     expect(rail).not.toContain('intArrayOf(R.id.textViewBundleExtra');
     const extra = read('res/layout-land/activity_camera_view.xml').split('\n').find((line) => line.includes('@+id/textViewBundleExtra'));
@@ -42,6 +41,7 @@ describe('native camera reference layout and protected capture behaviour', () =>
     expect(rail).not.toContain('val plans');
     expect(rail).not.toContain('fontScale');
     const viewport = read('java/expo/modules/auctioncamera/viewextensions/CameraViewportLayout.kt');
+    expect(viewport).toContain('placeRail(display?.rotation == Surface.ROTATION_270)');
     expect(viewport).toContain('preview.top + u(16f)');
     expect(viewport).toContain('preview.top + u(56f)');
     expect(viewport).toContain('preview.top + u(86f)');
