@@ -272,6 +272,22 @@ describe("MixedSection workflow", () => {
     );
   });
 
+  /*
+   * Owner, 2026-11-28, circling the "..." beside Camera: "can the hidden functions
+   * in that marked area be permanently visible so no need for the ...?"
+   */
+  it("shows the lot's other actions as buttons, with no ... menu", () => {
+    render(<Harness initial={[{ id: "lot-1", files: [photo("first.jpg", 1)], extraFiles: [], coverIndex: 0, mode: "single_lot" }]} />);
+    const actions = screen.getByTestId("lot-actions");
+    expect(within(actions).getAllByRole("button").map((button) => button.getAttribute("aria-label") || button.textContent?.trim()))
+      .toEqual(["Add video", "Download lot ZIP", "Remove lot"]);
+    // Report-only sits beside Camera on the first row (owner, 2026-11-28).
+    const camera = screen.getByRole("button", { name: "Camera" });
+    expect(camera.parentElement).toContainElement(screen.getByRole("button", { name: "Add report-only photos" }));
+    expect(screen.queryByRole("button", { name: /More actions for lot/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("removes the selected lot after confirmation", async () => {
     render(
       <Harness
@@ -294,8 +310,8 @@ describe("MixedSection workflow", () => {
       />
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "More actions for lot 2" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Remove lot" }));
+    // Remove lot is a button in view now, not behind "..." (owner, 2026-11-28).
+    fireEvent.click(screen.getByRole("button", { name: "Remove lot" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Remove this lot?" });
     expect(dialog.parentElement).toHaveStyle({ zIndex: "120" });

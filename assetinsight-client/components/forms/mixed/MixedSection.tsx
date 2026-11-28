@@ -20,7 +20,6 @@ import {
   Lock,
   Unlock,
   FileImage,
-  MoreHorizontal,
   RotateCcw,
   Video,
   FolderOpen,
@@ -32,9 +31,6 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
-  ListItemIcon,
-  Menu,
-  MenuItem,
 } from "@/components/ui/legacy";
 import type { AnnBox } from "./ImageAnnotator";
 import { ImageMediaCard, VideoMediaCard } from "./MediaCard";
@@ -120,6 +116,25 @@ type RemovedMedia = {
   coverIndex?: number;
   annotations?: AnnBox[];
 };
+/**
+ * The lot's always-visible actions (owner, 2026-11-28: "make the buttons
+ * smaller, three in a row", then "give the buttons a light color that matches
+ * the UI theme"). The theme's own light accent (--app-accent-soft, with its
+ * border and the accent for text), so they follow light and dark mode; Remove
+ * lot is the same light tint in red.
+ */
+// One size for all six buttons (owner: "make sure the buttons are all same
+// sizes"): the same height, text and icon; the same width from a three-column
+// grid on a phone, and a fixed width where they sit in a row. Their text size
+// and weight are set on the two rows, not here: globals.css gives every button
+// "font: inherit" outside Tailwind's layers, so a size on the button is ignored.
+const lotActionLayout =
+  "inline-flex h-9 min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-1.5 transition disabled:cursor-not-allowed disabled:opacity-45 @min-[560px]:w-36 @min-[560px]:flex-none";
+const lightAccent =
+  "border-[var(--app-info-border)] bg-[var(--app-accent-soft)] text-[var(--app-accent)] hover:border-[var(--app-accent)]";
+const lotActionClass = `${lotActionLayout} ${lightAccent}`;
+const lotRemoveClass = `${lotActionLayout} border-red-200 bg-red-50 text-red-700 hover:border-red-400 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300`;
+
 export default function MixedSection({
   value,
   onChange,
@@ -140,7 +155,6 @@ export default function MixedSection({
   const [activeIdx, setActiveIdx] = useState<number>(
     value?.length ? value.length - 1 : -1
   );
-  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const [removeLotPendingId, setRemoveLotPendingId] = useState<string | null>(null);
   const [removedMedia, setRemovedMedia] = useState<RemovedMedia | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2187,34 +2201,73 @@ export default function MixedSection({
                       {allowVideo ? ` · ${(activeLot.videoFiles || []).length} video` : ""}
                     </p>
                   </div>
-                  <div className="flex w-full items-center gap-2 @min-[560px]:w-auto">
+                  <div className="grid w-full grid-cols-3 gap-1.5 text-xs font-semibold @min-[560px]:flex @min-[560px]:w-auto">
                     <button
                       type="button"
                       disabled={!activeLotHasMode}
                       onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--app-accent)] px-4 py-2.5 text-sm font-semibold text-[var(--app-on-accent)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-45 @min-[560px]:flex-none"
+                      className={`${lotActionLayout} border-transparent bg-[var(--app-accent)] text-[var(--app-on-accent)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-2`}
                     >
-                      <Upload className="h-4 w-4" aria-hidden="true" /> Add photos
+                      <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Add photos
                     </button>
                     <button
                       type="button"
                       disabled={!activeLotHasMode}
                       onClick={openCamera}
-                      className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--app-text)] transition hover:bg-[var(--app-panel-alt)] disabled:cursor-not-allowed disabled:opacity-45 @min-[560px]:flex-none"
+                      className={lotActionClass}
                     >
-                      <Camera className="h-4 w-4" aria-hidden="true" /> Camera
+                      <Camera className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Camera
                     </button>
+                    {/* Beside Camera (owner, 2026-11-28: "move report-only button next to Camera on first row"). */}
                     <button
                       type="button"
-                      onClick={(event) => setMoreAnchor(event.currentTarget)}
-                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] text-[var(--app-text)] transition hover:bg-[var(--app-panel-alt)]"
-                      aria-label={`More actions for lot ${activeIdx + 1}`}
-                      aria-haspopup="menu"
-                      aria-expanded={Boolean(moreAnchor)}
+                      disabled={!activeLotHasMode}
+                      onClick={() => extraFileInputRef.current?.click()}
+                      className={lotActionClass}
+                      aria-label="Add report-only photos"
                     >
-                      <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+                      <FileImage className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Report-only
                     </button>
                   </div>
+                </div>
+
+                {/*
+                  The lot's other actions, always in view (owner, 2026-11-28,
+                  circling the "..." beside Camera: "can the hidden functions
+                  in that marked area be permanently visible so no need for
+                  the ...?"). They were a menu behind that button: report-only
+                  photos (now beside Camera, above), video, the lot's ZIP and Remove
+                  lot. Three to a row on a phone ("make the buttons smaller,
+                  three in a row"), one row where there is room.
+                */}
+                <div className="mt-2 grid grid-cols-3 gap-1.5 text-xs font-semibold @min-[560px]:flex @min-[560px]:flex-wrap" data-testid="lot-actions">
+                  {allowVideo ? (
+                    <button
+                      type="button"
+                      disabled={!activeLotHasMode}
+                      onClick={() => videoUploadInputRef.current?.click()}
+                      className={lotActionClass}
+                    >
+                      <Video className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Add video
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={getLotPhotoCount(activeLot) + (activeLot.videoFiles?.length || 0) === 0}
+                    onClick={() => { if (activeIdx >= 0) void downloadLotZip(activeIdx); }}
+                    className={lotActionClass}
+                    aria-label="Download lot ZIP"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Lot ZIP
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(activeLot.source?.locked)}
+                    onClick={() => setRemoveLotPendingId(activeLot.id)}
+                    className={lotRemoveClass}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Remove lot
+                  </button>
                 </div>
 
                 {photosOnly ? (
@@ -2335,70 +2388,6 @@ export default function MixedSection({
       </>
       )}
 
-      <Menu
-        anchorEl={moreAnchor}
-        open={Boolean(moreAnchor)}
-        onClose={() => setMoreAnchor(null)}
-        slotProps={{
-          paper: {
-            sx: {
-              mt: 0.75,
-              minWidth: 220,
-              border: "1px solid var(--app-border)",
-              bgcolor: "var(--app-panel)",
-              color: "var(--app-text)",
-              boxShadow: "var(--app-shadow-card)",
-            },
-          },
-        }}
-      >
-        <MenuItem
-          disabled={!activeLotHasMode}
-          onClick={() => {
-            setMoreAnchor(null);
-            extraFileInputRef.current?.click();
-          }}
-          sx={{ minHeight: 44 }}
-        >
-          <ListItemIcon sx={{ color: "inherit" }}><FileImage size={18} /></ListItemIcon>
-          Add report-only photos
-        </MenuItem>
-        {allowVideo ? (
-          <MenuItem
-            disabled={!activeLotHasMode}
-            onClick={() => {
-              setMoreAnchor(null);
-              videoUploadInputRef.current?.click();
-            }}
-            sx={{ minHeight: 44 }}
-          >
-            <ListItemIcon sx={{ color: "inherit" }}><Video size={18} /></ListItemIcon>
-            Add video
-          </MenuItem>
-        ) : null}
-        <MenuItem
-          disabled={!activeLot || getLotPhotoCount(activeLot) + (activeLot.videoFiles?.length || 0) === 0}
-          onClick={() => {
-            setMoreAnchor(null);
-            if (activeIdx >= 0) void downloadLotZip(activeIdx);
-          }}
-          sx={{ minHeight: 44 }}
-        >
-          <ListItemIcon sx={{ color: "inherit" }}><Download size={18} /></ListItemIcon>
-          Download lot ZIP
-        </MenuItem>
-        <MenuItem
-          disabled={Boolean(activeLot?.source?.locked)}
-          onClick={() => {
-            setMoreAnchor(null);
-            if (activeLot) setRemoveLotPendingId(activeLot.id);
-          }}
-          sx={{ minHeight: 44, color: "error.main" }}
-        >
-          <ListItemIcon sx={{ color: "inherit" }}><Trash2 size={18} /></ListItemIcon>
-          Remove lot
-        </MenuItem>
-      </Menu>
 
       <Dialog
         open={removeLotPendingId !== null}
