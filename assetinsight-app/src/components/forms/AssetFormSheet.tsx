@@ -165,7 +165,7 @@ const AssetFormSheet = ({
   const [includeValuationTable, setIncludeValuationTable] = useState(continuation?.includeValuationTable ?? false);
   const [selectedValuationMethods, setSelectedValuationMethods] = useState<
     Array<'FML' | 'TKV' | 'OLV' | 'FLV'>
-  >(continuation?.selectedValuationMethods ?? ['FML']);
+  >(continuation?.selectedValuationMethods ?? ['FLV']); // Forced Liquidation is the default (owner, 2026-11-28).
 
   // Lots state
   const [lots, setLotsRaw] = useState<MixedLot[]>(() => auctioneer ? auctioneerSeedLots(auctioneer) : []);
@@ -1611,7 +1611,7 @@ const AssetFormSheet = ({
     setWatermarkImages(DEFAULT_IMAGE_WATERMARK);
     setHiddenLocation(null);
     setIncludeValuationTable(false);
-    setSelectedValuationMethods(['FML']);
+    setSelectedValuationMethods(['FLV']);
     scheduleAItem.choose(undefined);
     setLots([]);
     setActiveStep('details');
@@ -1998,7 +1998,8 @@ const AssetFormSheet = ({
 
         {includeValuationTable && (
           <View style={styles.methodsGrid}>
-            {(['FML', 'TKV', 'OLV', 'FLV'] as const).map((method) => (
+            {/* Forced Liquidation first (owner, 2026-11-28: "make the forced Liquidation the Default and number 1"). */}
+            {(['FLV', 'TKV', 'OLV', 'FML'] as const).map((method) => (
               <TouchableOpacity
                 key={method}
                 style={[

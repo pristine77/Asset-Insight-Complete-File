@@ -10,7 +10,9 @@ import { buildCertificateOfAppraisal, resolveSelectedAssetValuationMethods } fro
 import { buildTransmittalLetter } from "../src/service/docx/builders/transmittal.js";
 
 const names = ["FML", "TKV", "OLV", "FLV"];
-const selections = Array.from({ length: 16 }, (_, mask) => names.filter((_, index) => mask & (1 << index)));
+// Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
+const reportOrder = ["FLV", "TKV", "OLV", "FMV"];
+const selections =Array.from({ length: 16 }, (_, mask) => names.filter((_, index) => mask & (1 << index)));
 const lots = [{ lot_number: "1", title: "Reviewed short title", description: "DO_NOT_PRINT_LONG_NARRATIVE",
   estimated_value: 160, image_urls: [] }, { lot_number: "2", title: "Zero value asset", estimated_value: 0, image_urls: [] }];
 const textOf = async (children: any[]) => {
@@ -41,7 +43,9 @@ describe("Asset report FMV defaults and selected output", () => {
       const report = { lots, currency: "CAD", include_valuation_table: table, valuation_methods: selection,
         valuation_data: { methods: names.map((method) => ({ method, percentage: 75, value: 120 })) } };
       const before = structuredClone(report);
-      const expected = selection.length === 0 && table !== true ? ["FMV"] : selection.map((code) => code === "FML" ? "FMV" : code);
+      // The same methods as saved, listed in the report order rather than the saved order.
+      const expected = selection.length === 0 && table !== true ? ["FMV"] : selection.map((code) => code === "FML" ? "FMV" : code)
+        .sort((left, right) => reportOrder.indexOf(left) - reportOrder.indexOf(right));
       expect(resolveAssetValuationCodes(report)).toEqual(expected);
       expect(resolveSelectedAssetValuationMethods(report).map((method) => method.code)).toEqual(expected);
       expect(buildScheduleRows(report).map((row) => row.valuations.map((value) => value.code))).toEqual([expected, expected]);
@@ -50,6 +54,7 @@ describe("Asset report FMV defaults and selected output", () => {
       for (const code of ["FMV", "TKV", "OLV", "FLV"]) {
         expect(firstRow.includes(">" + code + "</w:t>")).toBe(expected.includes(code));
       }
+      expect([...firstRow.matchAll(/>(FMV|TKV|OLV|FLV)<\/w:t>/g)].map((match) => match[1])).toEqual(expected);
       expect(xml).toContain("Reviewed short title");
       expect(xml).not.toContain("DO_NOT_PRINT_LONG_NARRATIVE");
       expect(report).toEqual(before);
@@ -57,7 +62,7 @@ describe("Asset report FMV defaults and selected output", () => {
   }
 
   it("normalizes aliases and duplicates without adding omitted methods", () => {
-    expect(resolveAssetValuationCodes({ include_valuation_table: false, valuation_methods: [" fml ", "FMV", "TKV", "bad"] })).toEqual(["FMV", "TKV"]);
+    expect(resolveAssetValuationCodes({ include_valuation_table: false, valuation_methods: [" fml ", "FMV", "TKV", "bad"] })).toEqual(["TKV", "FMV"]);
     expect(resolveAssetValuationCodes({ include_valuation_table: true, valuation_methods: [], valuation_data: { methods: [{ method: "OLV" }] } })).toEqual([]);
     expect(resolveAssetValuationCodes({ include_valuation_table: false, valuation_methods: [], valuation_data: { methods: [{ method: "OLV" }] } })).toEqual(["FMV"]);
   });

@@ -56,6 +56,7 @@ import {
   removeGalleryPhotoEntry,
   removeLotPhotoReference,
 } from "../utils/previewPhotoDeletion";
+import { orderValuationRecords, sortValuationMethods } from "../utils/valuationMethodOrder";
 import {
   applyPrimarySerialEdit,
 } from "../utils/previewSerialNumber";
@@ -2139,11 +2140,12 @@ const PreviewScreen = ({
             {previewData?.include_valuation_table && (
               <>
                 {/* Valuation Methods */}
-                {previewData?.valuation_methods?.length > 0 && (
+                {Array.isArray(previewData?.valuation_methods) && previewData.valuation_methods.length > 0 && (
                   <View style={styles.valuationMethodsContainer}>
                     <Text style={styles.valuationMethodsTitle}>Valuation Methods Selected</Text>
                     <View style={styles.methodBadges}>
-                      {previewData.valuation_methods.map((method: string, idx: number) => (
+                      {/* Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too"). */}
+                      {sortValuationMethods<string>(previewData.valuation_methods).map((method: string, idx: number) => (
                         <View key={idx} style={styles.methodBadge}>
                           <Text style={styles.methodBadgeText}>{method}</Text>
                         </View>
@@ -2179,7 +2181,9 @@ const PreviewScreen = ({
                 {Array.isArray(previewData?.valuation_data?.methods) && previewData.valuation_data.methods.length > 0 && (
                   <View style={styles.comparisonTableContainer}>
                     <Text style={styles.comparisonTableTitle}>Comparison Table</Text>
-                    {previewData.valuation_data.methods.map((method: any, idx: number) => (
+                    {/* Cards in the report order (owner, 2026-11-28); `idx` stays the saved
+                        index so each edit still updates its own record. */}
+                    {orderValuationRecords<any>(previewData.valuation_data.methods).map(({ record: method, index: idx }) => (
                       <View key={idx} style={styles.methodCard}>
                         <View style={styles.methodCardHeader}>
                           <Text style={styles.methodCardCode}>{method.method || "—"}</Text>

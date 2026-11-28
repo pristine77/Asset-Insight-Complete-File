@@ -42,6 +42,8 @@ import {
   formatLotValuationValue,
   parseLotEstimatedValue,
   METHOD_NAMES,
+  orderValuationRecords,
+  sortValuationMethods,
   type LotValuationLine,
 } from "@/components/reports/lotValuationMethods";
 import { ReportDraftService } from "@/services/reportDrafts";
@@ -2576,7 +2578,8 @@ export default function PreviewModal({
                     Valuation Methods Selected
                   </h4>
                   <div className="flex flex-wrap gap-2">
-                    {previewData?.valuation_methods?.map((method: string) => (
+                    {/* Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too"). */}
+                    {(Array.isArray(previewData?.valuation_methods) ? sortValuationMethods<string>(previewData.valuation_methods) : []).map((method: string) => (
                       <span
                         key={method}
                         className="rounded-full border border-[var(--app-info-border)] bg-[var(--app-panel)] px-3 py-1 text-sm font-medium text-[var(--app-info)]"
@@ -2619,8 +2622,10 @@ export default function PreviewModal({
                           </tr>
                         </thead>
                         <tbody>
-                          {previewData.valuation_data.methods.map((m: any, i: number) => (
-                            <tr key={i} className={i % 2 === 0 ? "bg-[var(--app-panel)]" : "bg-[var(--app-panel-alt)]"}>
+                          {/* Rows in the report order (owner, 2026-11-28); `i` stays the saved
+                              index so each edit still updates its own record. */}
+                          {orderValuationRecords<any>(previewData.valuation_data.methods).map(({ record: m, index: i }, row) => (
+                            <tr key={i} className={row % 2 === 0 ? "bg-[var(--app-panel)]" : "bg-[var(--app-panel-alt)]"}>
                               <td className="px-3 py-2 align-top">
                                 <div className="mb-1">
                                   <input

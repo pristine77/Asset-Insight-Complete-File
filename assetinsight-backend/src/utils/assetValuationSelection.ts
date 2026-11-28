@@ -13,6 +13,28 @@ export function valuationRecordCode(record: any): AssetValuationCode | null {
   return resolveAssetValuationCode(record?.method || record?.code || record?.name || record?.fullName);
 }
 
+// Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
+// The Asset form lists FLV, TKV, OLV, FML; every report lists the methods it
+// selected in this same fixed order, never in the order they happened to be ticked.
+export const ASSET_VALUATION_REPORT_ORDER: readonly AssetValuationCode[] = ["FLV", "TKV", "OLV", "FMV"];
+
+/**
+ * Put methods (codes such as "FML", or saved method records with `codeOf`) in the
+ * report order. Display order only: nothing is added, removed or recalculated, and
+ * an unrecognised entry keeps its place relative to the others, after the known ones.
+ */
+export function sortByAssetValuationReportOrder<T>(
+  values: readonly T[],
+  codeOf: (value: T) => AssetValuationCode | null = resolveAssetValuationCode,
+): T[] {
+  const rank = (value: T) => {
+    const code = codeOf(value);
+    return code ? ASSET_VALUATION_REPORT_ORDER.indexOf(code) : ASSET_VALUATION_REPORT_ORDER.length;
+  };
+  // Array.prototype.sort is stable, so equal ranks keep their saved order.
+  return [...values].sort((left, right) => rank(left) - rank(right));
+}
+
 /** Persist the default independently of the optional comparison table.
  * Preserve an explicit empty selection when the method picker was available.
  * Never mutate the immutable submission details or share its methods array.
@@ -27,6 +49,8 @@ export function normalizeAssetReportValuationMethods(details: any): string[] {
  * valuation table on; an empty selection saved with it off means Fair Market Value.
  * Older method records can supply a selection only when the field is absent.
  * Never union stale calculated methods back into a user's selected methods.
+ * Every Asset output (valuation table, certificate, transmittal, Schedule A in Word
+ * and PDF) lists its methods from here, so the report order is applied once here.
  */
 export function resolveAssetValuationCodes(
   report: any,
@@ -45,5 +69,6 @@ export function resolveAssetValuationCodes(
       : legacyFallback
   );
   const codes = values.map(resolveAssetValuationCode).filter(Boolean) as AssetValuationCode[];
-  return Array.from(new Set(!explicit && codes.length === 0 ? legacyFallback : codes));
+  // Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
+  return sortByAssetValuationReportOrder(Array.from(new Set(!explicit && codes.length === 0 ? legacyFallback : codes)));
 }

@@ -359,15 +359,20 @@ const dataUrlToFile = async (media: LocalDraftMedia) => {
   });
 };
 
+/**
+ * Valuation choices in the order the form lists them. Owner, 2026-11-28:
+ * "make the forced Liquidation the Default and number 1", so Forced
+ * Liquidation comes first and Fair Market Value last, matching the phone app.
+ */
 const valuationOptions: Array<{
   value: ValuationMethod;
   label: string;
   description: string;
 }> = [
   {
-    value: "FML",
-    label: "FML · Fair Market Value",
-    description: "Retail value for insurance or estate purposes.",
+    value: "FLV",
+    label: "FLV · Forced Liquidation",
+    description: "Quick-sale value under immediate liquidation pressure.",
   },
   {
     value: "TKV",
@@ -380,9 +385,9 @@ const valuationOptions: Array<{
     description: "Auction value with reasonable marketing time.",
   },
   {
-    value: "FLV",
-    label: "FLV · Forced Liquidation",
-    description: "Quick-sale value under immediate liquidation pressure.",
+    value: "FML",
+    label: "FML · Fair Market Value",
+    description: "Retail value for insurance or estate purposes.",
   },
 ];
 
@@ -461,7 +466,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
   const [includeValuationTable, setIncludeValuationTable] = useState(continuationDetails?.includeValuationTable ?? (false));
   const [selectedValuationMethods, setSelectedValuationMethods] = useState<
     ValuationMethod[]
-  >(continuationDetails?.selectedValuationMethods ?? (["FML"]));
+  >(continuationDetails?.selectedValuationMethods ?? (["FLV"])); // Forced Liquidation is the default (owner, 2026-11-28).
   const [mixedLots, setMixedLots] = useState<MixedLot[]>(() =>
     buildAuctioneerSeedLots(auctioneer)
   );
@@ -1600,7 +1605,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
     setFactorsQuality("");
     setFactorsAnalysis("");
     setIncludeValuationTable(false);
-    setSelectedValuationMethods(["FML"]);
+    setSelectedValuationMethods(["FLV"]);
     setMixedLots(buildAuctioneerSeedLots(auctioneer));
     setScheduleAChoice("");
     setErrors({});

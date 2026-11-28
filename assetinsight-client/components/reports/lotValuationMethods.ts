@@ -11,12 +11,44 @@ export type LotValuationLine = {
   value: number | null;
 };
 
+// Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
+// The Asset form lists FLV, TKV, OLV, FML, and the generated reports list the
+// methods they selected in that order (the server's ASSET_VALUATION_REPORT_ORDER),
+// so the preview shows them the same way, whatever order they were ticked in.
+export const VALUATION_METHOD_ORDER = ["FLV", "TKV", "OLV", "FML"] as const;
+
+/** Labels in VALUATION_METHOD_ORDER: the preview's method picker lists them in this order. */
 export const METHOD_NAMES: Record<string, string> = {
-  FML: "Fair Market Value",
+  FLV: "Forced Liquidation Value",
   TKV: "Trade Value",
   OLV: "Orderly Liquidation Value",
-  FLV: "Forced Liquidation Value",
+  FML: "Fair Market Value",
 };
+
+function methodRank(value: unknown) {
+  const method = normalizedMethod(value);
+  // FMV is the server's name for FML (Fair Market Value).
+  const index = (VALUATION_METHOD_ORDER as readonly string[]).indexOf(method === "FMV" ? "FML" : method);
+  return index < 0 ? VALUATION_METHOD_ORDER.length : index;
+}
+
+/**
+ * Put methods (codes, or saved records with `codeOf`) in VALUATION_METHOD_ORDER.
+ * Display order only: nothing is added or removed, and an unknown entry keeps its
+ * place relative to the others, after the known ones.
+ */
+export function sortValuationMethods<T>(values: readonly T[], codeOf: (value: T) => unknown = (value) => value): T[] {
+  // Array.prototype.sort is stable, so equal ranks keep their saved order.
+  return [...values].sort((left, right) => methodRank(codeOf(left)) - methodRank(codeOf(right)));
+}
+
+/**
+ * Saved comparison-table records in display order, each with its index in the
+ * saved array so an edit made on a reordered row still updates its own record.
+ */
+export function orderValuationRecords<T extends { method?: unknown }>(records: readonly T[]) {
+  return sortValuationMethods(records.map((record, index) => ({ record, index })), ({ record }) => record?.method);
+}
 
 const CURRENCY_ALIASES: Record<string, string> = {
   "$": "USD",
@@ -66,7 +98,8 @@ export function buildLotValuationLines(
     : details.map((detail) => normalizedMethod(detail?.method));
   const baseValue = parseLotEstimatedValue(estimatedValue);
 
-  return Array.from(new Set(orderedMethods.filter(Boolean))).map((method) => {
+  // Listed in the report order, not the saved order (owner, 2026-11-28).
+  return sortValuationMethods(Array.from(new Set(orderedMethods.filter(Boolean)))).map((method) => {
     const detail = detailByMethod.get(method);
     const percentage =
       finitePercentage(detail?.percentage) ?? (method === "FML" ? 100 : null);

@@ -55,7 +55,10 @@ describe("Asset Schedule A saved output authority", () => {
 
   it.each([
     [["FML"], ["FMV"]], [["OLV"], ["OLV"]], [["FLV"], ["FLV"]],
-    [["TKV"], ["TKV"]], [["TKV", "FML", "OLV", "FLV"], ["TKV", "FMV", "OLV", "FLV"]],
+    // Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too"),
+    // so the columns follow FLV, TKV, OLV, FMV and not the saved order.
+    [["TKV"], ["TKV"]], [["TKV", "FML", "OLV", "FLV"], ["FLV", "TKV", "OLV", "FMV"]],
+    [["FML", "FLV", "OLV"], ["FLV", "OLV", "FMV"]],
     [[], []], [["bad-method"], []],
   ])("renders only selected columns %j, even with stale method data", async (selected, expected) => {
     // Chosen with the valuation table on, where the picker is visible.
@@ -94,9 +97,11 @@ describe("Asset Schedule A saved output authority", () => {
       valuation_data: { methods: [{ method: "TKV", percentage: 74 }, { method: "OLV", percentage: "81%" }, { method: "FLV", percentage: 52 }] },
       lots: [{ ...lot, olv: 0 }, { ...lot, estimated_value: 0 }, { ...lot, estimated_value: 101.25 }] };
     const rows = buildScheduleRows(report);
-    expect(rows[0].valuations.map((v) => v.value)).toEqual(["CAD 118.40", "CAD 0.00", "CAD 83.20", "CAD 160.00"]);
+    // Saved as TKV, OLV, FLV, FML; listed FLV, TKV, OLV, FMV (owner, 2026-11-28) with the same amounts.
+    expect(rows[0].valuations.map((v) => v.code)).toEqual(["FLV", "TKV", "OLV", "FMV"]);
+    expect(rows[0].valuations.map((v) => v.value)).toEqual(["CAD 83.20", "CAD 118.40", "CAD 0.00", "CAD 160.00"]);
     expect(rows[1].valuations.map((v) => v.value)).toEqual(["CAD 0.00", "CAD 0.00", "CAD 0.00", "CAD 0.00"]);
-    expect(rows[2].valuations.map((v) => v.value)).toEqual(["CAD 74.93", "CAD 82.01", "CAD 52.65", "CAD 101.25"]);
+    expect(rows[2].valuations.map((v) => v.value)).toEqual(["CAD 52.65", "CAD 74.93", "CAD 82.01", "CAD 101.25"]);
     expect(buildScheduleRows({ lots: [lot], valuation_methods: ["TKV", "OLV", "FLV"] })[0].valuations.map((v) => v.value)).toEqual(["", "", ""]);
   });
 

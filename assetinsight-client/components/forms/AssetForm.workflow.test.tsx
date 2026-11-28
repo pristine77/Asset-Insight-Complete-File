@@ -399,6 +399,22 @@ describe("AssetForm manual save and submission workflow", () => {
     expect(request.details).toMatchObject({ include_valuation_table: false, valuation_methods: ["FLV"] });
   });
 
+  // Owner, 2026-11-28: "make the forced Liquidation the Default and number 1".
+  it("starts a new report with Forced Liquidation ticked, listed first, and sends it", async () => {
+    render(<AssetForm />);
+    await waitForResolvedAssetLocation();
+    const group = document.getElementById("asset-valuationMethods") as HTMLElement;
+    // The section sits in a collapsed step, so read the inputs directly rather than by role.
+    const boxes = Array.from(group.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(boxes.map((box) => box.closest("label")?.textContent?.slice(0, 3))).toEqual(["FLV", "TKV", "OLV", "FML"]);
+    expect(boxes.map((box) => box.checked)).toEqual([true, false, false, false]);
+    fillRequiredReportFields(); addTestMedia();
+    fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+    await waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
+    const request = mocks.enqueue.mock.calls[0][0] as BackgroundUploadRequest;
+    expect(request.details).toMatchObject({ valuation_methods: ["FLV"] });
+  });
+
   it("closes only after durable handoff and protects the next report from late upload cleanup", async () => {
     const persistence = deferred<string>();
     const upload = deferred<Record<string, unknown>>();
