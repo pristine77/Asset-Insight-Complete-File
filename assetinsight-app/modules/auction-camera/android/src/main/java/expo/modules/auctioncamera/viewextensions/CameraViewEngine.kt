@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.graphics.ImageFormat
 import android.graphics.RectF
 import android.hardware.camera2.CameraCharacteristics
@@ -146,6 +147,17 @@ class CameraViewEngine(private val context: Context, private val lifecycleOwner:
     private var currentLensLabel = "Wide"
     private var manualConfig = ManualConfig()
     private var currentRotation = Surface.ROTATION_0
+    // The turned-round fix (setupDisplayRotationListener()): declared before init,
+    // which registers the listener, so it exists by then.
+    private var appliedDisplayRotation = Surface.ROTATION_0
+    private val displayRotationListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            val rotation = displayRotationNow()
+            if (rotation != appliedDisplayRotation) applyDisplayRotation(rotation)
+        }
+    }
     private var deviceLimits: DeviceLimits? = null
     private var pendingResSelector: ResolutionSelector? = null
     private var activeExtensionMode: CameraViewExtensionMode = CameraViewExtensionMode.Normal
@@ -361,15 +373,11 @@ class CameraViewEngine(private val context: Context, private val lifecycleOwner:
                 // 2. Grab the actual rotation of the display right now
                 val displayRotation =
                     previewView.display?.rotation ?: android.view.Surface.ROTATION_0
-                currentRotation = displayRotation
 
-                // 3. Tell the Preview use case that the screen has rotated
-                preview.targetRotation = displayRotation
-
-                // 4. Tell the ImageCapture use case so your saved photos don't come out sideways
-                if (::imageCapture.isInitialized) {
-                    imageCapture.targetRotation = displayRotation
-                }
+                // 3–4. Tell the preview, photo and video use cases that the
+                // screen has rotated, so the picture and saved files are upright
+                // (the same step the turned-round listener takes).
+                applyDisplayRotation(displayRotation)
 
                 // 5. Finally, route the video feed to the new UI surface
                 preview.setSurfaceProvider(previewView.surfaceProvider)
@@ -393,6 +401,7 @@ class CameraViewEngine(private val context: Context, private val lifecycleOwner:
 
     init {
         setupOrientationListener()
+        setupDisplayRotationListener()
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
         currentRotation =
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -1955,6 +1964,7 @@ class CameraViewEngine(private val context: Context, private val lifecycleOwner:
         isVideoReady = false
         probeActive = false
         if (::orientationListener.isInitialized) orientationListener.disable()
+        runCatching { context.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayRotationListener) }
         recording?.stop()
         recording = null
         cameraExecutor.shutdown()
@@ -2301,6 +2311,47 @@ class CameraViewEngine(private val context: Context, private val lifecycleOwner:
             orientationListener.enable()
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+    }
+
+    /*
+     * TURNED ROUND (owner, 2026-11-28, a phone screenshot of the left-hand
+     * layout: "make sure that the camera is not showing object upside down").
+     * A 90 <-> 270 turn is not a configuration change: the action rail follows
+     * it (CameraViewportLayout's display listener), but onConfigurationChanged
+     * and so updatePreviewSurface() never ran, the Preview kept its old target
+     * rotation and the picture showed upside down; a video started after the
+     * turn kept the old rotation too. This listener hands the new display
+     * rotation to the preview, photo and video use cases as soon as the screen
+     * turns. A recording in progress keeps the rotation it started with:
+     * CameraX applies a VideoCapture change from the next recording. (The
+     * listener and its last rotation are declared with the other fields, above
+     * init, which registers it.)
+     */
+    private fun displayRotationNow(): Int =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            context.display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
+        }
+
+    private fun applyDisplayRotation(rotation: Int) {
+        appliedDisplayRotation = rotation
+        currentRotation = rotation
+        if (::preview.isInitialized) preview.targetRotation = rotation
+        if (::imageCapture.isInitialized) imageCapture.targetRotation = rotation
+        if (::videoCapture.isInitialized) videoCapture.targetRotation = rotation
+        Log.d(TAG, "Display rotation applied to the camera: $rotation")
+    }
+
+    private fun setupDisplayRotationListener() {
+        try {
+            appliedDisplayRotation = displayRotationNow()
+            context.getSystemService(DisplayManager::class.java)
+                ?.registerDisplayListener(displayRotationListener, Handler(Looper.getMainLooper()))
+        } catch (e: Exception) {
+            Log.w(TAG, "Display rotation listener unavailable: ${e.message}")
         }
     }
 

@@ -34,7 +34,8 @@ describe('native camera reference layout and protected capture behaviour', () =>
       'R.id.textViewPhoto, 70, 55, 176',
       'R.id.imageLeftArrow, 42, 40, 240', 'R.id.imageRightArrow, 42, 40, 240',
       'R.id.textViewDone, 90, 30, 285']) expect(rail).toContain(geometry);
-    expect(rail).toContain('val x = unit(7f) + when');
+    // The 7-unit lean toward the outer edge, mirrored when the rail is on the left (19fe66a).
+    expect(rail).toContain('val x = (if (railOnLeft) -unit(7f) else unit(7f)) + when');
     expect(rail).not.toContain('intArrayOf(R.id.textViewBundleExtra');
     const extra = read('res/layout-land/activity_camera_view.xml').split('\n').find((line) => line.includes('@+id/textViewBundleExtra'));
     expect(extra).toContain('android:visibility="gone"');
