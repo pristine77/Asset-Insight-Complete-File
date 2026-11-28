@@ -39,6 +39,9 @@ type HighestValueLot = {
   title: string;
   fmv: number | null;
   imageCount: number;
+  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+  // Optional: a server not yet updated sends no video counts; shown as 0.
+  videoCount?: number;
 };
 
 type AdvisoryResult = {
@@ -65,6 +68,7 @@ type InsightsPayload = {
     highestValueLots: HighestValueLot[];
     lotCount: number;
     imageCount: number;
+    videoCount: number;
     imageCoveragePercent: number;
     releaseTurnaroundMs: number | null;
   };
@@ -134,6 +138,7 @@ const normalizeInsightsPayload = (value: unknown): InsightsPayload => {
         : [],
       lotCount: Number(staticInsights?.lotCount || 0),
       imageCount: Number(staticInsights?.imageCount || 0),
+      videoCount: Number(staticInsights?.videoCount || 0),
       imageCoveragePercent: Number(staticInsights?.imageCoveragePercent || 0),
       releaseTurnaroundMs:
         typeof staticInsights?.releaseTurnaroundMs === "number"
@@ -272,7 +277,7 @@ export default function ReleasedAppraisalInsights({
                 {[
                   ["FMV", money(payload.staticInsights.totals.fmv, payload.staticInsights.currency)],
                   ["Median lot", money(payload.staticInsights.medianFmv, payload.staticInsights.currency)],
-                  ["Lots / images", `${payload.staticInsights.lotCount} / ${payload.staticInsights.imageCount}`],
+                  ["Lots / images / videos", `${payload.staticInsights.lotCount} / ${payload.staticInsights.imageCount} / ${payload.staticInsights.videoCount}`],
                   ["Release time", duration(payload.staticInsights.releaseTurnaroundMs)],
                 ].map(([label, value]) => (
                   <Box key={label} sx={{ border: "1px solid", borderColor: "divider", bgcolor: "background.paper", p: 1.5 }}>
@@ -323,7 +328,7 @@ export default function ReleasedAppraisalInsights({
                     <Stack key={`${lot.lotId || lot.lotNumber || "lot"}-${index}`} direction="row" justifyContent="space-between" alignItems="center" spacing={2} sx={{ py: 1 }}>
                       <Box sx={{ minWidth: 0 }}>
                         <Typography noWrap sx={{ fontSize: 13, fontWeight: 700 }}>Lot {lot.lotNumber}: {lot.title}</Typography>
-                        <Typography color="text.secondary" sx={{ fontSize: 11 }}>{lot.imageCount} images</Typography>
+                        <Typography color="text.secondary" sx={{ fontSize: 11 }}>{lot.imageCount} images · {Number(lot.videoCount || 0)} videos</Typography>
                       </Box>
                       <Typography sx={{ fontSize: 13, fontWeight: 750, whiteSpace: "nowrap" }}>{money(lot.fmv || 0, payload.staticInsights.currency)}</Typography>
                     </Stack>

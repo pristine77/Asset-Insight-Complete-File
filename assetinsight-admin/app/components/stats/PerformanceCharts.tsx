@@ -45,7 +45,7 @@ export default function PerformanceCharts({ data }: { data: PerformancePayload }
 
   return (
     <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", xl: "repeat(2, minmax(0, 1fr))" }, gap: 1.5 }}>
-      <ChartPanel title="Daily throughput" subtitle="Reports, lots, and uploaded images grouped in America/Regina.">
+      <ChartPanel title="Daily throughput" subtitle="Reports, lots, uploaded images and videos grouped in America/Regina.">
         <Line
           data={{
             labels: dailyLabels,
@@ -53,6 +53,9 @@ export default function PerformanceCharts({ data }: { data: PerformancePayload }
               { label: "Reports", data: data.daily.map((row) => row.reports), borderColor: COLORS.red, backgroundColor: COLORS.red, yAxisID: "y", tension: 0.22 },
               { label: "Lots", data: data.daily.map((row) => row.lots), borderColor: COLORS.black, backgroundColor: COLORS.black, yAxisID: "y", tension: 0.22 },
               { label: "Images", data: data.daily.map((row) => row.images), borderColor: COLORS.gray, backgroundColor: COLORS.gray, yAxisID: "images", tension: 0.22 },
+              // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+              // Daily videos are lot-sized numbers, so they share the left axis, not the images axis.
+              { label: "Videos", data: data.daily.map((row) => row.videos ?? 0), borderColor: COLORS.amber, backgroundColor: COLORS.amber, yAxisID: "y", tension: 0.22 },
             ],
           }}
           options={{ responsive: true, maintainAspectRatio: false, interaction: { intersect: false, mode: "index" }, plugins: { legend: baseLegend }, scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 10 } }, y: { beginAtZero: true, ticks: { precision: 0 } }, images: { position: "right", beginAtZero: true, grid: { drawOnChartArea: false }, ticks: { precision: 0 } } } }}

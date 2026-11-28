@@ -171,7 +171,7 @@ function ReportCard({
         </Box>
       </Stack>
       <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1, mt: 1.5 }}>
-        <Box><Typography sx={{ color: "text.secondary", fontSize: 10.5, fontWeight: 750 }}>WORKLOAD</Typography><Typography sx={{ mt: 0.2, fontSize: 12.5 }}>{report.lotCount} lots · {report.imageCount} images</Typography></Box>
+        <Box><Typography sx={{ color: "text.secondary", fontSize: 10.5, fontWeight: 750 }}>WORKLOAD</Typography><Typography sx={{ mt: 0.2, fontSize: 12.5 }}>{report.lotCount} lots · {report.imageCount} images · {report.videoCount ?? 0} videos</Typography></Box>
         <Box><Typography sx={{ color: "text.secondary", fontSize: 10.5, fontWeight: 750 }}>LAST ACTIVITY</Typography><Typography sx={{ mt: 0.2, fontSize: 12.5 }}>{relativeTime(report.updatedAt)}</Typography></Box>
       </Box>
       <Box sx={{ mt: 1.25 }}><WorkflowBadge report={report} /></Box>
@@ -466,7 +466,7 @@ export default function PreviewReportsPage({ initialReportId = null, canManage =
                         <Stack direction="row" spacing={1.25} alignItems="center"><ReportThumbnail report={report} /><Box sx={{ minWidth: 0 }}><Typography noWrap sx={{ fontSize: 13.5, fontWeight: 750 }}>{report.title}</Typography><Typography noWrap sx={{ mt: 0.25, color: "text.secondary", fontSize: 11.5 }}>Contract: {report.contractNo || "Not provided"}</Typography><Typography noWrap sx={{ mt: 0.15, color: "text.secondary", fontSize: 11.5 }}>{report.lotNumberSummary}</Typography></Box></Stack>
                       </TableCell>
                       <TableCell><Stack direction="row" spacing={0.75} alignItems="center"><UserRound size={15} /><Box sx={{ minWidth: 0 }}><Typography noWrap sx={{ fontSize: 12.5, fontWeight: 650 }}>{report.creatorDisplay}</Typography><Typography noWrap sx={{ color: "text.secondary", fontSize: 11 }}>{report.creator?.email || "Account unavailable"}</Typography></Box></Stack></TableCell>
-                      <TableCell><Typography sx={{ fontSize: 12.5 }}>{report.lotCount} lots</Typography><Typography sx={{ mt: 0.25, color: "text.secondary", fontSize: 11.5 }}>{report.imageCount} images</Typography></TableCell>
+                      <TableCell><Typography sx={{ fontSize: 12.5 }}>{report.lotCount} lots</Typography><Typography sx={{ mt: 0.25, color: "text.secondary", fontSize: 11.5 }}>{report.imageCount} images · {report.videoCount ?? 0} videos</Typography></TableCell>
                       <TableCell><Stack direction="row" spacing={0.75} alignItems="flex-start"><CalendarClock size={15} /><Box><Typography sx={{ fontSize: 12 }}>{formatDateTime(report.updatedAt)}</Typography><Typography sx={{ color: "text.secondary", fontSize: 11 }}>{relativeTime(report.updatedAt)}</Typography></Box></Stack></TableCell>
                       <TableCell><WorkflowBadge report={report} /></TableCell>
                       <TableCell align="center">

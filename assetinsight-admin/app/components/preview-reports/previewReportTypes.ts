@@ -27,6 +27,8 @@ export type PreviewReportSummary = {
   creatorDisplay: string;
   lotCount: number;
   imageCount: number;
+  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+  videoCount: number;
   lotNumbers: Array<string | number>;
   lotNumberSummary: string;
   thumbnailUrl: string | null;

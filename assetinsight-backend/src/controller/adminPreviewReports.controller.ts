@@ -48,6 +48,7 @@ import { deleteHiddenDraftPreview } from "../service/reportDraftPreviewService.j
 import { getReportResubmitState, resubmitSavedReportPreview } from "../service/reportRestartRecoveryService.js";
 import { proposalValuationWritableRevisionCondition } from "../service/proposalValuationArtifactPublicationService.js";
 import { lotListingArtifactPublicationAvailableCondition } from "../service/lotListingArtifactPublicationService.js";
+import { reportVideoCountExpression } from "../utils/reportVideoCount.js";
 
 const MAX_PAGE_SIZE = 100;
 const MAX_ACTIVE_ROWS_PER_COLLECTION = 10_000;
@@ -96,6 +97,7 @@ type PreviewSummaryRow = {
   preview_reminder_claimed_at?: Date | null;
   lotCount: number;
   imageCount: number;
+  videoCount: number;
   lotNumbers: Array<string | number>;
   thumbnailUrl?: string | null;
   createdAt: Date;
@@ -500,6 +502,9 @@ function summaryProjection(reportType: PreviewReportType) {
         },
       },
     },
+    // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+    // Same lots as lotCount; each clip counted once (reportVideoCount.ts).
+    videoCount: reportVideoCountExpression(selectedLots),
     lotNumbers: {
       $map: {
         input: selectedLots,
@@ -619,6 +624,7 @@ function serializeRow(row: PreviewSummaryRow, owner?: SafeOwner) {
     creatorDisplay: ownerDisplay(owner),
     lotCount: Number(row.lotCount || 0),
     imageCount: Number(row.imageCount || 0),
+    videoCount: Number(row.videoCount || 0),
     lotNumbers: row.lotNumbers,
     lotNumberSummary: lotNumberSummary(row.lotNumbers),
     thumbnailUrl: row.thumbnailUrl || null,

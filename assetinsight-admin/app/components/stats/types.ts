@@ -20,6 +20,8 @@ export type EmployeePerformance = {
   reports: number;
   lots: number;
   images: number;
+  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+  videos: number;
   averageLotsPerReport: number;
   medianPreviewMinutes: number | null;
   p90PreviewMinutes: number | null;
@@ -42,6 +44,7 @@ export type PerformancePayload = {
     totalReports: number;
     totalLots: number;
     totalImages: number;
+    totalVideos: number;
     activeCreators: number;
     readyReports: number;
     failedReports: number;
@@ -60,6 +63,7 @@ export type PerformancePayload = {
     reports: number;
     lots: number;
     images: number;
+    videos: number;
     activeCreators: number;
     medianPreviewMinutes: number | null;
     medianFileMinutes: number | null;
@@ -103,6 +107,7 @@ export type EmployeeReportDetail = {
   workflowMessage: string;
   lotCount: number;
   imageCount: number;
+  videoCount: number;
   createdAt: string;
   updatedAt: string;
   previewMinutes: number | null;
@@ -128,6 +133,7 @@ export type EmployeeDetailPayload = {
     reports: number;
     lots: number;
     images: number;
+    videos: number;
   }>;
   byType: Array<{ type: string; count: number }>;
   reports: EmployeeReportDetail[];

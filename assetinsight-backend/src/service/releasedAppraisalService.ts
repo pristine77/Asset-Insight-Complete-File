@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import AssetReport from "../models/asset.model.js";
 import PdfReport from "../models/pdfReport.model.js";
 import { buildReportArtifactFilenames, getReportLots } from "../utils/reportArtifactNames.js";
+import { countLotVideos, countReportVideos } from "../utils/reportVideoCount.js";
 
 export const RELEASED_ARTIFACT_KINDS = [
   "cr-pdf",
@@ -369,6 +370,8 @@ export function buildReleasedInsights(report: any, quality: ReturnType<typeof bu
     title: firstNonEmpty(lot?.title, lot?.description, `Lot ${index + 1}`),
     ...getReleasedLotValues(lot),
     imageCount: getReleasedLotImages(report, lot).length,
+    // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+    videoCount: countLotVideos(lot),
   }));
   const fmvValues = values.map((value) => value.fmv).filter((value): value is number => value != null && value > 0);
   const sum = (key: "flv" | "olv" | "fmv") => values.reduce((total, value) => total + (value[key] || 0), 0);
@@ -379,6 +382,10 @@ export function buildReleasedInsights(report: any, quality: ReturnType<typeof bu
     highestValueLots: [...values].sort((a, b) => (b.fmv || 0) - (a.fmv || 0)).slice(0, 5),
     lotCount: lots.length,
     imageCount: values.reduce((total, value) => total + value.imageCount, 0),
+    // The same lots' clips plus any the report lists without a lot, each once,
+    // so this matches the video count on the Stats and Preview Reports pages.
+    // Not part of the fingerprint: adding it must not mark saved analyses stale.
+    videoCount: countReportVideos(report, lots),
     imageCoveragePercent: quality.summary.imageCoveragePercent,
     releaseTurnaroundMs: quality.releaseTurnaroundMs,
   };

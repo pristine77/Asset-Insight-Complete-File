@@ -35,6 +35,7 @@ import {
   RefreshCcw,
   RotateCcw,
   Users,
+  Video as VideoIcon,
   X,
 } from "lucide-react";
 import DashboardTabs from "@/app/components/dashboard/DashboardTabs";
@@ -53,7 +54,10 @@ const minutes = (value: number | null | undefined) => value == null ? "--" : val
 const percent = (value: number | null | undefined) => `${Number(value || 0).toFixed(1)}%`;
 const dateTime = (value?: string | null) => value ? new Date(value).toLocaleString() : "--";
 
-type SortKey = "reports" | "lots" | "images" | "activeDays" | "medianPreviewMinutes" | "medianFileMinutes" | "readyRate" | "retryRate" | "failureRate" | "lastActivityAt";
+// Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+// Every lots + images count on this page (tiles, tables, cards, CSVs) shows videos
+// right after images, including 0.
+type SortKey = "reports" | "lots" | "images" | "videos" | "activeDays" | "medianPreviewMinutes" | "medianFileMinutes" | "readyRate" | "retryRate" | "failureRate" | "lastActivityAt";
 
 function csvCell(value: unknown) {
   const text = String(value ?? "");
@@ -119,6 +123,7 @@ function EmployeeDrawer({ userId, query, onClose }: { userId: string | null; que
                 <Chip size="small" label={`${number(data.employee.reports)} reports`} />
                 <Chip size="small" label={`${number(data.employee.lots)} lots`} />
                 <Chip size="small" label={`${number(data.employee.images)} images`} />
+                <Chip size="small" label={`${number(data.employee.videos)} videos`} />
                 <Chip size="small" label={`${number(data.employee.activeDays)} active days`} />
               </Stack>
             </Box>
@@ -130,9 +135,9 @@ function EmployeeDrawer({ userId, query, onClose }: { userId: string | null; que
             </Stack>
             <Box>
               <Typography sx={{ mb: 1, fontSize: 16, fontWeight: 700 }}>Daily activity</Typography>
-              <Box sx={{ display: "grid", gridTemplateColumns: "1.2fr repeat(6, minmax(64px, .7fr))", border: "1px solid", borderColor: "divider", "& > div": { px: 1, py: 1, borderBottom: "1px solid", borderColor: "divider", fontSize: 12 } }}>
-                {['Date','First','Last','Span','Reports','Lots','Images'].map((label) => <Box key={label} sx={{ fontWeight: 700, bgcolor: "action.hover" }}>{label}</Box>)}
-                {data.daily.map((row) => <Box key={row.date} sx={{ display: "contents" }}><Box>{row.date}</Box><Box>{row.firstActivity}</Box><Box>{row.lastActivity}</Box><Box>{minutes(row.activitySpanMinutes)}</Box><Box>{row.reports}</Box><Box>{row.lots}</Box><Box>{row.images}</Box></Box>)}
+              <Box sx={{ display: "grid", gridTemplateColumns: "1.2fr repeat(7, minmax(64px, .7fr))", border: "1px solid", borderColor: "divider", "& > div": { px: 1, py: 1, borderBottom: "1px solid", borderColor: "divider", fontSize: 12 } }}>
+                {['Date','First','Last','Span','Reports','Lots','Images','Videos'].map((label) => <Box key={label} sx={{ fontWeight: 700, bgcolor: "action.hover" }}>{label}</Box>)}
+                {data.daily.map((row) => <Box key={row.date} sx={{ display: "contents" }}><Box>{row.date}</Box><Box>{row.firstActivity}</Box><Box>{row.lastActivity}</Box><Box>{minutes(row.activitySpanMinutes)}</Box><Box>{row.reports}</Box><Box>{row.lots}</Box><Box>{row.images}</Box><Box>{row.videos ?? 0}</Box></Box>)}
               </Box>
             </Box>
             <Box>
@@ -157,7 +162,7 @@ function EmployeeDrawer({ userId, query, onClose }: { userId: string | null; que
                   {data.outliers.length ? data.outliers.slice(0, 8).map((report) => (
                     <Box key={`outlier-${report.id}`} sx={{ borderLeft: "3px solid", borderColor: "warning.main", pl: 1 }}>
                       <Typography sx={{ fontSize: 12, fontWeight: 700 }}>{report.title || report.contractNo || report.reportType}</Typography>
-                      <Typography sx={{ color: "text.secondary", fontSize: 10 }}>End-to-end {minutes(report.endToEndMinutes)} - {report.lotCount} lots - {report.imageCount} images</Typography>
+                      <Typography sx={{ color: "text.secondary", fontSize: 10 }}>End-to-end {minutes(report.endToEndMinutes)} - {report.lotCount} lots - {report.imageCount} images - {report.videoCount ?? 0} videos</Typography>
                     </Box>
                   )) : <Typography sx={{ color: "text.secondary", fontSize: 12 }}>No timing outliers with complete lifecycle data.</Typography>}
                 </Stack>
@@ -169,7 +174,7 @@ function EmployeeDrawer({ userId, query, onClose }: { userId: string | null; que
                 {data.reports.map((report) => (
                   <Box key={report.id} sx={{ border: "1px solid", borderColor: report.error ? "error.light" : "divider", p: 1.5 }}>
                     <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" gap={1}>
-                      <Box><Typography sx={{ fontWeight: 700 }}>{report.title || report.contractNo || report.reportType}</Typography><Typography sx={{ color: "text.secondary", fontSize: 11 }}>{report.reportType} - {dateTime(report.createdAt)} - {report.lotCount} lots - {report.imageCount} images</Typography></Box>
+                      <Box><Typography sx={{ fontWeight: 700 }}>{report.title || report.contractNo || report.reportType}</Typography><Typography sx={{ color: "text.secondary", fontSize: 11 }}>{report.reportType} - {dateTime(report.createdAt)} - {report.lotCount} lots - {report.imageCount} images - {report.videoCount ?? 0} videos</Typography></Box>
                       <StageChip stage={report.workflowStage} />
                     </Stack>
                     <Typography sx={{ mt: 1, color: "text.secondary", fontSize: 11 }}>Preview {minutes(report.previewMinutes)} - Files {minutes(report.fileMinutes)} - End-to-end {minutes(report.endToEndMinutes)} - Retries {report.retries}</Typography>
@@ -243,13 +248,14 @@ export default function EmployeeStatsDashboard() {
     else { setSortKey(key); setSortDirection("desc"); }
   };
 
-  const exportEmployees = () => downloadCsv(`employee-performance-${from}-to-${to}.csv`, ["Employee","Email","State","Active Days","Reports","Lots","Images","Avg Lots/Report","Median Preview Min","P90 Preview Min","Median Files Min","P90 Files Min","Ready %","Retry %","Failure %","Last Activity"], employees.map((row) => [row.name,row.email,row.accountState,row.activeDays,row.reports,row.lots,row.images,row.averageLotsPerReport,row.medianPreviewMinutes,row.p90PreviewMinutes,row.medianFileMinutes,row.p90FileMinutes,row.readyRate,row.retryRate,row.failureRate,row.lastActivityAt]));
-  const exportDaily = () => downloadCsv(`daily-report-activity-${from}-to-${to}.csv`, ["Date","Reports","Lots","Images","Active Creators","Median Preview Min","Median Files Min"], (data?.daily || []).map((row) => [row.date,row.reports,row.lots,row.images,row.activeCreators,row.medianPreviewMinutes,row.medianFileMinutes]));
+  const exportEmployees = () => downloadCsv(`employee-performance-${from}-to-${to}.csv`, ["Employee","Email","State","Active Days","Reports","Lots","Images","Videos","Avg Lots/Report","Median Preview Min","P90 Preview Min","Median Files Min","P90 Files Min","Ready %","Retry %","Failure %","Last Activity"], employees.map((row) => [row.name,row.email,row.accountState,row.activeDays,row.reports,row.lots,row.images,row.videos ?? 0,row.averageLotsPerReport,row.medianPreviewMinutes,row.p90PreviewMinutes,row.medianFileMinutes,row.p90FileMinutes,row.readyRate,row.retryRate,row.failureRate,row.lastActivityAt]));
+  const exportDaily = () => downloadCsv(`daily-report-activity-${from}-to-${to}.csv`, ["Date","Reports","Lots","Images","Videos","Active Creators","Median Preview Min","Median Files Min"], (data?.daily || []).map((row) => [row.date,row.reports,row.lots,row.images,row.videos ?? 0,row.activeCreators,row.medianPreviewMinutes,row.medianFileMinutes]));
 
   const summaryCards = data ? [
     { label: "Total reports", value: number(data.summary.totalReports), icon: Files },
     { label: "Total lots", value: number(data.summary.totalLots), icon: BarChart3 },
     { label: "Total images", value: number(data.summary.totalImages), icon: ImageIcon },
+    { label: "Total videos", value: number(data.summary.totalVideos), icon: VideoIcon },
     { label: "Active creators", value: number(data.summary.activeCreators), icon: Users },
     { label: "Reports ready", value: number(data.summary.readyReports), icon: FileCheck2 },
     { label: "Reports failed", value: number(data.summary.failedReports), icon: AlertTriangle },
@@ -287,7 +293,7 @@ export default function EmployeeStatsDashboard() {
       {error ? <Alert severity="error" sx={{ mb: 1.5 }}>{error}</Alert> : null}
       {loading && !data ? <Stack spacing={1.5}><Skeleton variant="rectangular" height={210} /><Skeleton variant="rectangular" height={580} /><Skeleton variant="rectangular" height={350} /></Stack> : null}
       {data ? <>
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "repeat(2, minmax(0,1fr))", md: "repeat(3, minmax(0,1fr))", xl: "repeat(9, minmax(0,1fr))" }, gap: 1.25, mb: 1.5 }}>
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "repeat(2, minmax(0,1fr))", md: "repeat(5, minmax(0,1fr))", xl: "repeat(10, minmax(0,1fr))" }, gap: 1.25, mb: 1.5 }}>
           {summaryCards.map(({ label, value, icon: Icon }) => <Box key={label} className="desktop-flat-panel" sx={{ minWidth: 0, p: 1.75 }}><Icon size={18} /><Typography sx={{ mt: 1, color: "text.secondary", fontSize: 11 }}>{label}</Typography><Typography sx={{ mt: 0.25, fontSize: 21, fontWeight: 750, fontVariantNumeric: "tabular-nums" }}>{value}</Typography></Box>)}
         </Box>
         <Alert severity="info" icon={false} sx={{ mb: 1.5 }}><Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center"><Typography sx={{ fontSize: 12, fontWeight: 700 }}>Timing coverage:</Typography><Coverage label="Preview" metric={data.coverage.previewTiming} /><Coverage label="Files" metric={data.coverage.fileTiming} /><Coverage label="End-to-end" metric={data.coverage.endToEndTiming} /><Typography sx={{ fontSize: 11 }}>Incomplete legacy timestamps are omitted, never counted as zero.</Typography></Stack></Alert>
@@ -296,12 +302,12 @@ export default function EmployeeStatsDashboard() {
         <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", xl: "minmax(0,2fr) minmax(300px,.8fr)" }, gap: 1.5, mt: 1.5 }}>
           <Box className="desktop-flat-panel" sx={{ minWidth: 0, overflow: "hidden" }}>
             <Box sx={{ px: 2, py: 1.5, borderBottom: "1px solid", borderColor: "divider" }}><Typography sx={{ fontSize: 17, fontWeight: 700 }}>Employee performance</Typography><Typography sx={{ color: "text.secondary", fontSize: 11 }}>Sortable operational measures; no artificial employee score.</Typography></Box>
-            <Box sx={{ display: { xs: "none", lg: "grid" }, gridTemplateColumns: "minmax(160px,1.7fr) repeat(9,minmax(60px,.72fr)) 42px", "& > div": { minWidth: 0, px: 1, py: 1.15, borderBottom: "1px solid", borderColor: "divider", fontSize: 11 } }}>
-              <Box sx={{ fontWeight: 700, bgcolor: "action.hover" }}>Employee</Box>{[["Reports","reports"],["Lots","lots"],["Images","images"],["Days","activeDays"],["Median preview","medianPreviewMinutes"],["Median files","medianFileMinutes"],["Ready","readyRate"],["Retry","retryRate"],["Failure","failureRate"]].map(([label,key]) => <Box key={key} component="button" onClick={() => setSort(key as SortKey)} sx={{ border: 0, fontWeight: 700, bgcolor: sortKey === key ? "action.selected" : "action.hover", textAlign: "left", cursor: "pointer" }}>{label}</Box>)}<Box sx={{ bgcolor: "action.hover" }} />
-              {employees.map((employee) => <Box key={employee.userId} sx={{ display: "contents" }}><Box><Typography noWrap sx={{ fontSize: 12, fontWeight: 700 }}>{employee.name}</Typography><Typography noWrap sx={{ color: "text.secondary", fontSize: 10 }}>{employee.email || employee.accountState}</Typography></Box><Box>{employee.reports}</Box><Box>{employee.lots}</Box><Box>{employee.images}</Box><Box>{employee.activeDays}</Box><Box>{minutes(employee.medianPreviewMinutes)}</Box><Box>{minutes(employee.medianFileMinutes)}</Box><Box>{percent(employee.readyRate)}</Box><Box>{percent(employee.retryRate)}</Box><Box>{percent(employee.failureRate)}</Box><Box><IconButton size="small" aria-label={`View ${employee.name}`} onClick={() => setSelectedUser(employee.userId)}><Eye size={15} /></IconButton></Box></Box>)}
+            <Box sx={{ display: { xs: "none", lg: "grid" }, gridTemplateColumns: "minmax(160px,1.7fr) repeat(10,minmax(60px,.72fr)) 42px", "& > div": { minWidth: 0, px: 1, py: 1.15, borderBottom: "1px solid", borderColor: "divider", fontSize: 11 } }}>
+              <Box sx={{ fontWeight: 700, bgcolor: "action.hover" }}>Employee</Box>{[["Reports","reports"],["Lots","lots"],["Images","images"],["Videos","videos"],["Days","activeDays"],["Median preview","medianPreviewMinutes"],["Median files","medianFileMinutes"],["Ready","readyRate"],["Retry","retryRate"],["Failure","failureRate"]].map(([label,key]) => <Box key={key} component="button" onClick={() => setSort(key as SortKey)} sx={{ border: 0, fontWeight: 700, bgcolor: sortKey === key ? "action.selected" : "action.hover", textAlign: "left", cursor: "pointer" }}>{label}</Box>)}<Box sx={{ bgcolor: "action.hover" }} />
+              {employees.map((employee) => <Box key={employee.userId} sx={{ display: "contents" }}><Box><Typography noWrap sx={{ fontSize: 12, fontWeight: 700 }}>{employee.name}</Typography><Typography noWrap sx={{ color: "text.secondary", fontSize: 10 }}>{employee.email || employee.accountState}</Typography></Box><Box>{employee.reports}</Box><Box>{employee.lots}</Box><Box>{employee.images}</Box><Box>{employee.videos ?? 0}</Box><Box>{employee.activeDays}</Box><Box>{minutes(employee.medianPreviewMinutes)}</Box><Box>{minutes(employee.medianFileMinutes)}</Box><Box>{percent(employee.readyRate)}</Box><Box>{percent(employee.retryRate)}</Box><Box>{percent(employee.failureRate)}</Box><Box><IconButton size="small" aria-label={`View ${employee.name}`} onClick={() => setSelectedUser(employee.userId)}><Eye size={15} /></IconButton></Box></Box>)}
             </Box>
             <Stack sx={{ display: { xs: "flex", lg: "none" }, p: 1.25 }} spacing={1}>
-              {employees.map((employee) => <Box key={employee.userId} sx={{ border: "1px solid", borderColor: "divider", p: 1.5 }}><Stack direction="row" justifyContent="space-between" gap={1}><Box><Typography sx={{ fontWeight: 700 }}>{employee.name}</Typography><Typography sx={{ color: "text.secondary", fontSize: 11 }}>{employee.email || employee.accountState}</Typography></Box><IconButton aria-label={`View ${employee.name}`} onClick={() => setSelectedUser(employee.userId)}><Eye size={17} /></IconButton></Stack><Box sx={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 1, mt: 1.25 }}><Typography fontSize={11}>{employee.reports} reports</Typography><Typography fontSize={11}>{employee.lots} lots</Typography><Typography fontSize={11}>{employee.images} images</Typography><Typography fontSize={11}>{minutes(employee.medianPreviewMinutes)} preview</Typography><Typography fontSize={11}>{minutes(employee.medianFileMinutes)} files</Typography><Typography fontSize={11}>{percent(employee.failureRate)} failed</Typography></Box></Box>)}
+              {employees.map((employee) => <Box key={employee.userId} sx={{ border: "1px solid", borderColor: "divider", p: 1.5 }}><Stack direction="row" justifyContent="space-between" gap={1}><Box><Typography sx={{ fontWeight: 700 }}>{employee.name}</Typography><Typography sx={{ color: "text.secondary", fontSize: 11 }}>{employee.email || employee.accountState}</Typography></Box><IconButton aria-label={`View ${employee.name}`} onClick={() => setSelectedUser(employee.userId)}><Eye size={17} /></IconButton></Stack><Box sx={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 1, mt: 1.25 }}><Typography fontSize={11}>{employee.reports} reports</Typography><Typography fontSize={11}>{employee.lots} lots</Typography><Typography fontSize={11}>{employee.images} images</Typography><Typography fontSize={11}>{employee.videos ?? 0} videos</Typography><Typography fontSize={11}>{minutes(employee.medianPreviewMinutes)} preview</Typography><Typography fontSize={11}>{minutes(employee.medianFileMinutes)} files</Typography><Typography fontSize={11}>{percent(employee.failureRate)} failed</Typography></Box></Box>)}
             </Stack>
           </Box>
 

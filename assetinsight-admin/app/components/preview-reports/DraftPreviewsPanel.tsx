@@ -213,8 +213,9 @@ function DraftCard({
           <Typography sx={{ color: "text.secondary", fontSize: 10.5, fontWeight: 750 }}>
             DRAFT MEDIA
           </Typography>
+          {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video" (shown even when 0). */}
           <Typography sx={{ mt: 0.2, fontSize: 12.5 }}>
-            {draft.lotCount} lots · {draft.imageCount} images
+            {draft.lotCount} lots · {draft.imageCount} images · {draft.videoCount ?? 0} videos
           </Typography>
         </Box>
         <Box>
@@ -580,7 +581,7 @@ export default function DraftPreviewsPanel({ onOpenPreview, canDelete = true }: 
                         <TableCell>
                           <Typography sx={{ fontSize: 12.5 }}>{draft.lotCount} lots</Typography>
                           <Typography sx={{ mt: 0.2, color: "text.secondary", fontSize: 11.5 }}>
-                            {draft.imageCount} images{draft.videoCount ? ` · ${draft.videoCount} videos` : ""}
+                            {draft.imageCount} images · {draft.videoCount ?? 0} videos
                           </Typography>
                         </TableCell>
                         <TableCell>

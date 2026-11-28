@@ -16,6 +16,7 @@ import {
   ReportWorkflowStage,
   resolveReportGenerationState,
 } from "../utils/reportFileState.js";
+import { reportVideoCountExpression } from "../utils/reportVideoCount.js";
 
 export const ADMIN_STATS_TIME_ZONE = "America/Regina";
 
@@ -49,6 +50,8 @@ type NormalizedReport = {
   workflowMessage: string;
   lotCount: number;
   imageCount: number;
+  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+  videoCount: number;
   thumbnailUrl: string | null;
   previewSubmittedAt?: Date;
   approvalRequestedAt?: Date;
@@ -85,6 +88,7 @@ type EmployeeAccumulator = {
   reports: number;
   lots: number;
   images: number;
+  videos: number;
   ready: number;
   failed: number;
   retryReports: number;
@@ -270,6 +274,9 @@ function assetLikePipeline(
         },
         lotCount: { $size: lots },
         imageCount: imageCountExpression(),
+        // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add
+        // Video". Same lots as lotCount; each clip once (reportVideoCount.ts).
+        videoCount: reportVideoCountExpression(lots),
         reportType: { $literal: reportType },
       },
     },
@@ -315,6 +322,8 @@ async function loadNormalizedReports(filters: AdminPerformanceFilters): Promise<
             title: { $ifNull: ["$preview_data.property_details.address", "$property_details.address"] },
             lotCount: { $literal: 0 },
             imageCount: imageCountExpression(),
+            // Real Estate has no lots; its clips are the report's own videoUrls.
+            videoCount: reportVideoCountExpression({ $literal: [] }),
             reportType: { $literal: "RealEstate" },
           },
         },
@@ -358,6 +367,8 @@ async function loadNormalizedReports(filters: AdminPerformanceFilters): Promise<
             title: 1,
             lotCount: { $literal: 0 },
             imageCount: { $literal: 0 },
+            // Salvage reports carry no videos.
+            videoCount: { $literal: 0 },
             reportType: { $literal: "Salvage" },
           },
         },
@@ -416,6 +427,7 @@ async function loadNormalizedReports(filters: AdminPerformanceFilters): Promise<
       workflowMessage,
       lotCount: Math.max(0, Math.round(safeNumber(record.lotCount))),
       imageCount: Math.max(0, Math.round(safeNumber(record.imageCount))),
+      videoCount: Math.max(0, Math.round(safeNumber(record.videoCount))),
       thumbnailUrl: null,
       previewSubmittedAt: asDate(record.preview_submitted_at),
       approvalRequestedAt: asDate(record.approval_requested_at),
@@ -483,6 +495,7 @@ function emptyEmployee(userId: string): EmployeeAccumulator {
     reports: 0,
     lots: 0,
     images: 0,
+    videos: 0,
     ready: 0,
     failed: 0,
     retryReports: 0,
@@ -523,6 +536,7 @@ function serializeEmployee(employee: EmployeeAccumulator, user?: UserRef) {
     reports: employee.reports,
     lots: employee.lots,
     images: employee.images,
+    videos: employee.videos,
     averageLotsPerReport: employee.reports ? Number((employee.lots / employee.reports).toFixed(2)) : 0,
     medianPreviewMinutes: percentile(employee.previewTimes, 0.5),
     p90PreviewMinutes: percentile(employee.previewTimes, 0.9),
@@ -556,7 +570,7 @@ async function loadAnalyticsContext(filters: AdminPerformanceFilters) {
       : [],
     reportIds.length
       ? ReportUploadSession.find({ reportId: { $in: reportIds } })
-          .select("reportId uploadStartedAt uploadCompletedAt expectedImageCount status createdAt")
+          .select("reportId uploadStartedAt uploadCompletedAt expectedImageCount expectedVideoCount status createdAt")
           .sort({ createdAt: 1 })
           .lean()
       : [],
@@ -587,6 +601,11 @@ async function loadAnalyticsContext(filters: AdminPerformanceFilters) {
     if (session?.expectedImageCount && session.expectedImageCount > report.imageCount) {
       report.imageCount = session.expectedImageCount;
     }
+    // Videos mirror images: a report whose clips are still being saved counts
+    // what its upload session declared (owner, 2026-11-27: add Video beside Images).
+    if (session?.expectedVideoCount && session.expectedVideoCount > report.videoCount) {
+      report.videoCount = session.expectedVideoCount;
+    }
     timingByReport.set(report.id, buildTiming(report, jobsByReport.get(report.id) || [], session));
   }
 
@@ -606,6 +625,7 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
     reports: number;
     lots: number;
     images: number;
+    videos: number;
     previewTimes: number[];
     fileTimes: number[];
     creators: Set<string>;
@@ -624,6 +644,7 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
     employee.reports += 1;
     employee.lots += report.lotCount;
     employee.images += report.imageCount;
+    employee.videos += report.videoCount;
     employee.byType[report.reportType] += 1;
     employee.ready += report.workflowStage === "ready" ? 1 : 0;
     employee.failed += report.workflowStage === "error" ? 1 : 0;
@@ -644,6 +665,7 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
       reports: 0,
       lots: 0,
       images: 0,
+      videos: 0,
       previewTimes: [],
       fileTimes: [],
       creators: new Set<string>(),
@@ -651,6 +673,7 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
     daily.reports += 1;
     daily.lots += report.lotCount;
     daily.images += report.imageCount;
+    daily.videos += report.videoCount;
     daily.creators.add(report.userId);
     if (typeof timing.previewMinutes === "number") daily.previewTimes.push(timing.previewMinutes);
     if (typeof timing.fileMinutes === "number") daily.fileTimes.push(timing.fileMinutes);
@@ -675,6 +698,7 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
       reports: value.reports,
       lots: value.lots,
       images: value.images,
+      videos: value.videos,
       activeCreators: value.creators.size,
       medianPreviewMinutes: percentile(value.previewTimes, 0.5),
       medianFileMinutes: percentile(value.fileTimes, 0.5),
@@ -705,6 +729,7 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
       totalReports: reports.length,
       totalLots: reports.reduce((sum, report) => sum + report.lotCount, 0),
       totalImages: reports.reduce((sum, report) => sum + report.imageCount, 0),
+      totalVideos: reports.reduce((sum, report) => sum + report.videoCount, 0),
       activeCreators: employeeMap.size,
       readyReports: ready,
       failedReports: failed,
@@ -762,13 +787,14 @@ export async function getAdminPerformanceUserDetail(
   const scopedFilters = { ...filters, userId };
   const { reports, timingByReport, usersById, jobsByReport } = await loadAnalyticsContext(scopedFilters);
   const employee = emptyEmployee(userId);
-  const daily = new Map<string, { first: Date; last: Date; reports: number; lots: number; images: number }>();
+  const daily = new Map<string, { first: Date; last: Date; reports: number; lots: number; images: number; videos: number }>();
 
   const reportRows = reports.map((report) => {
     const timing = timingByReport.get(report.id) || buildTiming(report, [], undefined);
     employee.reports += 1;
     employee.lots += report.lotCount;
     employee.images += report.imageCount;
+    employee.videos += report.videoCount;
     employee.byType[report.reportType] += 1;
     employee.ready += report.workflowStage === "ready" ? 1 : 0;
     employee.failed += report.workflowStage === "error" ? 1 : 0;
@@ -789,6 +815,7 @@ export async function getAdminPerformanceUserDetail(
         reports: current?.reports || 0,
         lots: current?.lots || 0,
         images: current?.images || 0,
+        videos: current?.videos || 0,
       });
     }
     const createdDay = reginaDateKey(report.createdAt);
@@ -798,10 +825,12 @@ export async function getAdminPerformanceUserDetail(
       reports: 0,
       lots: 0,
       images: 0,
+      videos: 0,
     };
     createdDaily.reports += 1;
     createdDaily.lots += report.lotCount;
     createdDaily.images += report.imageCount;
+    createdDaily.videos += report.videoCount;
     daily.set(createdDay, createdDaily);
 
     return {
@@ -813,6 +842,7 @@ export async function getAdminPerformanceUserDetail(
       workflowMessage: report.workflowMessage,
       lotCount: report.lotCount,
       imageCount: report.imageCount,
+      videoCount: report.videoCount,
       createdAt: report.createdAt.toISOString(),
       updatedAt: report.updatedAt.toISOString(),
       previewMinutes: timing.previewMinutes ?? null,
@@ -850,6 +880,7 @@ export async function getAdminPerformanceUserDetail(
         reports: value.reports,
         lots: value.lots,
         images: value.images,
+        videos: value.videos,
       })),
     byType: REPORT_TYPES.map((type) => ({ type, count: employee.byType[type] })),
     reports: reportRows.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
