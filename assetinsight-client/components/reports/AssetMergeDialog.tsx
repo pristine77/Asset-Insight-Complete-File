@@ -115,6 +115,9 @@ export default function AssetMergeDialog({
       reports: selected.length,
       lots: selected.reduce((sum, candidate) => sum + candidate.lotCount, 0),
       images: selected.reduce((sum, candidate) => sum + candidate.imageCount, 0),
+      // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add
+      // Video". A server that predates videoCount reads as 0.
+      videos: selected.reduce((sum, candidate) => sum + (candidate.videoCount ?? 0), 0),
     }),
     [selected]
   );
@@ -239,7 +242,7 @@ export default function AssetMergeDialog({
             <dl
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
                 gap: 1,
                 margin: 0,
                 border: "1px solid var(--app-border)",
@@ -252,6 +255,7 @@ export default function AssetMergeDialog({
                 ["Reports", totals.reports],
                 ["Lots", totals.lots],
                 ["Images", totals.images],
+                ["Videos", totals.videos],
               ].map(([label, value]) => (
                 <div
                   key={label}
@@ -413,7 +417,10 @@ export default function AssetMergeDialog({
                           }}
                         >
                           {new Date(candidate.createdAt).toLocaleDateString()} ·{" "}
-                          {candidate.lotCount} lots · {candidate.imageCount} images
+                          {candidate.lotCount} lots · {candidate.imageCount} images ·{" "}
+                          {/* Owner, 2026-11-27: "anywhere there is a count of
+                              Lot, Images, you add Video". */}
+                          {candidate.videoCount ?? 0} videos
                         </p>
                         {candidate.owner?.email || candidate.owner?.name ? (
                           <p

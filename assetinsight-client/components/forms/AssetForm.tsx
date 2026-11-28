@@ -47,6 +47,7 @@ import {
 import { BrowserLocationService } from "@/services/browserLocation";
 import CurrencySelect from "./CurrencySelect";
 import { currencyForReportLocation, normalizeReportCurrency } from "@/lib/reportCurrency";
+import { countWithNoun } from "@/lib/mediaCounts";
 import ActiveReportConflictDialog from "./ActiveReportConflictDialog";
 import DuplicateDraftDialog from "./DuplicateDraftDialog";
 import { saveManualDraftOnly } from "./manualDraftSave";
@@ -2857,7 +2858,10 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
               sectionNumber={4}
               title="Lots & Media"
               description={`Create lots, select a grouping mode, and add up to ${MAX_ASSET_LOT_PHOTOS} main and report-only photos per lot.`}
-              summary={`${mixedLots.length} lot${mixedLots.length === 1 ? "" : "s"} · ${mediaTotals.photos} photo${mediaTotals.photos === 1 ? "" : "s"}${mediaTotals.videos ? ` · ${mediaTotals.videos} video${mediaTotals.videos === 1 ? "" : "s"}` : ""}`}
+              // Owner, 2026-11-27: "anywhere there is a count of Lot,
+              // Images, you add Video". Videos follow photos even at 0, so the
+              // summary reads the same whether or not a clip was added.
+              summary={`${countWithNoun(mixedLots.length, "lot")} · ${countWithNoun(mediaTotals.photos, "photo")} · ${countWithNoun(mediaTotals.videos, "video")}`}
               errorSummary={errors.media || errors.scheduleAItem}
               status={errors.media || errors.scheduleAItem ? "error" : mediaTotals.photos > 0 ? "complete" : "incomplete"}
               open={openSections.has("media")}
@@ -3004,6 +3008,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         {auctioneer && onAcceptedAndContinue ? (
           <AuctioneerContinueAction
             disabled={submitting || draftSaving || restoreBlocked}
+            contractNo={auctioneer.contract.contractNo}
             onClick={() => void onSubmit(undefined, true)}
           />
         ) : null}

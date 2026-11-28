@@ -58,6 +58,7 @@ import type { DirectUploadProgress } from '../../services/directR2UploadService'
 import { getPhotoUploadUri, normalizePhotoFile } from '../../utils/photoFileUtils';
 import { DEFAULT_IMAGE_WATERMARK, restoreImageWatermarkPreference } from '../../utils/watermarkPreference';
 import { getHiddenCurrentLocation, normalizeHiddenLocation } from '../../utils/mobileLocation';
+import { countSavedLotVideos, videoCountLabel } from '../../utils/videoCounts';
 import type {
   AuctionManagementDestination,
   AuctionManagementServiceItem,
@@ -65,6 +66,7 @@ import type {
 } from '../../services/auctionManagementService';
 import AuctioneerFormBoundary, { type AuctioneerFormControl } from './AuctioneerFormBoundary';
 import AuctioneerFormHeader from './AuctioneerFormHeader';
+import { confirmCloseLotting } from './confirmCloseLotting';
 import auctioneerService, { type ArrivalPhotoRequest, type AuctioneerWorkItemSetup } from '../../services/auctioneerService';
 import { auctioneerErrorMessage } from '../../services/auctioneerErrors';
 import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
@@ -191,6 +193,8 @@ const LotListingFormSheet = ({
     savedAt?: string;
     totalImages?: number;
     totalLots?: number;
+    totalVideos?: number;
+    arrivalPhotos?: boolean;
   } | null>(null);
   const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
   const draftIdentityRef = useRef(randomUUID());
@@ -401,6 +405,8 @@ const LotListingFormSheet = ({
           savedAt: summary.savedAt,
           totalImages: summary.totalImages,
           totalLots: summary.totalLots,
+          totalVideos: summary.totalVideos,
+          arrivalPhotos: summary.arrivalPhotos,
         });
         setShowRestorePrompt(true);
       }
@@ -507,7 +513,9 @@ const LotListingFormSheet = ({
 
         Alert.alert(
           'Restored',
-          `Restored ${data.lots.reduce((sum, l) => sum + l.mainImages.length + l.extraImages.length, 0)} images from ${data.lots.length} lot(s).`
+          // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+          // Arrival photos send no video, so they name images only.
+          `Restored ${data.lots.reduce((sum, l) => sum + l.mainImages.length + l.extraImages.length, 0)} images${isArrivalPhotoDraft(data.formData) ? '' : ` and ${videoCountLabel(countSavedLotVideos(data.lots))}`} from ${data.lots.length} lot(s).`
         );
       }
     } catch (error) {
@@ -1654,7 +1662,8 @@ const LotListingFormSheet = ({
                   accessibilityRole="button"
                   accessibilityLabel={arrivalPhotos ? (saveOnly ? 'Save offline arrival photos' : 'Send arrival photos') : saveOnly ? 'Save offline lot listing' : uploadPaused ? 'Resume upload' : auctioneer ? 'Create Lot & Close' : 'Submit lot listing'}
                   style={[styles.submitBtn, auctioneer && styles.importedSubmitBtn, (arrivalPhotos ? !canTapSubmit : (!saveOnly && (!canTapSubmit || currencyLoading)) || savingDraftPreview) && styles.submitBtnDisabled]}
-                  onPress={() => void handleSubmit()}
+                  // Create Lot & Close asks first (owner, 2026-11-27; confirmCloseLotting).
+                  onPress={() => (auctioneer && !arrivalPhotos && !saveOnly && !uploadPaused) ? confirmCloseLotting(auctioneer.contract.contractNo, () => void handleSubmit()) : void handleSubmit()}
                   hitSlop={HEADER_HIT_SLOP}
                   // Arrival photos need only photos: no currency, contract or draft.
                   disabled={(arrivalPhotos ? !canTapSubmit : (!saveOnly && (!canTapSubmit || currencyLoading)) || savingDraftPreview) || submitting}>
@@ -1738,7 +1747,8 @@ const LotListingFormSheet = ({
               </View>
               <Text style={styles.restoreModalTitle}>Restore Draft?</Text>
               <Text style={styles.restoreModalText}>
-                You have a saved draft with {autoSaveInfo?.totalImages || 0} images from{' '}
+                You have a saved draft with {autoSaveInfo?.totalImages || 0} images
+                {autoSaveInfo?.arrivalPhotos ? '' : ` and ${videoCountLabel(autoSaveInfo?.totalVideos || 0)}`} from{' '}
                 {autoSaveInfo?.totalLots || 0} lot(s).
               </Text>
               {autoSaveInfo?.savedAt && (
@@ -1775,6 +1785,7 @@ const LotListingFormSheet = ({
           showsVerticalScrollIndicator={false}>
           <View style={styles.capturePanelInset}>
             <OfflineCapturePanel mode={captureMode} onChange={changeCaptureMode} lots={lots} savedAt={localSavedAt}
+              arrivalPhotos={arrivalPhotos}
               manualSubmissionRequired={manualSubmissionRequired} reviewingSavedDraft={reviewingSavedDraft}
               error={localSaveError} disabled={submitting || savingDraftPreview} paused={uploadPaused}
               onSave={() => { void handleSaveDraftPreview(); }} />
@@ -2043,6 +2054,8 @@ const LotListingFormSheet = ({
             <View style={styles.auctionSummaryRow}>
               <Text style={styles.auctionSummaryText}>{lots.length} lot{lots.length === 1 ? '' : 's'}</Text>
               <Text style={styles.auctionSummaryText}>{totalImages} image{totalImages === 1 ? '' : 's'}</Text>
+              {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video". */}
+              {!arrivalPhotos ? <Text style={styles.auctionSummaryText} testID="auction-summary-video-count">{videoCountLabel(totalVideos)}</Text> : null}
             </View>
             {!saveOnly && <TouchableOpacity
               style={styles.closeContractRow}

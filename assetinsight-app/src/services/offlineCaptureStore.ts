@@ -4,6 +4,7 @@ import { getAppVersionLabel } from './appVersion';
 import { Platform } from 'react-native';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { OfflineReportDraft } from './autoSaveService';
+import { isArrivalPhotoDraft } from './arrivalPhotoDraft';
 import type { CaptureContext, NativeCaptureJournal, OfflineDraftCounts, OfflineSubmissionState } from './offlineCaptureTypes';
 import type { MixedLot } from '../components/camera/types';
 import { activityBatch, activityCounts, observeActivity, type ActivityState, type DeviceActivity } from './reportActivityObservation';
@@ -102,6 +103,8 @@ export type OfflineDraftSummary = {
   localRevision: number; submissionState: OfflineSubmissionState; counts: OfflineDraftCounts;
   manualSubmissionRequired?: boolean;
   inventoryError?: string;
+  /** Set on Arrival Photos captures, which send no video, so the list names no videos (2026-11-27). */
+  arrivalPhotos?: boolean;
 };
 const hidden = (draft: OfflineReportDraft) => ['accepted', 'submitted', 'discarded'].includes(draft.submissionState || '');
 /** The cloud copy's bookkeeping on a draft; never part of what is uploaded or compared. */
@@ -118,7 +121,9 @@ function summary(draft: OfflineReportDraft): OfflineDraftSummary {
     createdAt: draft.createdAt, updatedAt: draft.updatedAt, ownerId: draft.ownerId,
     captureMode: draft.captureMode || 'online', localRevision: draft.localRevision || 0,
     submissionState: draft.submissionState || 'local', manualSubmissionRequired: draft.manualSubmissionRequired,
-    counts: countOfflineDraft(draft) };
+    counts: countOfflineDraft(draft),
+    // Only arrival captures carry the flag, so ordinary summaries keep their shape.
+    ...(isArrivalPhotoDraft(draft.formData) ? { arrivalPhotos: true } : {}) };
 }
 type DraftRow = { data: string; revision: number };
 type DatabaseFactory = () => Promise<SQLiteDatabase>;

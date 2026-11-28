@@ -97,6 +97,10 @@ export interface LotListing {
   lots?: LotListingLot[];
   imageUrls?: string[];
   videoUrls?: string[];
+  /** Distinct lot videos, sent by the preview queue summary in place of the
+   * lots (owner, 2026-11-27: "anywhere there is a count of Lot, Images, you
+   * add Video"). Absent from servers that predate it. */
+  video_count?: number;
   preview_data?: {
     contract_no?: string;
     sales_date?: string;

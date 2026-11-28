@@ -17,6 +17,7 @@ import assetService, {
   type AssetMergeCandidate,
   type AssetMergeResult,
 } from "../services/assetService";
+import { videoCountLabel } from "../utils/videoCounts";
 
 type Props = {
   visible: boolean;
@@ -96,6 +97,9 @@ export default function AssetMergeSheet({ visible, anchorReportId, onClose, onCr
       reports: selected.length,
       lots: selected.reduce((sum, item) => sum + item.lotCount, 0),
       images: selected.reduce((sum, item) => sum + item.imageCount, 0),
+      // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+      // An older server sends no videoCount; that reads as none.
+      videos: selected.reduce((sum, item) => sum + (item.videoCount ?? 0), 0),
     }),
     [selected]
   );
@@ -172,8 +176,9 @@ export default function AssetMergeSheet({ visible, anchorReportId, onClose, onCr
                 ["Reports", totals.reports],
                 ["Lots", totals.lots],
                 ["Images", totals.images],
+                ["Videos", totals.videos],
               ].map(([label, value]) => (
-                <View key={String(label)} style={styles.summaryItem}>
+                <View key={String(label)} testID={`merge-summary-${label}`} style={styles.summaryItem}>
                   <Text style={styles.summaryValue}>{value}</Text>
                   <Text style={styles.summaryLabel}>{label}</Text>
                 </View>
@@ -222,7 +227,7 @@ export default function AssetMergeSheet({ visible, anchorReportId, onClose, onCr
                   <View style={styles.cardBody}>
                     <Text style={styles.cardTitle} numberOfLines={1}>{candidate.clientName}</Text>
                     <Text style={styles.cardMeta}>
-                      {new Date(candidate.createdAt).toLocaleDateString()} · {candidate.lotCount} lots · {candidate.imageCount} images
+                      {new Date(candidate.createdAt).toLocaleDateString()} · {candidate.lotCount} lots · {candidate.imageCount} images · {videoCountLabel(candidate.videoCount ?? 0)}
                     </Text>
                     {candidate.owner?.email || candidate.owner?.name ? (
                       <Text style={styles.cardOwner} numberOfLines={1}>

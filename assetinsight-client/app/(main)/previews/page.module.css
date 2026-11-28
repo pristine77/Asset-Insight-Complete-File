@@ -452,6 +452,12 @@
   border-top: 1px solid var(--app-border);
 }
 
+/* Lot Listing: Lots, Currency, Images and Videos on one line (owner,
+   2026-11-27: "anywhere there is a count of Lot, Images, you add Video"). */
+.detailsFour {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .detail {
   min-width: 0;
   padding: 10px 14px 0 0;
@@ -806,6 +812,15 @@
     grid-column: 1 / -1;
     padding-left: 0;
     border-left: 0;
+    border-top: 1px solid var(--app-border);
+  }
+
+  /* Four fields sit two by two: Images and Videos share the second row. */
+  .detailsFour .detail:nth-child(3) {
+    grid-column: auto;
+  }
+
+  .detailsFour .detail:nth-child(4) {
     border-top: 1px solid var(--app-border);
   }
 }

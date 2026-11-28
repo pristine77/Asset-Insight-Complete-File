@@ -34,6 +34,8 @@ import {
 import api from '../services/api';
 import { getAuthOperationEpoch } from '../services/authSessionOperation';
 import { getSubmissionError, type ConnectivityStatus } from '../services/connectivityService';
+import { isArrivalPhotoDraft } from '../services/arrivalPhotoDraft';
+import { videoCountLabel } from '../utils/videoCounts';
 
 type LegacyFormType = 'asset' | 'realEstate';
 
@@ -997,7 +999,10 @@ const OfflineReportsScreen = ({
     ]);
   }, [bulkDeleting, captureActor, items, loadData, selected]);
 
-  const renderMeta = (counts: { lots: number; images: number; videos: number }) => (
+  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+  // Videos show beside Lots and Images even at 0; Arrival Photos send no video,
+  // so an arrival capture keeps Lots and Images only.
+  const renderMeta = (counts: { lots: number; images: number; videos: number }, showVideos = true) => (
     <View style={styles.metaRow}>
       <View style={styles.metaPill}>
         <Feather name="layers" size={13} color="#64748B" />
@@ -1007,10 +1012,10 @@ const OfflineReportsScreen = ({
         <Feather name="image" size={13} color="#64748B" />
         <Text style={styles.metaText}>{counts.images} images</Text>
       </View>
-      {counts.videos > 0 ? (
+      {showVideos ? (
         <View style={styles.metaPill}>
           <Feather name="video" size={13} color="#64748B" />
-          <Text style={styles.metaText}>{counts.videos} videos</Text>
+          <Text style={styles.metaText}>{videoCountLabel(counts.videos)}</Text>
         </View>
       ) : null}
     </View>
@@ -1074,7 +1079,7 @@ const OfflineReportsScreen = ({
         </View>
 
         <Text style={styles.contractText}>Contract: {item.contractNo || '-'}</Text>
-        {renderMeta(item.counts)}
+        {renderMeta(item.counts, !(item.source === 'local' && isArrivalPhotoDraft(item.draft.formData)))}
 
         {background ? (
           <View style={[styles.errorBox, background.status === 'attention' ? styles.retryBox : styles.backgroundBox]}>

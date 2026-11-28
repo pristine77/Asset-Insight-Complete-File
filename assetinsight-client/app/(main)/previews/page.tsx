@@ -43,6 +43,7 @@ import { SalvageService, salvagePreviewPath, salvageStatusPath, salvageIsProcess
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { previewLoadError } from "@/lib/previewLoadError";
+import { isVideoMediaItem } from "@/lib/mediaCounts";
 import InitialPreviewRetry from "@/components/reports/InitialPreviewRetry";
 
 const AssetMergeDialog = dynamic(
@@ -196,6 +197,10 @@ function summaryForReport(report: CombinedReport) {
             "CAD",
         ],
         ["Images", String((report as any).image_count ?? report.imageUrls?.length ?? 0)],
+        // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you
+        // add Video". The queue summary carries video_count; a server that does
+        // not send it yet reads as 0 rather than hiding the field.
+        ["Videos", String(report.video_count ?? 0)],
       ],
     };
   }
@@ -749,9 +754,11 @@ export default function PreviewsPage() {
                 const status = draft.previewStatus || "idle";
                 const isActive = status === "queued" || status === "processing";
                 const isReady = status === "ready" && Boolean(draft.previewReportId);
-                const imageCount = (draft.media || []).filter(
-                  (item) => item.slot !== "video"
-                ).length;
+                // Owner, 2026-11-27: "anywhere there is a count of Lot,
+                // Images, you add Video". Every media item is one or the
+                // other, so a clip is never also counted as an image.
+                const videoCount = (draft.media || []).filter(isVideoMediaItem).length;
+                const imageCount = (draft.media || []).length - videoCount;
                 const lotCount = Array.isArray(draft.lots) ? draft.lots.length : 0;
                 const processedRevision = Number(draft.previewProcessedRevision || 0);
                 const stale = isReady && processedRevision < Number(draft.revision || 0);
@@ -799,7 +806,7 @@ export default function PreviewsPage() {
                             {draft.title || draft.contractNo || "Untitled draft"}
                           </h3>
                           <p className={styles.createdAt}>
-                            Contract: {draft.contractNo || "Not set"} · {lotCount} lot{lotCount === 1 ? "" : "s"} · {imageCount} image{imageCount === 1 ? "" : "s"} · Updated {PREVIEW_DATE_FORMATTER.format(new Date(draft.updatedAt))}
+                            Contract: {draft.contractNo || "Not set"} · {lotCount} lot{lotCount === 1 ? "" : "s"} · {imageCount} image{imageCount === 1 ? "" : "s"} · {videoCount} video{videoCount === 1 ? "" : "s"} · Updated {PREVIEW_DATE_FORMATTER.format(new Date(draft.updatedAt))}
                           </p>
                           {draft.previewError ? (
                             <div className={`${styles.notice} ${styles.noticeDanger}`}>
@@ -1134,7 +1141,10 @@ export default function PreviewsPage() {
                       </div>
                     </div>
 
-                    <dl className={styles.details}>
+                    {/* Lot Listing cards carry four fields since Videos joined
+                        Lots and Images (owner, 2026-11-27); detailsFour lays
+                        them out in one row instead of wrapping the fourth. */}
+                    <dl className={`${styles.details} ${info.fields.length > 3 ? styles.detailsFour : ""}`}>
                       {info.fields.map(([label, value]) => (
                         <div key={label} className={styles.detail}>
                           <dt className={styles.detailLabel}>{label}</dt>

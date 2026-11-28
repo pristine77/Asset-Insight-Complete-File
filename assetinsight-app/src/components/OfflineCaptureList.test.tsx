@@ -34,7 +34,8 @@ it.each(['ready', 'uploading', 'paused'])('shows explicit resume guidance for an
   const open = jest.fn();
   await render(<OfflineCaptureList onOpen={open} />);
   await waitFor(() => expect(screen.getByText('Report submission needs your confirmation — open the draft, then tap Resume upload. Cloud backup does not submit it.')).toBeTruthy());
-  expect(screen.getByText('1 lots · 2 photos · 1 report-only')).toBeTruthy();
+  // A summary saved before videos were counted reads as 0 videos (2026-11-27).
+  expect(screen.getByText('1 lots · 2 photos · 0 videos · 1 report-only')).toBeTruthy();
   expect(open).not.toHaveBeenCalled();
   await fireEvent.press(screen.getByRole('button', { name: 'Open and submit' }));
   expect(open).toHaveBeenCalledWith('draft-a', 'asset');

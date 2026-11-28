@@ -9,6 +9,7 @@ import backgroundUploadManager, { describeBackgroundUpload } from '../services/b
 import { loadNativeAuctionCamera } from './camera/nativeAuctionCameraModule';
 import LotPhotoCounts from './LotPhotoCounts';
 import { useBackgroundUploads } from './useBackgroundUploads';
+import { videoCountLabel } from '../utils/videoCounts';
 
 type InterruptedMedia = { photos: number; videos: number; pending: number };
 
@@ -136,7 +137,9 @@ export default function OfflineCaptureList({ onOpen }: { onOpen: (id: string, ty
         </View>
         <View style={styles.cardText}>
           <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.heading, { color: colors.text }]}>{item.contractNo || 'Contract not entered'} · {asset ? 'Asset' : 'Lot listing'}</Text>
-          <Text style={[styles.small, { color: colors.textSecondary }]}>{item.counts.lots} lots · {item.counts.images} photos · {item.counts.extraImages} report-only{item.counts.missingImages ? ` · ${item.counts.missingImages} missing` : ''}</Text>
+          {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+              Arrival photos send no video, so their line names none. */}
+          <Text style={[styles.small, { color: colors.textSecondary }]}>{item.counts.lots} lots · {item.counts.images} photos{item.arrivalPhotos ? '' : ` · ${videoCountLabel(item.counts.videos ?? 0)}`} · {item.counts.extraImages} report-only{item.counts.missingImages ? ` · ${item.counts.missingImages} missing` : ''}</Text>
           <Text style={[styles.small, { color: colors.textMuted }]}>Saved on this device · {new Date(item.updatedAt).toLocaleString()}</Text>
         </View>
       </View>

@@ -1,5 +1,6 @@
 import type { DraftCloudSyncErrorKind } from './draftCloudSyncState';
 import { isArrivalPhotoDraft, type ArrivalPhotoDraftData } from './arrivalPhotoDraft';
+import { countSavedLotVideos } from '../utils/videoCounts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 
@@ -1291,6 +1292,9 @@ export const AutoSaveService = {
     savedAt?: string;
     totalImages?: number;
     totalLots?: number;
+    totalVideos?: number;
+    /** Arrival photos send no video, so their restore prompt names no videos. */
+    arrivalPhotos?: boolean;
     formType?: string;
   }> {
     try {
@@ -1309,6 +1313,9 @@ export const AutoSaveService = {
         savedAt: data.savedAt,
         totalImages,
         totalLots: data.lots.length,
+        // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+        totalVideos: countSavedLotVideos(data.lots),
+        arrivalPhotos: isArrivalPhotoDraft(data.formData),
         formType: data.formType,
       };
     } catch (error) {

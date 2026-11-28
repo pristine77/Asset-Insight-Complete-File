@@ -87,6 +87,9 @@ export interface AssetMergeCandidate {
   lotCount: number;
   lotNumbers: string[];
   imageCount: number;
+  /** Distinct lot videos (owner, 2026-11-27: "anywhere there is a count of
+   * Lot, Images, you add Video"). Absent from servers that predate it. */
+  videoCount?: number;
   thumbnailUrl?: string;
   isMergedReport?: boolean;
   owner?: {

@@ -38,6 +38,7 @@ import {
 import { BrowserLocationService } from "@/services/browserLocation";
 import CurrencySelect from "./CurrencySelect";
 import { currencyForReportLocation, normalizeReportCurrency } from "@/lib/reportCurrency";
+import { countWithNoun } from "@/lib/mediaCounts";
 import { useAuthContext } from "@/context/AuthContext";
 import { createLotListing } from "@/services/lotListing";
 import AuctioneerService, { type ArrivalPhotoRequest } from "@/services/auctioneer";
@@ -2120,18 +2121,16 @@ export default function LotListingForm({
     (sum, lot) => sum + (lot.videoFiles?.length || 0),
     0
   );
+  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add
+  // Video". The section summary names videos after photos, even when there are
+  // none; arrival photos never carry video, so that mode keeps photos only.
   const mediaSummary = arrivalPhotos
     ? totalMainPhotos + totalExtraPhotos === 0
       ? "No photos added"
-      : `${totalMainPhotos + totalExtraPhotos} ${totalMainPhotos + totalExtraPhotos === 1 ? "photo" : "photos"}`
+      : countWithNoun(totalMainPhotos + totalExtraPhotos, "photo")
     : mixedLots.length === 0
       ? "No lots added"
-      : mixedLots.length +
-        " " +
-        (mixedLots.length === 1 ? "lot" : "lots") +
-        " · " +
-        (totalMainPhotos + totalExtraPhotos) +
-        ((totalMainPhotos + totalExtraPhotos) === 1 ? " photo" : " photos");
+      : `${countWithNoun(mixedLots.length, "lot")} · ${countWithNoun(totalMainPhotos + totalExtraPhotos, "photo")} · ${countWithNoun(totalVideos, "video")}`;
   const detailsComplete =
     Boolean(contractNo.trim()) &&
     /^[A-Z]{3}$/.test(currency.trim()) &&
@@ -2803,6 +2802,7 @@ export default function LotListingForm({
         {auctioneer && onAcceptedAndContinue ? (
           <AuctioneerContinueAction
             disabled={submitting || restoreBlocked || draftSaving}
+            contractNo={auctioneer.contract.contractNo}
             onClick={() => void onSubmit(undefined, true)}
           />
         ) : null}

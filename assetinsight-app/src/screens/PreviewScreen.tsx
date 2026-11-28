@@ -61,6 +61,7 @@ import {
 } from "../utils/previewSerialNumber";
 import { applyPreviewSpecEdit, previewSpecFieldKey } from "../utils/previewSpecEdits";
 import { getPreviewLotPhotoEntries } from "../utils/previewLotPhotos";
+import { countPreviewLotVideos, videoCountLabel } from "../utils/videoCounts";
 import FarmlandValuationSummary from "../components/FarmlandValuationSummary";
 import { realEstateSubmissionPath, shouldResubmitRealEstate } from "../utils/realEstateSubmission";
 import {
@@ -387,6 +388,8 @@ interface AssetLot {
   image_urls?: string[];
   extra_image_indexes?: number[];
   extra_image_urls?: string[];
+  /** The lot's camera clips, counted in Report Statistics (2026-11-27). */
+  video_urls?: string[];
   mixed_group_index?: number;
   sub_mode?: string;
   condition_report_selections?: Record<string, string>;
@@ -1807,6 +1810,8 @@ const PreviewScreen = ({
   const renderAssetPreview = () => {
     const lots: AssetLot[] = Array.isArray(previewData?.lots) ? previewData.lots : [];
     const bankPhotosEnabled = previewData?.bank_photos_enabled === true;
+    // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+    const videoCount = countPreviewLotVideos(lots);
 
     return (
       <>
@@ -1911,6 +1916,10 @@ const PreviewScreen = ({
             <View style={styles.statItem}>
               <Text style={[styles.statValue, { color: "#2563EB" }]}>{imageCount}</Text>
               <Text style={styles.statLabel}>Images</Text>
+            </View>
+            <View style={styles.statItem} testID="asset-preview-video-count">
+              <Text style={[styles.statValue, { color: "#0F766E" }]}>{videoCount}</Text>
+              <Text style={styles.statLabel}>Videos</Text>
             </View>
           </View>
         </View>
@@ -2277,13 +2286,7 @@ const PreviewScreen = ({
     const bankPhotosEnabled = previewData?.bank_photos_enabled === true;
     // Owner, 2026-11-27 ("it should say video too"): the videos the lots show,
     // camera clips and preview-added alike, each counted once.
-    const videoCount = new Set(
-      lots.flatMap((lot) =>
-        Array.isArray(lot?.video_urls)
-          ? lot.video_urls.filter((url): url is string => typeof url === "string" && url.trim().length > 0)
-          : []
-      )
-    ).size;
+    const videoCount = countPreviewLotVideos(lots);
 
     return (
       <>
@@ -2292,7 +2295,10 @@ const PreviewScreen = ({
           <Feather name="list" size={20} color={themeColor} />
           <View style={styles.typeBadgeText}>
             <Text style={[styles.typeBadgeTitle, { color: themeColor }]}>Lot Listing</Text>
-            <Text style={styles.typeBadgeSubtitle}>{lots.length} lots | {imageCount} images</Text>
+            {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video". */}
+            <Text style={styles.typeBadgeSubtitle} testID="lot-listing-preview-badge-counts">
+              {lots.length} lots | {imageCount} images | {videoCountLabel(videoCount)}
+            </Text>
           </View>
         </View>
 

@@ -2,6 +2,7 @@ import React from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useAppTheme } from '../../context/ThemeContext';
 import type { AuctioneerWorkItemSetup } from '../../services/auctioneerService';
+import { confirmCloseLotting } from './confirmCloseLotting';
 
 export default function AuctioneerFormHeader({ setup, disabled, closeDisabled, submitting, paused, onPress, onSubmit }: {
   setup: AuctioneerWorkItemSetup;
@@ -26,7 +27,8 @@ export default function AuctioneerFormHeader({ setup, disabled, closeDisabled, s
         accessibilityHint="Submit this report and close the form."
         accessibilityState={{ disabled: closeDisabled, busy: submitting }}
         style={[styles.button, styles.closeButton, closeDisabled && styles.disabled]}
-        disabled={closeDisabled} onPress={onSubmit}>
+        // Close asks first (owner, 2026-11-27; confirmCloseLotting); Resume upload does not.
+        disabled={closeDisabled} onPress={paused ? onSubmit : () => confirmCloseLotting(setup.contract.contractNo, onSubmit)}>
         {submitting ? <ActivityIndicator accessibilityRole="progressbar" accessibilityLabel="Submitting report" color="#fff" size="small" /> : null}
         <Text style={styles.buttonText}>{paused ? 'Resume\nupload' : 'Create Lot &\nClose'}</Text>
       </TouchableOpacity>

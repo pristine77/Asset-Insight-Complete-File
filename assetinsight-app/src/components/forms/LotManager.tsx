@@ -23,6 +23,7 @@ import {
   withSavedPhotoEdits,
   withoutPhotoEdits,
 } from '../../utils/photoFileUtils';
+import { countFormLotVideos } from '../../utils/videoCounts';
 
 interface ImageInfo {
   uri: string;
@@ -903,6 +904,17 @@ const LotManager = ({
             </Text>
             <Text style={styles.summaryLabel}>Images</Text>
           </View>
+          {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+              Arrival photos send no video, so that mode keeps Lots and Images only. */}
+          {!photosOnly ? (
+            <>
+              <View style={styles.summaryDivider} />
+              <View style={styles.summaryItem} testID="lot-manager-video-count">
+                <Text style={styles.summaryValue}>{countFormLotVideos(lots)}</Text>
+                <Text style={styles.summaryLabel}>Videos</Text>
+              </View>
+            </>
+          ) : null}
         </View>
       )}
       </>

@@ -595,6 +595,8 @@ describe("AssetForm manual save and submission workflow", () => {
     render(<AssetForm auctioneer={auctioneer} onAcceptedAndContinue={onAcceptedAndContinue} onSuccess={onSuccess} />);
     addTestMedia();
     fireEvent.click(screen.getByRole("button", { name: "Create Lot & Close" }));
+    // Create Lot & Close asks first (owner, 2026-11-27): Yes.
+    fireEvent.click(screen.getByRole("button", { name: "Yes, Create Lot & Close" }));
 
     await waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
     const request = mocks.enqueue.mock.calls[0][0] as BackgroundUploadRequest;
@@ -632,6 +634,8 @@ describe("AssetForm manual save and submission workflow", () => {
     render(<AssetForm auctioneer={makeAuctioneerSetup()} onAcceptedAndContinue={vi.fn()} onSuccess={onSuccess} />);
     addTestMedia();
     fireEvent.click(screen.getByRole("button", { name: "Create Lot & Close" }));
+    // Create Lot & Close asks first (owner, 2026-11-27): Yes.
+    fireEvent.click(screen.getByRole("button", { name: "Yes, Create Lot & Close" }));
     await screen.findByText(/Browser storage is full/);
     expect(onSuccess).not.toHaveBeenCalled();
     expect(mocks.createAsset).not.toHaveBeenCalled();
@@ -733,8 +737,13 @@ describe("AssetForm manual save and submission workflow", () => {
         normal: screen.getByRole("button", { name: "Create Lot & Close" }),
         save: screen.getByRole("button", { name: /Save draft/i }),
       };
+      // Close asks first (owner, 2026-11-27): its click opens the question, and
+      // Yes is what submits, so a Close-first run answers Yes as its first
+      // action; Close clicked later only opens the question again.
+      if (first === "normal") act(() => actions.normal.click());
       act(() => {
-        actions[first].click();
+        if (first === "normal") screen.getByRole("button", { name: "Yes, Create Lot & Close" }).click();
+        else actions[first].click();
         actions.continue.click();
         actions.normal.click();
         actions.save.click();

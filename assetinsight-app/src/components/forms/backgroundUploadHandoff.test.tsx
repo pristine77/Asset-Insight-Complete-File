@@ -30,6 +30,17 @@ import backgroundUploadManager, {
 import { waitForStableConnection } from '../../services/uploadAutoResume';
 import type { AuctionManagementTaskPayload } from '../../services/auctionManagementService';
 import durableReportTransfer from '../../services/durableReportTransfer';
+import { CLOSE_LOTTING_CONFIRM, CLOSE_LOTTING_TITLE } from './confirmCloseLotting';
+/*
+ * Create Lot & Close asks "Finished lotting this contract?" first (owner,
+ * 2026-11-27; confirmCloseLotting). These tests are about what Close then
+ * does, so they answer Yes to that one question; every other alert stays
+ * silent, as before.
+ */
+const answerCloseLottingYes = (title?: string, _message?: string, buttons?: Array<{ text?: string; onPress?: () => void }>) => {
+  if (title === CLOSE_LOTTING_TITLE) buttons?.find((button) => button.text === CLOSE_LOTTING_CONFIRM)?.onPress?.();
+};
+
 
 // Each test mounts a full report form, some twice; the first mount in the file
 // is slow on a cold module cache.
@@ -137,7 +148,7 @@ beforeEach(() => {
   mockOwner = 'owner';
   setUploadOwner(mockOwner);
   backgroundUploadManager.resetForTests();
-  jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(Alert, 'alert').mockImplementation(answerCloseLottingYes as typeof Alert.alert);
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.mocked(OfflineQueueService.getConnectivityStatus).mockReset().mockResolvedValue({ status: 'online' } as any);
   jest.mocked(OfflineQueueService.getSubmissionError).mockReturnValue({ title: 'Upload failed', message: 'Retry this submission.' } as any);

@@ -22,6 +22,7 @@ import salvageService from '../services/salvageService';
 import { salvageDisplayText } from '../utils/salvageDisplayText';
 import { previewLoadError } from '../services/previewLoadError';
 import { getAuthOperationEpoch } from '../services/authSessionOperation';
+import { countDraftMediaVideos, videoCountLabel } from '../utils/videoCounts';
 
 type ReportType = 'Asset' | 'RealEstate' | 'LotListing' | 'Salvage';
 type PreviewMode = 'pending' | 'submitted';
@@ -56,6 +57,7 @@ type PreviewItem = {
   draftProcessedRevision?: number;
   lotCount?: number;
   imageCount?: number;
+  videoCount?: number;
   previewError?: string;
   /** Server's own answer; false = no preview was ever made to open. */
   previewAvailable?: boolean;
@@ -310,6 +312,8 @@ const PreviewsScreen = ({
         imageCount: Array.isArray(draft.media)
           ? draft.media.filter((media) => media.slot !== 'video').length
           : 0,
+        // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+        videoCount: countDraftMediaVideos(draft.media),
         previewError: draft.previewError,
         draftSubmissionMessage: draft.submission?.status === 'failed' ? draft.submission.message : undefined,
       })),
@@ -614,7 +618,7 @@ const PreviewsScreen = ({
                 <View style={styles.metadataItem}>
                   <Text style={styles.metadataLabel}>MEDIA</Text>
                   <Text style={styles.metadataValue}>
-                    {item.lotCount || 0} lots · {item.imageCount || 0} images
+                    {item.lotCount || 0} lots · {item.imageCount || 0} images · {videoCountLabel(item.videoCount || 0)}
                   </Text>
                 </View>
               </>

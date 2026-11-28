@@ -20,6 +20,17 @@ import * as cameraTiming from '../camera/cameraDeadline';
 import NetInfo from '@react-native-community/netinfo';
 import { getSubmissionError } from '../../services/connectivityService';
 import { proposalItemLotId } from './proposalListPolicy';
+import { CLOSE_LOTTING_CONFIRM, CLOSE_LOTTING_TITLE } from './confirmCloseLotting';
+/*
+ * Create Lot & Close asks "Finished lotting this contract?" first (owner,
+ * 2026-11-27; confirmCloseLotting). These tests are about what Close then
+ * does, so they answer Yes to that one question; every other alert stays
+ * silent, as before.
+ */
+const answerCloseLottingYes = (title?: string, _message?: string, buttons?: Array<{ text?: string; onPress?: () => void }>) => {
+  if (title === CLOSE_LOTTING_TITLE) buttons?.find((button) => button.text === CLOSE_LOTTING_CONFIRM)?.onPress?.();
+};
+
 
 let mockOwner: string | null = 'owner';
 let mockLatestCamera: any;
@@ -127,7 +138,7 @@ beforeEach(() => {
   jest.mocked(lotListingService.createLotListing).mockReset();
   mockOwner = 'owner';
   setUploadOwner(mockOwner);
-  jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(Alert, 'alert').mockImplementation(answerCloseLottingYes as typeof Alert.alert);
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.mocked(OfflineQueueService.getConnectivityStatus).mockReset().mockResolvedValue({ status: 'online' } as any);
   jest.mocked(OfflineQueueService.shouldQueueAfterError).mockResolvedValue(false);

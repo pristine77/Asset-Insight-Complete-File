@@ -4,11 +4,14 @@ import { Feather } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
 import type { MixedLot } from '../camera/types';
 import LotPhotoCounts from '../LotPhotoCounts';
+import { countFormLotVideos } from '../../utils/videoCounts';
 
 type Props = { mode: 'online' | 'offline'; onChange: (value: 'online' | 'offline') => void;
-  lots: MixedLot[]; savedAt?: string; error?: string; disabled?: boolean; paused?: boolean; manualSubmissionRequired?: boolean; reviewingSavedDraft?: boolean; onSave: () => void; onPause?: () => void };
+  lots: MixedLot[]; savedAt?: string; error?: string; disabled?: boolean; paused?: boolean; manualSubmissionRequired?: boolean; reviewingSavedDraft?: boolean; onSave: () => void; onPause?: () => void;
+  /** Arrival photos send no video, so their tiles stay Lots, Photos and Report-only. */
+  arrivalPhotos?: boolean };
 
-export default memo(function OfflineCapturePanel({ mode, onChange, lots, savedAt, error, disabled, paused, manualSubmissionRequired, reviewingSavedDraft, onSave, onPause }: Props) {
+export default memo(function OfflineCapturePanel({ mode, onChange, lots, savedAt, error, disabled, paused, manualSubmissionRequired, reviewingSavedDraft, onSave, onPause, arrivalPhotos }: Props) {
   const { colors } = useAppTheme();
   const counts = useMemo(() => lots.map(lot => ({ id: lot.id, lotNumber: lot.lotNumber,
     images: lot.files.length + lot.extraFiles.length, extraImages: lot.extraFiles.length,
@@ -18,6 +21,11 @@ export default memo(function OfflineCapturePanel({ mode, onChange, lots, savedAt
   const images = counts.reduce((sum, lot) => sum + lot.images, 0);
   const extra = counts.reduce((sum, lot) => sum + lot.extraImages, 0);
   const missing = counts.reduce((sum, lot) => sum + lot.missingImages, 0);
+  // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+  const videos = countFormLotVideos(lots);
+  const tiles: ReadonlyArray<readonly [number, string]> = arrivalPhotos
+    ? [[lots.length, 'Lots'], [images, 'Photos'], [extra, 'Report-only']]
+    : [[lots.length, 'Lots'], [images, 'Photos'], [videos, 'Videos'], [extra, 'Report-only']];
   const statusColor = error ? colors.danger : savedAt ? colors.success : colors.textMuted;
   return <View style={[styles.panel, { backgroundColor: colors.surface, borderColor: colors.border }]}>
     <Text style={[styles.heading, { color: colors.text }]}>Capture mode</Text>
@@ -59,8 +67,8 @@ export default memo(function OfflineCapturePanel({ mode, onChange, lots, savedAt
       </TouchableOpacity>
     </> : null}
     <View style={styles.stats}>
-      {([[lots.length, 'Lots'], [images, 'Photos'], [extra, 'Report-only']] as const).map(([value, label]) =>
-        <View key={label} style={[styles.stat, { backgroundColor: colors.surfaceMuted }]}>
+      {tiles.map(([value, label]) =>
+        <View key={label} testID={`capture-stat-${label}`} style={[styles.stat, { backgroundColor: colors.surfaceMuted }]}>
           <Text numberOfLines={2} adjustsFontSizeToFit style={[styles.statValue, { color: colors.text }]}>{value}{'\n'}<Text style={[styles.small, { color: colors.textMuted }]}>{label}</Text></Text>
         </View>)}
     </View>

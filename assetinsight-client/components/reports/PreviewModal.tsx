@@ -36,6 +36,7 @@ import {
 } from "@/lib/previewSerialNumber";
 import { applyPreviewSpecEdit } from "@/lib/previewSpecEdits";
 import { getPreviewLotPhotoEntries } from "@/lib/previewLotPhotos";
+import { countLotVideoUrls } from "@/lib/mediaCounts";
 import {
   buildLotValuationLines,
   formatLotValuationValue,
@@ -1971,7 +1972,7 @@ export default function PreviewModal({
             {/* Quick Stats */}
             <div className="rounded-xl border border-[var(--app-info-border)] bg-[var(--app-info-soft)] p-4">
               <h4 className="text-sm font-bold text-[var(--app-text)] mb-3">📊 Report Statistics</h4>
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
                 <div className="text-center">
                   <div className="text-2xl font-bold text-[var(--app-accent)]">{previewData?.lots?.length || 0}</div>
                   <div className="text-xs text-[var(--app-text-muted)]">Total Lots</div>
@@ -1995,6 +1996,13 @@ export default function PreviewModal({
                 <div className="text-center">
                   <div className="text-2xl font-bold text-[var(--app-info)]">{imageCount ?? "-"}</div>
                   <div className="text-xs text-[var(--app-text-muted)]">Images</div>
+                </div>
+                {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images,
+                    you add Video". Each distinct lot video counts once, as in
+                    the Lot Listing preview. */}
+                <div className="text-center" data-testid="asset-preview-video-count">
+                  <div className="text-2xl font-bold text-[var(--app-accent)]">{countLotVideoUrls(previewData?.lots)}</div>
+                  <div className="text-xs text-[var(--app-text-muted)]">Videos</div>
                 </div>
               </div>
             </div>

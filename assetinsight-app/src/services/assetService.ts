@@ -177,6 +177,8 @@ export interface AssetMergeCandidate {
   lotCount: number;
   lotNumbers: string[];
   imageCount: number;
+  /** The report's lot videos; optional until every server sends it (2026-11-27). */
+  videoCount?: number;
   thumbnailUrl?: string;
   isMergedReport?: boolean;
   owner?: {

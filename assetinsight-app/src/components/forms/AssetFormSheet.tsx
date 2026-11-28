@@ -64,8 +64,10 @@ import {
   normalizeHiddenLocation,
   type HiddenLocationSnapshot,
 } from '../../utils/mobileLocation';
+import { countFormLotVideos, countSavedLotVideos, videoCountLabel } from '../../utils/videoCounts';
 import AuctioneerFormBoundary, { type AuctioneerFormControl } from './AuctioneerFormBoundary';
 import AuctioneerFormHeader from './AuctioneerFormHeader';
+import { confirmCloseLotting } from './confirmCloseLotting';
 import type { AuctioneerWorkItemSetup } from '../../services/auctioneerService';
 import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
@@ -207,6 +209,7 @@ const AssetFormSheet = ({
     savedAt?: string;
     totalImages?: number;
     totalLots?: number;
+    totalVideos?: number;
   } | null>(null);
   const [currentDraftId, setCurrentDraftId] = useState<string | null>(null);
   const draftIdentityRef = useRef(randomUUID());
@@ -325,6 +328,7 @@ const AssetFormSheet = ({
           savedAt: summary.savedAt,
           totalImages: summary.totalImages,
           totalLots: summary.totalLots,
+          totalVideos: summary.totalVideos,
         });
         setShowRestorePrompt(true);
       }
@@ -444,7 +448,8 @@ const AssetFormSheet = ({
 
         Alert.alert(
           'Restored',
-          `Restored ${data.lots.reduce((sum, l) => sum + l.mainImages.length + l.extraImages.length, 0)} images from ${data.lots.length} lot(s).`
+          // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+          `Restored ${data.lots.reduce((sum, l) => sum + l.mainImages.length + l.extraImages.length, 0)} images and ${videoCountLabel(countSavedLotVideos(data.lots))} from ${data.lots.length} lot(s).`
         );
       }
     } catch (error) {
@@ -2164,7 +2169,8 @@ const AssetFormSheet = ({
           styles.submitButtonDetails,
           (submitting || (!saveOnly && currencyLoading) || (!saveOnly && lots.reduce((sum, lot) => sum + lot.files.length + lot.extraFiles.length, 0) === 0)) && styles.submitButtonDisabled,
         ]}
-        onPress={() => void handleSubmit()}
+        // Create Lot & Close asks first (owner, 2026-11-27; confirmCloseLotting).
+        onPress={() => (auctioneer && !saveOnly && !uploadPaused) ? confirmCloseLotting(auctioneer.contract.contractNo, () => void handleSubmit()) : void handleSubmit()}
         accessibilityRole="button" accessibilityLabel={saveOnly ? 'Save offline asset report' : uploadPaused ? 'Resume upload' : auctioneer ? 'Create Lot & Close' : 'Submit asset report'}
         disabled={submitting || (!saveOnly && currencyLoading) || (!saveOnly && lots.reduce((sum, lot) => sum + lot.files.length + lot.extraFiles.length, 0) === 0)}>
         {submitting ? (
@@ -2193,6 +2199,8 @@ const AssetFormSheet = ({
     const totalLots = lots.filter(
       (lot) => lot.files.length > 0 || lot.extraFiles.length > 0
     ).length;
+    // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
+    const totalVideos = countFormLotVideos(lots);
     const uploadStageTitle = uploadStatus?.stage === 'preparing'
       ? 'Preparing Images'
       : uploadStatus?.stage === 'creating_session'
@@ -2238,6 +2246,11 @@ const AssetFormSheet = ({
                 <View style={styles.progressStat}>
                   <Text style={styles.progressStatValue}>{totalImages}</Text>
                   <Text style={styles.progressStatLabel}>Images</Text>
+                </View>
+                <View style={styles.progressStatDivider} />
+                <View style={styles.progressStat} testID="asset-upload-video-count">
+                  <Text style={styles.progressStatValue}>{totalVideos}</Text>
+                  <Text style={styles.progressStatLabel}>Videos</Text>
                 </View>
                 <View style={styles.progressStatDivider} />
                 <View style={styles.progressStat}>
@@ -2380,7 +2393,8 @@ const AssetFormSheet = ({
               styles.submitButton,
               (submitting || (!saveOnly && currencyLoading) || (!saveOnly && totalImages === 0)) && styles.submitButtonDisabled,
             ]}
-            onPress={() => void handleSubmit()}
+            // Create Lot & Close asks first (owner, 2026-11-27; confirmCloseLotting).
+            onPress={() => (auctioneer && !saveOnly && !uploadPaused) ? confirmCloseLotting(auctioneer.contract.contractNo, () => void handleSubmit()) : void handleSubmit()}
             accessibilityRole="button" accessibilityLabel={saveOnly ? 'Save offline asset report' : uploadPaused ? 'Resume upload' : auctioneer ? 'Create Lot & Close' : 'Submit asset report'}
             disabled={submitting || (!saveOnly && currencyLoading) || (!saveOnly && totalImages === 0)}>
             {submitting ? (
@@ -2535,8 +2549,8 @@ const AssetFormSheet = ({
               </View>
               <Text style={styles.restoreModalTitle}>Restore Previous Session?</Text>
               <Text style={styles.restoreModalText}>
-                Found {autoSaveInfo?.totalImages || 0} images from {autoSaveInfo?.totalLots || 0}{' '}
-                lot(s)
+                Found {autoSaveInfo?.totalImages || 0} images and {videoCountLabel(autoSaveInfo?.totalVideos || 0)} from{' '}
+                {autoSaveInfo?.totalLots || 0} lot(s)
                 {autoSaveInfo?.savedAt &&
                   `\nSaved: ${new Date(autoSaveInfo.savedAt).toLocaleString()}`}
               </Text>
