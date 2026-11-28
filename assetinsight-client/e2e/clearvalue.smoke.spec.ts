@@ -1139,12 +1139,12 @@ test("mobile preview actions remain visible without page overflow", async ({
 
   await expect(
     page.getByRole("button", {
-      name: "Preview Asset report: E2E Asset Preview",
+      name: "Preview Asset report: Contract CV-E2E-ASSET-PREVIEW, E2E Asset Preview",
     })
   ).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Preview Lot Listing report: CV-E2E-LOT-PREVIEW",
+      name: "Preview Lot Listing report: Contract CV-E2E-LOT-PREVIEW",
     })
   ).toBeVisible();
   await expectNoHorizontalOverflow(page);
@@ -1161,7 +1161,7 @@ test("asset preview cover and bulk required selections stay responsive in both t
 
   await page
     .getByRole("button", {
-      name: "Preview Asset report: E2E Asset Preview",
+      name: "Preview Asset report: Contract CV-E2E-ASSET-PREVIEW, E2E Asset Preview",
     })
     .click();
 
@@ -1306,7 +1306,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.goto("/previews");
       await expect(page).toHaveURL(/\/previews$/);
       await expect(page).toHaveTitle(/Asset Insight/i);
-      await page.getByRole("button", { name: "Preview Asset report: E2E Asset Preview" }).click();
+      await page.getByRole("button", { name: "Preview Asset report: Contract CV-E2E-ASSET-PREVIEW, E2E Asset Preview" }).click();
       await expect(page.getByRole("dialog", { name: "Preview & Edit Report" })).toBeVisible();
     };
     await openPreview();
@@ -1421,7 +1421,7 @@ test("preview save is single-flight and blocks editing until the write settles",
   await page.goto("/previews");
   await page
     .getByRole("button", {
-      name: "Preview Asset report: E2E Asset Preview",
+      name: "Preview Asset report: Contract CV-E2E-ASSET-PREVIEW, E2E Asset Preview",
     })
     .click();
   const preview = page.getByRole("dialog", { name: "Preview & Edit Report" });

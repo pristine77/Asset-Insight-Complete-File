@@ -1,5 +1,6 @@
 "use client";
 import { useReportActivity } from "./drafts/useReportActivity";
+import { useUntouchedForm } from "./drafts/useUntouchedForm";
 
 import React, {
   useCallback,
@@ -552,6 +553,9 @@ export default function LotListingForm({
   const statusCallbackRef = useRef(onDraftStatusChange);
   const mountRestoreStartedRef = useRef(false);
   const shownDuplicateMessageRef = useRef<string | null>(null);
+  // Owner, 2026-11-28 ("do 5-9"): "Unsaved changes" only once the user has
+  // changed something; see useUntouchedForm for the shared rule.
+  const untouched = useUntouchedForm();
 
   useEffect(
     () => () => {
@@ -633,11 +637,14 @@ export default function LotListingForm({
       requestGeneration,
       accuracy,
       restored = false,
+      byUser = false,
     }: {
       coordinates: { latitude: number; longitude: number };
       requestGeneration: number;
       accuracy?: number | null;
       restored?: boolean;
+      /** Re-detect was pressed: the new location is the user's change. */
+      byUser?: boolean;
     }) => {
       if (
         !isValidBrowserCoordinates(
@@ -705,8 +712,14 @@ export default function LotListingForm({
           delete next.location;
           return next;
         });
+        // The revision always advances, so a save already under way is not
+        // reported as saved and the next save carries this location.
         requestedRevisionRef.current += 1;
-        reportDraftStatus("dirty", "Unsaved changes");
+        // Owner, 2026-11-28 ("do 5-9"): the location and currency detected
+        // on open (or a restored draft's location named on open) are not a
+        // change; they show the chip only after the user changed something.
+        if (byUser) untouched.touch();
+        if (!untouched.isUntouched()) reportDraftStatus("dirty", "Unsaved changes");
       } catch {
         if (
           controller.signal.aborted ||
@@ -726,10 +739,10 @@ export default function LotListingForm({
         }
       }
     },
-    [reportDraftStatus]
+    [reportDraftStatus, untouched]
   );
 
-  const requestCurrentLocation = useCallback(() => {
+  const requestCurrentLocation = useCallback(({ byUser = false }: { byUser?: boolean } = {}) => {
     const requestGeneration = ++locationRequestGenerationRef.current;
     currencyDetectionRequestRef.current = currencyTouchedRef.current ? null : requestGeneration;
     currencyDetectionResultRef.current = null;
@@ -752,6 +765,7 @@ export default function LotListingForm({
           },
           requestGeneration,
           accuracy: position.coords?.accuracy,
+          byUser,
         });
       },
       () => {
@@ -939,11 +953,13 @@ export default function LotListingForm({
     userId,
   ]);
 
+  // Called only from the user's own edits (typing, picking, lots, photos).
   const markDirty = useCallback(() => {
     if (autosaveBlockedRef.current || restoreBlockedRef.current || arrivalPhotosRef.current) return;
     requestedRevisionRef.current += 1;
+    untouched.touch();
     reportDraftStatus("dirty");
-  }, [reportDraftStatus]);
+  }, [reportDraftStatus, untouched]);
 
   useEffect(
     () => () => {
@@ -956,6 +972,8 @@ export default function LotListingForm({
 
   const applyRestoredDraft = useCallback(
     (data: DraftSnapshot, revision: number, missingMediaCount: number) => {
+      // The draft as loaded is the new starting point, not a change.
+      untouched.reset();
       submissionActivityIdRef.current = data.submissionActivityId;
       forceNewSubmissionRef.current = data.forceNewSubmission === true;
       supersededSubmissionIdRef.current = data.supersededSubmissionId || null;
@@ -1062,6 +1080,7 @@ export default function LotListingForm({
       reportDraftStatus,
       requestCurrentLocation,
       resolveCoordinatesToLocation,
+      untouched,
     ]
   );
 
@@ -1373,6 +1392,8 @@ export default function LotListingForm({
   }, [deleteDraftStorage]);
 
   const resetFormState = useCallback(() => {
+    // Cleared or accepted: the next listing starts untouched.
+    untouched.reset();
     submissionActivityIdRef.current = undefined;
     locationRequestGenerationRef.current += 1;
     locationLookupAbortRef.current?.abort();
@@ -1410,6 +1431,7 @@ export default function LotListingForm({
     importedLocation,
     importedSalesDate,
     requestCurrentLocation,
+    untouched,
   ]);
 
   const handleConfirmedAction = useCallback(async () => {
@@ -1457,6 +1479,8 @@ export default function LotListingForm({
     }
     activeFormOperationRef.current = "draft-save";
     requestedRevisionRef.current += 1;
+    // A location detected after this save starts must say it is not saved.
+    untouched.touch();
     const controller = new AbortController();
     draftSaveAbortRef.current = controller;
     if (draftProgressClearTimerRef.current) {
@@ -1488,7 +1512,7 @@ export default function LotListingForm({
         draftProgressClearTimerRef.current = null;
       }, 2500);
     }
-  }, [flushDraft, reportDraftStatus, restoringDraft, submitting]);
+  }, [flushDraft, reportDraftStatus, restoringDraft, submitting, untouched]);
 
   const validateForm = useCallback(
     ({ requireMedia = true }: { requireMedia?: boolean } = {}) => {
@@ -2457,7 +2481,7 @@ export default function LotListingForm({
                   <button
                     type="button"
                     className="font-semibold text-[var(--app-accent)] hover:underline"
-                    onClick={requestCurrentLocation}
+                    onClick={() => requestCurrentLocation({ byUser: true })}
                   >
                     Re-detect
                   </button>
@@ -2481,8 +2505,11 @@ export default function LotListingForm({
                   }}
                   onBlur={(event) => {
                     if (currencyTouchedRef.current) return;
-                    const detected = currencyForReportLocation(event.target.value);
-                    setCurrency(detected || "");
+                    const detected = currencyForReportLocation(event.target.value) || "";
+                    // Owner, 2026-11-28 ("do 5-9"): leaving the field without
+                    // changing anything is not a change.
+                    if (detected === currency) return;
+                    setCurrency(detected);
                     markDirty();
                   }}
                   placeholder="Detecting browser location…"

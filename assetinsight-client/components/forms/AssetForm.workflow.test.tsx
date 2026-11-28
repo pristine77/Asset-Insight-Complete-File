@@ -1818,7 +1818,70 @@ describe("AssetForm manual save and submission workflow", () => {
     expect(mocks.upsertWithMedia).not.toHaveBeenCalled();
   });
 
-  it("keeps an immediately resolved legacy draft location marked dirty after hydration", async () => {
+  // Owner, 2026-11-28 ("do 5-9"): "Unsaved changes" only once the user has
+  // changed something; what the form fills in by itself is not a change.
+  describe("unsaved-changes chip", () => {
+    const reportedDirty = (onDraftStatusChange: ReturnType<typeof vi.fn>) =>
+      onDraftStatusChange.mock.calls.some(([status]) => status === "dirty");
+
+    it("stays off for the location and currency detected on open, and comes on with the first edit", async () => {
+      const onDraftStatusChange = vi.fn();
+      render(<AssetForm onDraftStatusChange={onDraftStatusChange} />);
+      await waitForResolvedAssetLocation();
+      expect(screen.getByLabelText(/Currency/i)).toHaveValue("GBP");
+      expect(reportedDirty(onDraftStatusChange)).toBe(false);
+
+      fireEvent.change(screen.getByLabelText(/Client name/i), {
+        target: { value: "Chip Client" },
+      });
+      await waitFor(() =>
+        expect(onDraftStatusChange).toHaveBeenLastCalledWith("dirty", "Unsaved changes")
+      );
+    });
+
+    it("stays off when the signed-in appraiser's details arrive after the form opened", async () => {
+      const onDraftStatusChange = vi.fn();
+      mocks.authUser.mockReturnValue({ _id: "user-asset-workflow" });
+      const view = render(<AssetForm onDraftStatusChange={onDraftStatusChange} />);
+      await waitForResolvedAssetLocation();
+      mocks.authUser.mockReturnValue({ _id: "user-asset-workflow", username: "Alex Appraiser", companyName: "Asset Insight QA" });
+      view.rerender(<AssetForm onDraftStatusChange={onDraftStatusChange} />);
+      await waitFor(() => expect(screen.getByLabelText(/^Appraiser/i)).toHaveValue("Alex Appraiser"));
+      expect(reportedDirty(onDraftStatusChange)).toBe(false);
+    });
+
+    it("comes on when the user adds a photo", async () => {
+      const onDraftStatusChange = vi.fn();
+      render(<AssetForm onDraftStatusChange={onDraftStatusChange} />);
+      await waitForResolvedAssetLocation();
+      addTestMedia();
+      await waitFor(() =>
+        expect(onDraftStatusChange).toHaveBeenLastCalledWith("dirty", "Unsaved changes")
+      );
+    });
+
+    it("counts a location from a pressed Re-detect as the user's change", async () => {
+      const onDraftStatusChange = vi.fn();
+      render(<AssetForm onDraftStatusChange={onDraftStatusChange} />);
+      await waitForResolvedAssetLocation();
+      mocks.reverseGeocode.mockResolvedValueOnce({
+        location: "1 Other Street, London, United Kingdom",
+        currency: "GBP",
+        attribution: "© OpenStreetMap contributors",
+        attributionUrl: OPENSTREETMAP_COPYRIGHT_URL,
+        source: "nominatim",
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+      await waitFor(() =>
+        expect(onDraftStatusChange).toHaveBeenCalledWith("dirty", "Unsaved changes")
+      );
+    });
+  });
+
+  // Owner, 2026-11-28 ("do 5-9"): a legacy draft's location named while it
+  // loads is part of the draft as loaded, so it reads as restored, not as
+  // "Unsaved changes" or "Location updated · save again".
+  it("keeps an immediately resolved legacy draft location reading as restored after hydration", async () => {
     const restoredLots = deferred<[]>();
     const onDraftStatusChange = vi.fn();
     mocks.restoreLots.mockReturnValueOnce(restoredLots.promise);
@@ -1835,14 +1898,17 @@ describe("AssetForm manual save and submission workflow", () => {
     await waitFor(() => {
       const calls = onDraftStatusChange.mock.calls;
       expect(calls[calls.length - 1]).toEqual([
-        "dirty",
-        "Location updated · save again",
+        "saved",
+        "Draft and photos restored",
       ]);
     });
+    expect(
+      onDraftStatusChange.mock.calls.some(([status]) => status === "dirty")
+    ).toBe(false);
     expect(mocks.geolocation).not.toHaveBeenCalled();
   });
 
-  it("marks a delayed legacy location migration dirty and saves the readable tuple as a new revision", async () => {
+  it("names a delayed legacy location without the unsaved chip and saves the readable tuple as a new revision", async () => {
     const lookup = deferred<{
       location: string;
       currency: string;
@@ -1879,14 +1945,9 @@ describe("AssetForm manual save and submission workflow", () => {
       await lookup.promise;
     });
     await waitForResolvedAssetLocation();
-    await waitFor(() => {
-      const calls = onDraftStatusChange.mock.calls;
-      expect(calls).toContainEqual([
-        "dirty",
-        "Location updated · save again",
-      ]);
-      expect(calls[calls.length - 1]?.[0]).toBe("dirty");
-    });
+    const calls = onDraftStatusChange.mock.calls;
+    expect(calls[calls.length - 1]).toEqual(["saved", "Draft and photos restored"]);
+    expect(calls.some(([status]) => status === "dirty")).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: /Save draft/i }));
     await waitFor(() => expect(mocks.upsertWithMedia).toHaveBeenCalledOnce());

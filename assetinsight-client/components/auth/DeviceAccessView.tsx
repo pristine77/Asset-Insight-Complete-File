@@ -22,6 +22,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useAuthContext } from "@/context/AuthContext";
 import {
   buildBasicDeviceContext,
+  CAMERA_ALLOW_IPHONE_IPAD,
+  CAMERA_ALLOW_STEPS,
+  CAMERA_BLOCKED_LEAD,
   CameraVerificationError,
   type BrowserDeviceContext,
 } from "@/lib/device-access";
@@ -69,6 +72,8 @@ export default function DeviceAccessView() {
   const [context, setContext] = useState<BrowserDeviceContext | null>(null);
   const [busy, setBusy] = useState(false);
   const [manualError, setManualError] = useState<string | null>(null);
+  // The camera was blocked: the error shows how to allow it, as steps.
+  const [cameraBlocked, setCameraBlocked] = useState(false);
 
   useEffect(() => {
     void buildBasicDeviceContext().then(setContext).catch(() => undefined);
@@ -167,9 +172,11 @@ export default function DeviceAccessView() {
   async function onRegister() {
     setBusy(true);
     setManualError(null);
+    setCameraBlocked(false);
     try {
       await registerDevice();
     } catch (error) {
+      setCameraBlocked(error instanceof CameraVerificationError && error.code === "denied");
       setManualError(
         error instanceof CameraVerificationError
           ? error.message
@@ -341,7 +348,11 @@ export default function DeviceAccessView() {
               <div className="flex items-start gap-3">
                 <XCircle className="mt-0.5 h-5 w-5 shrink-0" />
                 <div>
-                  <p>{manualError}</p>
+                  {cameraBlocked && state === "registration_required" ? (
+                    <CameraBlockedSteps />
+                  ) : (
+                    <p>{manualError}</p>
+                  )}
                   {state === "registration_required" ? (
                     <button type="button" className="mt-1 font-semibold underline underline-offset-4" onClick={() => void onRegister()}>
                       Try again
@@ -393,6 +404,22 @@ export default function DeviceAccessView() {
         {isBlocked ? <p className="mt-6 text-sm text-[var(--app-text-muted)]">IP blocks are exact-address and specific to your account.</p> : null}
       </section>
     </AuthLightShell>
+  );
+}
+
+// Owner, 2026-11-28 ("do 5-9"): a blocked camera says how to allow it, as
+// short steps, plus one line for iPhone and iPad Safari.
+function CameraBlockedSteps() {
+  return (
+    <>
+      <p>{CAMERA_BLOCKED_LEAD}</p>
+      <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+        {CAMERA_ALLOW_STEPS.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      <p className="mt-2">{CAMERA_ALLOW_IPHONE_IPAD}</p>
+    </>
   );
 }
 

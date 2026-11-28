@@ -1,5 +1,6 @@
 "use client";
 import { useReportActivity } from "./drafts/useReportActivity";
+import { useUntouchedForm } from "./drafts/useUntouchedForm";
 
 import {
   forwardRef,
@@ -274,6 +275,21 @@ const isoDate = (date: Date) => {
   return local.toISOString().slice(0, 10);
 };
 
+// Any difference in this text is a difference in what a draft save would hold.
+const assetDraftFingerprint = (formData: AssetDraftFormData, lots: MixedLot[]) =>
+  JSON.stringify({
+    ...formData,
+    lots: lots.map((lot) => ({
+      id: lot.id,
+      mode: lot.mode,
+      coverIndex: lot.coverIndex,
+      files: lot.files.map(getMixedFileKey),
+      extraFiles: lot.extraFiles.map(getMixedFileKey),
+      videoFiles: (lot.videoFiles || []).map(getMixedFileKey),
+      annotations: lot.annotations || {},
+    })),
+  });
+
 const describeFile = (file: File): FileDescriptor => ({
   ...getDraftFileMetadata(file),
   name: file.name,
@@ -529,7 +545,16 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
   const submitAbortRef = useRef<AbortController | null>(null);
   const locationRequestGenerationRef = useRef(0);
   const locationLookupAbortRef = useRef<AbortController | null>(null);
-  const restoredLocationMigrationDirtyRef = useRef(false);
+  // Owner, 2026-11-28 ("do 5-9"): "Unsaved changes" only once the user has
+  // changed something; see useUntouchedForm for the shared rule. formFillRef
+  // holds the fields the form has just filled in by itself, and
+  // lastFormStateRef the values the draft fingerprint was last taken from.
+  const untouched = useUntouchedForm();
+  const formFillRef = useRef<Partial<AssetDraftFormData> | null>(null);
+  const lastFormStateRef = useRef<{ formData: AssetDraftFormData; lots: MixedLot[] } | null>(null);
+  const noteFormFill = (fields: Partial<AssetDraftFormData>) => {
+    formFillRef.current = { ...formFillRef.current, ...fields };
+  };
   const [cancellingOperation, setCancellingOperation] = useState(false);
   const draftStatusCallbackRef = useRef(onDraftStatusChange);
   const mountRestoreStartedRef = useRef(false);
@@ -659,19 +684,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
   formStateRef.current = { formData: currentFormData, lots: mixedLots };
 
   const draftFingerprint = useMemo(
-    () =>
-      JSON.stringify({
-        ...currentFormData,
-        lots: mixedLots.map((lot) => ({
-          id: lot.id,
-          mode: lot.mode,
-          coverIndex: lot.coverIndex,
-          files: lot.files.map(getMixedFileKey),
-          extraFiles: lot.extraFiles.map(getMixedFileKey),
-          videoFiles: (lot.videoFiles || []).map(getMixedFileKey),
-          annotations: lot.annotations || {},
-        })),
-      }),
+    () => assetDraftFingerprint(currentFormData, mixedLots),
     [
       clientName,
       effectiveDate,
@@ -861,6 +874,8 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
     activeFormOperationRef.current = "draft-save";
     const revision = Math.max(saveRevisionRef.current + 1, 1);
     saveRevisionRef.current = revision;
+    // A location detected after this save starts must say it is not saved.
+    untouched.touch();
     publishDraftStatus("dirty", "Unsaved changes");
     const controller = new AbortController();
     draftSaveAbortRef.current = controller;
@@ -906,14 +921,30 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
 
   useEffect(() => {
     if (!draftHydrated || restoreBlocked || autoSaveBlockedRef.current || !userId) return;
-    if (lastFingerprintRef.current === null) {
+    const previous = lastFormStateRef.current;
+    const fill = formFillRef.current;
+    lastFormStateRef.current = formStateRef.current;
+    formFillRef.current = null;
+    if (lastFingerprintRef.current === null || !previous) {
+      // The form as opened, restored or reset is the starting point.
       lastFingerprintRef.current = draftFingerprint;
+      untouched.reset();
       return;
     }
     if (lastFingerprintRef.current === draftFingerprint) return;
     lastFingerprintRef.current = draftFingerprint;
+    // The revision always advances, so the next save carries the new values.
     const revision = saveRevisionRef.current + 1;
     saveRevisionRef.current = revision;
+    // Owner, 2026-11-28 ("do 5-9"): when the only difference is what the
+    // form filled in by itself (detected location or currency, the signed-in
+    // appraiser) and the user has changed nothing, it joins the starting
+    // point. Compared field by field, so an edit in the same render counts.
+    const onlyFilled =
+      fill !== null &&
+      assetDraftFingerprint({ ...previous.formData, ...fill }, previous.lots) === draftFingerprint;
+    if (onlyFilled && untouched.isUntouched()) return;
+    untouched.touch();
     publishDraftStatus("dirty", "Unsaved changes");
   }, [draftFingerprint, draftHydrated, restoreBlocked, userId]);
 
@@ -1119,7 +1150,6 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
     envelope.mediaMetadata = listDraftMediaLocations(restoredLots);
     saveRevisionRef.current = envelope.revision || 0;
     committedRevisionRef.current = envelope.revision || 0;
-    restoredLocationMigrationDirtyRef.current = false;
     restoreFormFields(envelope.formData || {});
     setMixedLots(withCurrentSeveralLots(restoredLots, auctioneer));
     if (missingMediaCount) {
@@ -1130,8 +1160,6 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         } could not be restored. All available fields and media were retained.`,
       });
       publishDraftStatus("partial", "Draft restored with missing media");
-    } else if (restoredLocationMigrationDirtyRef.current) {
-      publishDraftStatus("dirty", "Location updated · save again");
     } else {
       publishDraftStatus("saved", "Draft restored");
     }
@@ -1187,7 +1215,6 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
 
     saveRevisionRef.current = record.revision || 0;
     committedRevisionRef.current = record.revision || 0;
-    restoredLocationMigrationDirtyRef.current = false;
     restoreFormFields({
       clientSubmissionId: record.clientDraftId,
       clientName: textValue("clientName", "client_name"),
@@ -1245,17 +1272,12 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
     signal.throwIfAborted();
     setMixedLots(withCurrentSeveralLots(restoredLots, auctioneer));
     jobIdRef.current = record.clientDraftId;
+    // Owner, 2026-11-28 ("do 5-9"): a legacy draft whose location is named
+    // while it loads is still the draft as loaded, so it reads as restored.
     if (record.storageMode === "smart_upload") {
       setDraftGuidance(null);
       setSmartUploadOpen(true);
-      publishDraftStatus(
-        restoredLocationMigrationDirtyRef.current ? "dirty" : "saved",
-        restoredLocationMigrationDirtyRef.current
-          ? "Location updated · save again"
-          : "Smart Upload restored"
-      );
-    } else if (restoredLocationMigrationDirtyRef.current) {
-      publishDraftStatus("dirty", "Location updated · save again");
+      publishDraftStatus("saved", "Smart Upload restored");
     } else {
       setDraftGuidance(null);
       publishDraftStatus("saved", "Draft and photos restored");
@@ -1329,8 +1351,14 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
   }, [accountRestoreKey, draftStorageKey, restoreAttempt, restoreDraftOnMount, resumeDraft, userId]);
 
   useEffect(() => {
-    if (!appraiser && user?.username) setAppraiser(user.username);
+    // The signed-in appraiser's defaults are filled in by the form, not the
+    // user (owner, 2026-11-28, "do 5-9").
+    if (!appraiser && user?.username) {
+      noteFormFill({ appraiser: user.username });
+      setAppraiser(user.username);
+    }
     if (!appraisalCompany && user?.companyName) {
+      noteFormFill({ appraisalCompany: user.companyName });
       setAppraisalCompany(user.companyName);
     }
   }, [user, appraiser, appraisalCompany]);
@@ -1355,12 +1383,15 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
     accuracy,
     restored = false,
     detectCurrency = false,
+    byUser = false,
   }: {
     coordinates: { latitude: number; longitude: number };
     requestGeneration: number;
     accuracy?: number | null;
     restored?: boolean;
     detectCurrency?: boolean;
+    /** Re-detect was pressed: the new location is the user's change. */
+    byUser?: boolean;
   }) {
     if (!isValidBrowserCoordinates(coordinates.latitude, coordinates.longitude)) {
       if (requestGeneration === locationRequestGenerationRef.current) {
@@ -1416,23 +1447,34 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
       );
       clearFieldError("location");
       const detectedCurrency = normalizeReportCurrency(resolved.currency) || currencyForReportLocation(resolved.location);
+      const filled: Partial<AssetDraftFormData> = {
+        location: resolved.location,
+        latitude: coordinates.latitude,
+        longitude: coordinates.longitude,
+      };
       // A readable location with an unrecognized currency is not evidence of
       // CAD (or the browser locale). Ask for an explicit choice instead.
       if (!currencyTouchedRef.current) {
         currencyDetectionResultRef.current = { generation: requestGeneration, currency: detectedCurrency || "", location: resolved.location };
         setCurrency(detectedCurrency || "");
+        filled.currency = detectedCurrency || "";
       }
-      if (restored) {
-        restoredLocationMigrationDirtyRef.current = true;
+      // Owner, 2026-11-28 ("do 5-9"): only Re-detect makes this the user's
+      // change; detected on open, or a restored draft's location named on
+      // open, it is filled in by the form.
+      if (!byUser) noteFormFill(filled);
+      if (draftSaveAbortRef.current) {
+        // The save under way does not carry this location: say so.
+        saveRevisionRef.current += 1;
+        publishDraftStatus("dirty", "Location updated · save again");
+      } else if (restored) {
+        // Part of the draft as loaded, so no chip; the revision still
+        // advances so the next save stores the readable name.
         saveRevisionRef.current =
           Math.max(
             saveRevisionRef.current,
             committedRevisionRef.current
           ) + 1;
-        publishDraftStatus("dirty", "Location updated · save again");
-      } else if (draftSaveAbortRef.current) {
-        saveRevisionRef.current += 1;
-        publishDraftStatus("dirty", "Location updated · save again");
       }
     } catch {
       if (
@@ -1457,7 +1499,8 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
 
   const requestCurrentLocation = ({
     detectCurrency = false,
-  }: { detectCurrency?: boolean } = {}) => {
+    byUser = false,
+  }: { detectCurrency?: boolean; byUser?: boolean } = {}) => {
     const requestGeneration = ++locationRequestGenerationRef.current;
     currencyDetectionRequestRef.current = currencyTouchedRef.current ? null : requestGeneration;
     currencyDetectionResultRef.current = null;
@@ -1484,6 +1527,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
           requestGeneration,
           accuracy: position.coords?.accuracy,
           detectCurrency,
+          byUser,
         }).finally(() => {
           if (detectCurrency) setCurrencyLoading(false);
         });
@@ -2678,7 +2722,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
                     <button
                       type="button"
                       className="font-semibold text-[var(--app-accent)] hover:underline"
-                      onClick={() => requestCurrentLocation()}
+                      onClick={() => requestCurrentLocation({ byUser: true })}
                     >
                       Re-detect
                     </button>

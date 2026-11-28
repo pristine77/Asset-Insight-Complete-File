@@ -284,7 +284,7 @@ describe("Preview queue affordances", () => {
     render(<PreviewsPage />);
 
     const action = await screen.findByRole("button", {
-      name: "Preview Asset report: Asset Preview Client",
+      name: "Preview Asset report: Contract CV-ASSET-ACTION, Asset Preview Client",
     });
     expect(action).toBeVisible();
     fireEvent.click(action);
@@ -305,7 +305,7 @@ describe("Preview queue affordances", () => {
     render(<PreviewsPage />);
 
     const action = await screen.findByRole("button", {
-      name: "Preview Lot Listing report: CV-LOT-ACTION",
+      name: "Preview Lot Listing report: Contract CV-LOT-ACTION",
     });
     expect(action).toBeVisible();
     fireEvent.click(action);

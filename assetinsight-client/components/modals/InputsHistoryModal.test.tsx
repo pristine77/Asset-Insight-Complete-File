@@ -161,4 +161,65 @@ describe("Drafts window", () => {
     expect(notes[0]).toHaveTextContent("processing stopped: Duplicate lot number 1.");
     expect(notes[0]).toHaveTextContent("Use Retry on the report in Previews");
   });
+
+  // Owner, 2026-11-28 ("do 5-9"): the "How your drafts are saved" pop-up opens
+  // by itself only the first time; afterwards Drafts opens straight to the
+  // list and the header's "How drafts are saved" link shows it on demand.
+  describe("draft recovery pop-up", () => {
+    const notice = () => screen.queryByRole("dialog", { name: "How your drafts are saved" });
+    const openDrafts = async () => {
+      const view = render(<InputsHistoryModal isOpen onClose={vi.fn()} onLoadInput={vi.fn()} />);
+      await screen.findByText("No saved drafts yet");
+      return view;
+    };
+
+    beforeEach(() => {
+      window.localStorage.clear();
+      mocks.list.mockResolvedValue([]);
+    });
+
+    it("opens by itself the first time only, then from the header link", async () => {
+      const first = await openDrafts();
+      expect(notice()).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+      expect(notice()).not.toBeInTheDocument();
+      first.unmount();
+
+      await openDrafts();
+      expect(notice()).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "How drafts are saved" }));
+      expect(notice()).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Close draft storage information" }));
+      expect(notice()).not.toBeInTheDocument();
+    });
+
+    it("is remembered once shown, even when Drafts is closed without dismissing it", async () => {
+      const first = await openDrafts();
+      expect(notice()).toBeInTheDocument();
+      first.unmount();
+
+      await openDrafts();
+      expect(notice()).not.toBeInTheDocument();
+    });
+
+    it("still opens every time, as before, when browser storage is blocked", async () => {
+      const blocked = () => {
+        throw new DOMException("Storage is disabled", "SecurityError");
+      };
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(blocked);
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked);
+
+      const first = await openDrafts();
+      expect(notice()).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+      expect(notice()).not.toBeInTheDocument();
+      first.unmount();
+
+      await openDrafts();
+      expect(notice()).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+      fireEvent.click(screen.getByRole("button", { name: "How drafts are saved" }));
+      expect(notice()).toBeInTheDocument();
+    });
+  });
 });

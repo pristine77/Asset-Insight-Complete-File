@@ -231,6 +231,8 @@ describe("ReportFormPage handoff", () => {
     expect(mocks.routerPush).not.toHaveBeenCalled();
     // The continuation commits the new form before its focus effect runs.
     await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveFocus());
+    // Owner, 2026-11-28 ("do 5-9"): no chip until the form reports a change.
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add mock photo" }));
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     expect(screen.getByRole("status").closest("header")).toHaveClass("freshLotHeader");

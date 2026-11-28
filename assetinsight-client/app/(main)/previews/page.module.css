@@ -378,6 +378,17 @@
   letter-spacing: -0.012em;
 }
 
+/* Owner, 2026-11-28: the customer sits on a smaller muted line under the
+   "Contract 825956" title, so every card reads the same way. */
+.reportSubtitle {
+  margin: 1px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--app-text-muted);
+  font-size: 0.78rem;
+  font-weight: 540;
+  line-height: 1.35;
+}
+
 .createdAt {
   margin: 3px 0 0;
   color: var(--app-text-subtle);

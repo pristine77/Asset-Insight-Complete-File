@@ -235,6 +235,27 @@ export class CameraVerificationError extends Error {
   }
 }
 
+/*
+   CAMERA BLOCKED: HOW TO ALLOW IT (owner, 2026-11-28, "do 5-9"). "Update your
+   browser permissions" did not say where that is. The device-access page
+   shows these as numbered steps (see DeviceAccessView); the error message
+   carries the same words for anywhere that shows it as plain text.
+*/
+export const CAMERA_BLOCKED_LEAD = "Camera access is blocked. To allow it:";
+export const CAMERA_ALLOW_STEPS = [
+  "Click the icon at the left of the address bar.",
+  "Set Camera to Allow.",
+  // After a reload the error and its Try again link are gone; the page shows this button.
+  "Reload the page, then press Allow camera access.",
+] as const;
+export const CAMERA_ALLOW_IPHONE_IPAD =
+  "On iPhone or iPad: Settings › Safari › Camera › Allow, then reload.";
+export const CAMERA_BLOCKED_MESSAGE = [
+  CAMERA_BLOCKED_LEAD,
+  ...CAMERA_ALLOW_STEPS.map((step, index) => `${index + 1}. ${step}`),
+  CAMERA_ALLOW_IPHONE_IPAD,
+].join(" ");
+
 export async function collectVerifiedDeviceContext(): Promise<BrowserDeviceContext> {
   const context = await buildBasicDeviceContext();
   const mediaDevices = navigator.mediaDevices;
@@ -324,7 +345,7 @@ export async function collectVerifiedDeviceContext(): Promise<BrowserDeviceConte
     }
     throw new CameraVerificationError(
       domError?.name === "NotAllowedError" || domError?.name === "SecurityError"
-        ? "Camera access is blocked. Update your browser permissions, then try again."
+        ? CAMERA_BLOCKED_MESSAGE
         : "Camera access could not be verified. Check the camera and try again.",
       domError?.name === "NotAllowedError" || domError?.name === "SecurityError"
         ? "denied"

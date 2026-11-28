@@ -1828,6 +1828,72 @@ describe("LotListingForm explicit save and upload workflow", () => {
     ).toBe(false);
   });
 
+  // Owner, 2026-11-28 ("do 5-9"): "Unsaved changes" only once the user has
+  // changed something; what the form fills in by itself is not a change.
+  describe("unsaved-changes chip", () => {
+    const reportedDirty = (onDraftStatusChange: ReturnType<typeof vi.fn>) =>
+      onDraftStatusChange.mock.calls.some(([status]) => status === "dirty");
+
+    it("stays off for the location and currency detected on open, and comes on with the first edit", async () => {
+      const onDraftStatusChange = vi.fn();
+      render(<LotListingForm onDraftStatusChange={onDraftStatusChange} />);
+      const location = await waitForResolvedLotLocation();
+      expect(screen.getByRole("combobox", { name: /Currency/i })).toHaveValue("CAD");
+      // Visiting the location field without changing it is not a change.
+      fireEvent.focus(location);
+      fireEvent.blur(location);
+      expect(reportedDirty(onDraftStatusChange)).toBe(false);
+
+      fireEvent.change(
+        screen.getByRole("textbox", { name: /contract number/i }),
+        { target: { value: "LOT-CHIP-1" } }
+      );
+      expect(onDraftStatusChange).toHaveBeenLastCalledWith("dirty", undefined);
+    });
+
+    it("comes on when the user adds a lot or photo", async () => {
+      const onDraftStatusChange = vi.fn();
+      render(<LotListingForm onDraftStatusChange={onDraftStatusChange} />);
+      await waitForResolvedLotLocation();
+      expect(reportedDirty(onDraftStatusChange)).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "Add test media" }));
+      expect(onDraftStatusChange).toHaveBeenLastCalledWith("dirty", undefined);
+    });
+
+    it("counts a location from a pressed Re-detect as the user's change", async () => {
+      const onDraftStatusChange = vi.fn();
+      render(<LotListingForm onDraftStatusChange={onDraftStatusChange} />);
+      await waitForResolvedLotLocation();
+      expect(reportedDirty(onDraftStatusChange)).toBe(false);
+      mocks.reverseGeocode.mockResolvedValueOnce({
+        location: "45 Other Yard Road, Regina, SK, Canada",
+        currency: "CAD",
+        attribution: "© OpenStreetMap contributors",
+        attributionUrl: OPENSTREETMAP_COPYRIGHT_URL,
+        source: "nominatim",
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+      await waitFor(() =>
+        expect(onDraftStatusChange).toHaveBeenCalledWith("dirty", "Unsaved changes")
+      );
+    });
+
+    it("stays off when a restored draft's saved coordinates are named on open", async () => {
+      const onDraftStatusChange = vi.fn();
+      render(
+        <LotListingForm
+          resumeDraft={makeLotResumeDraft()}
+          onDraftStatusChange={onDraftStatusChange}
+        />
+      );
+      await waitForResolvedLotLocation();
+      await waitFor(() =>
+        expect(onDraftStatusChange).toHaveBeenCalledWith("saved", "Draft and photos restored")
+      );
+      expect(reportedDirty(onDraftStatusChange)).toBe(false);
+    });
+  });
+
   it("keeps a legacy coordinate-only draft blank when its name cannot be resolved", async () => {
     mocks.getCurrentPosition.mockImplementation(() => undefined);
     mocks.reverseGeocode.mockRejectedValueOnce(

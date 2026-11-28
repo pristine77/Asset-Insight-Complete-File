@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import DeviceAccessView from "./DeviceAccessView";
 import { useAuthContext } from "@/context/AuthContext";
+import { CAMERA_BLOCKED_MESSAGE, CameraVerificationError } from "@/lib/device-access";
 
 const replace = vi.fn();
 
@@ -21,9 +22,10 @@ vi.mock("@/components/auth/ThemeToggle", () => ({
   default: () => null,
 }));
 
-vi.mock("@/lib/device-access", () => ({
+// The real camera error and its wording; only the browser reading is held.
+vi.mock("@/lib/device-access", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/device-access")>()),
   buildBasicDeviceContext: vi.fn(() => new Promise(() => undefined)),
-  CameraVerificationError: class CameraVerificationError extends Error {},
 }));
 
 const base = {
@@ -104,5 +106,52 @@ describe("DeviceAccessView", () => {
 
     expect(screen.getByRole("heading", { name: /this ip address is blocked/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /request again/i })).not.toBeInTheDocument();
+  });
+
+  // Owner, 2026-11-28 ("do 5-9"): a blocked camera says how to allow it.
+  it("shows the steps to allow a blocked camera and keeps the same buttons", async () => {
+    const registerDevice = vi.fn()
+      .mockRejectedValueOnce(new CameraVerificationError(CAMERA_BLOCKED_MESSAGE, "denied"))
+      .mockResolvedValueOnce(undefined);
+    vi.mocked(useAuthContext).mockReturnValue({
+      ...base,
+      registerDevice,
+      deviceAccess: { authState: "registration_required" },
+    });
+
+    render(<DeviceAccessView />);
+    fireEvent.click(screen.getByRole("button", { name: "Allow camera access" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Camera access is blocked. To allow it:");
+    expect(within(alert).getAllByRole("listitem").map((step) => step.textContent)).toEqual([
+      "Click the icon at the left of the address bar.",
+      "Set Camera to Allow.",
+      "Reload the page, then press Allow camera access.",
+    ]);
+    expect(alert).toHaveTextContent("On iPhone or iPad: Settings › Safari › Camera › Allow, then reload.");
+    expect(alert).not.toHaveTextContent("Update your browser permissions");
+    expect(screen.getByRole("button", { name: "Allow camera access" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(registerDevice).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps other camera errors as their own message, without the steps", async () => {
+    vi.mocked(useAuthContext).mockReturnValue({
+      ...base,
+      registerDevice: vi.fn().mockRejectedValue(
+        new CameraVerificationError("Camera access could not be verified. Check the camera and try again.", "unavailable")
+      ),
+      deviceAccess: { authState: "registration_required" },
+    });
+
+    render(<DeviceAccessView />);
+    fireEvent.click(screen.getByRole("button", { name: "Allow camera access" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Camera access could not be verified. Check the camera and try again.");
+    expect(within(alert).queryByRole("list")).not.toBeInTheDocument();
   });
 });

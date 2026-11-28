@@ -64,9 +64,9 @@ function media(slot: ReportDraftMediaDescriptor["slot"], mimeType: string, index
   return { clientFileId: `${slot}-${index}`, slot, index, name: `${slot}-${index}`, mimeType, size: 10, lastModified: 0 };
 }
 
-/** The details list of the card whose title is `contractNo`. */
+/** The details list of the card titled "Contract `contractNo`" (owner, 2026-11-28). */
 function cardFields(contractNo: string) {
-  const row = screen.getByRole("heading", { name: contractNo }).closest("li");
+  const row = screen.getByRole("heading", { name: `Contract ${contractNo}` }).closest("li");
   if (!row) throw new Error(`No card for ${contractNo}`);
   const list = row.querySelector("dl");
   if (!list) throw new Error(`No details on ${contractNo}`);
@@ -89,7 +89,7 @@ describe("Previews video counts", () => {
 
   it("shows Videos after Images on each Lot Listing card", async () => {
     render(<PreviewsPage />);
-    await screen.findByRole("heading", { name: "CTR-VIDEOS" });
+    await screen.findByRole("heading", { name: "Contract CTR-VIDEOS" });
     expect(cardFields("CTR-VIDEOS")).toEqual([
       ["Lots", "4"],
       ["Currency", "CAD"],

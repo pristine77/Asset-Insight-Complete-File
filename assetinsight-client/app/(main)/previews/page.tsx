@@ -151,19 +151,62 @@ function requestReportsRefetch() {
   window.dispatchEvent(new Event("cv:report-created"));
 }
 
+/** The first non-blank text among `values`, trimmed; "" when there is none. */
+function firstText(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return "";
+}
+
+/**
+ * The contract number a queue row carries, wherever its report type keeps it:
+ * a Lot Listing's form `details`, the reviewed `preview_data`, then the root
+ * `contract_no` (the preview queue summary forwards the last two for every
+ * type). Real Estate and Salvage records have no contract field today, so for
+ * them this is "" and their cards keep their usual titles.
+ */
+function contractNumberOf(report: CombinedReport): string {
+  const row = report as any;
+  return firstText(row.details?.contract_no, row.preview_data?.contract_no, row.contract_no);
+}
+
+/**
+ * Owner, 2026-11-28: every preview card leads with the contract number
+ * ("do 5-9"), written "Contract 825956", with the customer on a smaller muted
+ * line underneath when there is one. Before this, Lot Listing cards were titled
+ * with the contract and Asset cards with the customer, so the queue read two
+ * ways. A report with no contract keeps the title it had before
+ * (`titleWithoutContract`), so no card is left blank.
+ */
+function cardHeading(contractNo: string, customer: string, titleWithoutContract: string) {
+  if (!contractNo) return { title: titleWithoutContract, subtitle: "" };
+  return { title: `Contract ${contractNo}`, subtitle: customer };
+}
+
 function summaryForReport(report: CombinedReport) {
+  const contractNo = contractNumberOf(report);
   if (report.reportType === "salvage") {
     return {
-      title: report.file_number || "Salvage report", typeLabel: "Salvage", accent: "var(--app-accent)",
+      ...cardHeading(contractNo, "", report.file_number || "Salvage report"),
+      typeLabel: "Salvage", accent: "var(--app-accent)",
       fields: [["Claim", String(report.preview_data?.claim_number || "—")], ["Currency", report.currency || "CAD"], ["Images", String((report as any).image_count ?? report.imageUrls?.length ?? 0)]],
     };
   }
   if (report.reportType === "realEstate") {
+    const address = firstText(
+      (report as any).property_details?.address,
+      (report as any).preview_data?.property_details?.address
+    );
+    const owner = firstText(
+      (report as any).property_details?.owner_name,
+      (report as any).preview_data?.property_details?.owner_name
+    );
+    // The property owner is the Real Estate customer; the address stands in
+    // when no owner was entered.
     return {
-      title:
-        (report as any).property_details?.address ||
-        (report as any).preview_data?.property_details?.address ||
-        "Real Estate Report",
+      ...cardHeading(contractNo, owner || address, address || "Real Estate Report"),
       typeLabel: "Real Estate",
       accent: "#059669",
       fields: [
@@ -178,13 +221,15 @@ function summaryForReport(report: CombinedReport) {
       ],
     };
   }
+  // Asset and Lot Listing rows name the customer as client_name (Lot Listings
+  // rarely carry one, so most of their cards show the contract alone).
+  const customer = firstText(
+    (report as any).preview_data?.client_name,
+    (report as any).client_name
+  );
   if (report.reportType === "lotListing") {
     return {
-      title:
-        (report as any).details?.contract_no ||
-        (report as any).preview_data?.contract_no ||
-        (report as any).contract_no ||
-        "Lot Listing",
+      ...cardHeading(contractNo, customer, "Lot Listing"),
       typeLabel: "Lot Listing",
       accent: "#7c3aed",
       fields: [
@@ -205,7 +250,7 @@ function summaryForReport(report: CombinedReport) {
     };
   }
   return {
-    title: (report as any).preview_data?.client_name || (report as any).client_name || (report as any).contract_no || "Asset Report",
+    ...cardHeading(contractNo, customer, customer || "Asset Report"),
     typeLabel: "Asset",
     accent: "#2563eb",
     fields: [
@@ -941,7 +986,9 @@ export default function PreviewsPage() {
                   hasOpenablePreview(report);
                 const previewIsSubmitted =
                   activeTab === "submitted" || isSubmittedPreview(report);
-                const previewAccessibleName = `Preview ${info.typeLabel} report: ${info.title}`;
+                // Buttons name the card as it reads: contract, then customer.
+                const cardName = info.subtitle ? `${info.title}, ${info.subtitle}` : info.title;
+                const previewAccessibleName = `Preview ${info.typeLabel} report: ${cardName}`;
 
                 return (
                   <li
@@ -953,7 +1000,7 @@ export default function PreviewsPage() {
                         <span className={styles.thumbnail}>
                           <ReportThumbnail
                             src={previewThumbnailForReport(report)}
-                            title={info.title}
+                            title={cardName}
                             size="table"
                           />
                         </span>
@@ -999,6 +1046,9 @@ export default function PreviewsPage() {
                             ) : null}
                           </div>
                           <h3 className={styles.reportTitle}>{info.title}</h3>
+                          {info.subtitle ? (
+                            <p className={styles.reportSubtitle}>{info.subtitle}</p>
+                          ) : null}
                           <p className={styles.createdAt}>
                             Created{" "}
                             <time dateTime={report.createdAt}>
@@ -1131,7 +1181,7 @@ export default function PreviewsPage() {
                           onClick={() => handleOpenPreview(report)}
                         ><FileSearch className="size-3.5" /> {jobActive || report.status === "cancelled" ? "View progress" : jobFailed ? "Review & retry" : "Review report"}</button> : <button
                           type="button"
-                          aria-label={`Delete ${info.typeLabel} report: ${info.title}`}
+                          aria-label={`Delete ${info.typeLabel} report: ${cardName}`}
                           title="Delete this report"
                           className={`${styles.action} ${styles.actionDanger} ${styles.actionDelete}`}
                           onClick={() => setDeleteTarget(report)}

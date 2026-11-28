@@ -431,21 +431,23 @@ export default function DashboardPage() {
         })}
       </section>
 
+      {/* Owner, 2026-11-28: use the empty space. Reports, Lots and Incoming
+          work sit in one row of three equal tiles, and the activity chart runs
+          full width beneath them, so Recent reports follows straight on
+          instead of starting below a half-empty column. */}
       <section className={styles.summaryGrid} aria-label="Reporting summary">
-        <div className={styles.summaryLeft}>
-          <div className={styles.metricGrid}>
-            <Metric
-              label={`Reports · ${range === 183 ? "6 months" : `${range} days`}`}
-              value={analyticsLoading ? "—" : analytics?.totals?.reports ?? 0}
-              icon={FileText}
-            />
-            <Metric
-              label={`Lots · ${range === 183 ? "6 months" : `${range} days`}`}
-              value={analyticsLoading ? "—" : analytics?.totals?.lots ?? 0}
-              icon={Layers3}
-              emphasized
-            />
-          </div>
+        <div className={styles.metricRow} data-testid="dashboard-tiles">
+          <Metric
+            label={`Reports · ${range === 183 ? "6 months" : `${range} days`}`}
+            value={analyticsLoading ? "—" : analytics?.totals?.reports ?? 0}
+            icon={FileText}
+          />
+          <Metric
+            label={`Lots · ${range === 183 ? "6 months" : `${range} days`}`}
+            value={analyticsLoading ? "—" : analytics?.totals?.lots ?? 0}
+            icon={Layers3}
+            emphasized
+          />
 
           <div className={styles.incomingCard}>
             <span className={styles.incomingIcon}>
@@ -473,7 +475,7 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className={styles.activityCard}>
+        <div className={styles.activityCard} data-testid="dashboard-activity">
           <div className={styles.activityHeader}>
             <div>
               <p>Reporting activity</p>

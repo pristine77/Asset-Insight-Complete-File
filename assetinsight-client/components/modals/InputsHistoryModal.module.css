@@ -103,13 +103,27 @@
   gap: 8px;
 }
 
-.helpButton {
+/* A small text link that reopens "How your drafts are saved" (owner,
+   2026-11-28): the pop-up no longer opens by itself after the first time. */
+.helpLink {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 38px;
-  padding-inline: 11px;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-accent);
   font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.helpLink:hover span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .noticeBackdrop {
@@ -228,12 +242,14 @@
     margin: auto 0 0;
   }
 
-  .helpButton span {
+  /* Phones keep the info icon alone; its name stays "How drafts are saved". */
+  .helpLink span {
     display: none;
   }
 
-  .helpButton {
+  .helpLink {
     width: 40px;
+    min-height: 40px;
     padding: 0;
     justify-content: center;
   }

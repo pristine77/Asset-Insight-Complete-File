@@ -6,8 +6,8 @@ import {
   Cloud,
   FileText,
   HardDrive,
-  HelpCircle,
   History,
+  Info,
   ListChecks,
   Trash2,
   X,
@@ -165,26 +165,33 @@ export default function InputsHistoryModal({
     if (isOpen) void fetchSavedInputs();
   }, [fetchSavedInputs, isOpen]);
 
+  /*
+     Owner, 2026-11-28 ("do 5-9"): "Draft recovery - How your drafts are
+     saved" covered the list every time Drafts was opened, because it was
+     only remembered once dismissed with its own buttons. It now opens by
+     itself only the first time on this browser (remembered as soon as it is
+     shown); afterwards Drafts opens straight to the list, and "How drafts are
+     saved" in the header shows it again. Blocked storage cannot remember,
+     so the explanation is shown each time, as before.
+  */
   useEffect(() => {
     if (!isOpen) return;
+    let seen = false;
     try {
-      if (window.localStorage.getItem(DRAFT_STORAGE_NOTICE_KEY) !== "seen") {
-        setShowStorageNotice(true);
-      }
+      seen = window.localStorage.getItem(DRAFT_STORAGE_NOTICE_KEY) === "seen";
     } catch {
       // Privacy modes may disable storage; the explanation remains available.
-      setShowStorageNotice(true);
     }
-  }, [isOpen]);
-
-  const acknowledgeStorageNotice = () => {
+    if (seen) return;
+    setShowStorageNotice(true);
     try {
       window.localStorage.setItem(DRAFT_STORAGE_NOTICE_KEY, "seen");
     } catch {
-      // Closing the notice must not depend on localStorage availability.
+      // Not remembered: it opens by itself next time too.
     }
-    setShowStorageNotice(false);
-  };
+  }, [isOpen]);
+
+  const closeStorageNotice = () => setShowStorageNotice(false);
 
   // Each remover deletes one entry without asking. The single-row buttons and
   // "Delete selected" share them so both paths keep the same safeguards.
@@ -330,6 +337,7 @@ export default function InputsHistoryModal({
     setSelecting(false);
     setSelected(new Set());
     setPage(0);
+    setShowStorageNotice(false);
   }, [isOpen]);
 
   // Pages run through the sections in display order. Deleting rows can shrink
@@ -586,14 +594,18 @@ export default function InputsHistoryModal({
           </div>
         </div>
         <div className={styles.headerActions}>
+          {/* Reopens the draft recovery explanation on demand (owner,
+              2026-11-28, "do 5-9"). The name matches the visible text and
+              stays when phones show the icon alone. */}
           <button
             type="button"
-            className={`app-button ${styles.helpButton}`}
+            className={styles.helpLink}
             onClick={() => setShowStorageNotice(true)}
-            aria-label="How draft storage works"
+            aria-label="How drafts are saved"
+            aria-haspopup="dialog"
           >
-            <HelpCircle size={17} aria-hidden />
-            <span>How drafts work</span>
+            <Info size={16} aria-hidden />
+            <span>How drafts are saved</span>
           </button>
           <button
             type="button"
@@ -1033,7 +1045,7 @@ export default function InputsHistoryModal({
           className={styles.noticeBackdrop}
           role="presentation"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) acknowledgeStorageNotice();
+            if (event.target === event.currentTarget) closeStorageNotice();
           }}
         >
           <section
@@ -1054,7 +1066,7 @@ export default function InputsHistoryModal({
               <button
                 type="button"
                 className="app-button app-button--icon"
-                onClick={acknowledgeStorageNotice}
+                onClick={closeStorageNotice}
                 aria-label="Close draft storage information"
               >
                 <X size={18} aria-hidden />
@@ -1112,7 +1124,7 @@ export default function InputsHistoryModal({
               <button
                 type="button"
                 className="app-button app-button--primary"
-                onClick={acknowledgeStorageNotice}
+                onClick={closeStorageNotice}
                 autoFocus
               >
                 Got it

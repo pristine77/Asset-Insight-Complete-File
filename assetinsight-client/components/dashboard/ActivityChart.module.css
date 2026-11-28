@@ -1,7 +1,9 @@
 .wrap { position: relative; min-height: 250px; }
 .chart { width: 100%; height: auto; min-height: 230px; display: block; overflow: visible; touch-action: pan-y; }
 .grid { stroke: var(--app-border); stroke-width: 1; }
-.axisText { fill: var(--app-text-muted); font-size: 11px; }
+/* Owner, 2026-11-28: the SVG now draws one unit per pixel (ActivityChart.tsx),
+   so 12px here is 12px on screen at every width. */
+.axisText { fill: var(--app-text-muted); font-size: 12px; }
 .bar { fill: color-mix(in srgb, var(--app-success) 58%, transparent); }
 .line { fill: none; stroke: var(--app-accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 .crosshair { stroke: var(--app-text-muted); stroke-width: 1; stroke-dasharray: 4 4; }

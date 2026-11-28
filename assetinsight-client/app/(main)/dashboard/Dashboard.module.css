@@ -143,23 +143,19 @@
   transform: translateY(-1px);
 }
 
+/* Owner, 2026-11-28: the three figures share one row of equal tiles and the
+   activity chart spans the full width under them. The old two-column grid left
+   a large empty area under the tiles beside a small chart. */
 .summaryGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(420px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   margin-top: 16px;
 }
 
-.summaryLeft {
-  min-width: 0;
+.metricRow {
   display: grid;
-  align-content: start;
-  gap: 12px;
-}
-
-.metricGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.84fr) minmax(0, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -223,11 +219,17 @@
   box-shadow: 0 3px 10px rgba(37, 99, 235, 0.1);
 }
 
+/* Laid out like a Metric tile (words on the left, icon on the right) with
+   Open queue under the words, so it fits a third of the row without cutting
+   its text short. */
 .incomingCard {
-  min-height: 88px;
-  display: flex;
+  min-width: 0;
+  min-height: 106px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
   align-items: center;
-  gap: 15px;
+  gap: 6px 14px;
   padding: 14px 18px;
   border: 1px solid var(--app-border);
   border-radius: 9px;
@@ -235,9 +237,16 @@
   box-shadow: var(--app-shadow-card);
 }
 
+.incomingCard .incomingIcon {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
 .incomingCopy {
   min-width: 0;
   display: grid;
+  grid-column: 1;
+  grid-row: 1;
   gap: 4px;
 }
 
@@ -247,14 +256,12 @@
 }
 
 .incomingCopy strong {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--app-text-strong);
   font-size: 1.08rem;
   font-weight: 690;
   letter-spacing: -0.03em;
   line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .textAction,
@@ -271,8 +278,11 @@
 }
 
 .textAction {
-  margin-left: auto;
-  padding: 7px 4px;
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: start;
+  margin: -2px 0 -4px;
+  padding: 4px 0;
 }
 
 .textAction svg,
@@ -603,10 +613,6 @@
     padding-left: 24px;
   }
 
-  .summaryGrid {
-    grid-template-columns: minmax(0, 1.05fr) minmax(360px, 0.95fr);
-  }
-
   .metric,
   .incomingCard {
     padding-right: 16px;
@@ -629,12 +635,20 @@
 }
 
 @media (max-width: 980px) {
-  .summaryGrid {
-    grid-template-columns: 1fr;
-  }
-
   .activityCard {
     min-height: 290px;
+  }
+}
+
+/* Too narrow for three tiles: Reports and Lots side by side, Incoming work
+   across the full width under them (2 + 1). */
+@media (max-width: 860px) {
+  .metricRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .incomingCard {
+    grid-column: 1 / -1;
   }
 }
 
@@ -696,9 +710,8 @@
     margin-top: 16px;
   }
 
-  .metricGrid {
+  .metricRow {
     gap: 10px;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .metric {
@@ -728,8 +741,6 @@
 
   .incomingCard {
     min-height: 96px;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
     gap: 8px 12px;
     padding: 14px;
   }
@@ -737,14 +748,6 @@
   .incomingIcon {
     width: 38px;
     height: 38px;
-    grid-row: 1 / span 2;
-  }
-
-  .textAction {
-    grid-column: 2;
-    justify-self: start;
-    margin: -4px 0 0;
-    padding: 4px 0;
   }
 
   .activityCard {
@@ -846,7 +849,7 @@
 }
 
 @media (max-width: 390px) {
-  .metricGrid {
+  .metricRow {
     grid-template-columns: 1fr;
   }
 
