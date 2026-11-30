@@ -2139,7 +2139,7 @@ export default function AssetScheduleSheet({
       calculated("offer2_threshold", "Offer #2 Threshold", u.offer2_threshold, "Offer #2 NMG x 15%", { offer2_nmg: u.offer2_nmg }),
       calculated("offer2_upper_value", "Offer #2 Upper Value", u.offer2_upper_value, "Offer #2 NMG + threshold", { offer2_nmg: u.offer2_nmg, offer2_threshold: u.offer2_threshold }),
       calculated("offer2_total_costs", "Offer #2 Total Costs", u.offer2_total_costs, "Offer #2 NMG + costs", { offer2_nmg: u.offer2_nmg, costs: u.costs }),
-      calculated("offer2_aquajets_take", "Offer #2 Aquajet's Take", u.offer2_aquajets_take, "Offer #2 NMG", { offer2_nmg: u.offer2_nmg }),
+      calculated("offer2_aquajets_take", "Offer #2 Consignors Take", u.offer2_aquajets_take, "Offer #2 NMG", { offer2_nmg: u.offer2_nmg }),
       calculated("offer2_overage", "Offer #2 Overage", u.offer2_overage, "Adjusted get - Offer #2 NMG", { adjusted_get: u.adjusted_get, offer2_nmg: u.offer2_nmg }),
       calculated("offer2_mcd_take", "Offer #2 McD Take", u.offer2_mcd_take, "15% buyer premium - costs", { bp_15: u.bp_15, costs: u.costs }),
       calculated("offer2_roi", "Offer #2 ROI", u.offer2_roi, "Offer #2 McD take / Offer #2 total costs", { offer2_mcd_take: u.offer2_mcd_take, offer2_total_costs: u.offer2_total_costs }, true),

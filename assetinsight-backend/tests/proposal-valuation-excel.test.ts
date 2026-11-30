@@ -165,6 +165,8 @@ describe("Proposal Valuation Excel workbook", () => {
         expect(sheet.getCell(address).result).toBeCloseTo(value);
       }
       expect(sheet.getCell("A45").text).toBe("Clients Potential Take");
+      // Owner, 2026-11-30: "Consignors Take", not the original sheet's client name.
+      expect(sheet.getCell("A40").text).toBe("Offer #2 Consignors Take");
     }
   });
 

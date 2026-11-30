@@ -439,7 +439,7 @@ export function buildProposalValuationCalculations(
     calculation("uncapped.offer2_threshold", "Offer #2 threshold", "Offer #2 NMG × 15%", { nmg: summary.uncapped.offer2_nmg }, summary.uncapped.offer2_threshold),
     calculation("uncapped.offer2_upper_value", "Offer #2 upper value", "Offer #2 NMG + threshold", { nmg: summary.uncapped.offer2_nmg, threshold: summary.uncapped.offer2_threshold }, summary.uncapped.offer2_upper_value),
     calculation("uncapped.offer2_total_costs", "Offer #2 total costs", "Offer #2 NMG + projected costs", { nmg: summary.uncapped.offer2_nmg, projectedCosts: summary.total_projected_costs }, summary.uncapped.offer2_total_costs),
-    calculation("uncapped.offer2_aquajets_take", "Offer #2 Aquajet's take", "Offer #2 NMG", { nmg: summary.uncapped.offer2_nmg }, summary.uncapped.offer2_aquajets_take),
+    calculation("uncapped.offer2_aquajets_take", "Offer #2 Consignors Take", "Offer #2 NMG", { nmg: summary.uncapped.offer2_nmg }, summary.uncapped.offer2_aquajets_take),
     calculation("uncapped.offer2_overage", "Offer #2 overage", "Adjusted Get - Offer #2 NMG", { adjustedGet: summary.uncapped.adjusted_get, nmg: summary.uncapped.offer2_nmg }, summary.uncapped.offer2_overage),
     calculation("uncapped.offer2_mcd_take", "Offer #2 McD Take", "15% B.P. - projected costs", { buyerPremium15: summary.uncapped.bp_15, projectedCosts: summary.total_projected_costs }, summary.uncapped.offer2_mcd_take),
     calculation("uncapped.offer2_roi", "Offer #2 ROI", "McD Take ÷ Offer #2 total costs", { mcdTake: summary.uncapped.offer2_mcd_take, totalCosts: summary.uncapped.offer2_total_costs }, summary.uncapped.offer2_roi),
