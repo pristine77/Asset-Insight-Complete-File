@@ -1,0 +1,45 @@
+<!--
+  Salvage report cover (owner, 2026-11-29 design). One partial, drawn by the
+  PDF (salvage-appraisal.html) and photographed for the Word cover plate
+  (salvagePdfService renderSalvageCoverPlate), so both covers match.
+  Every value comes from v.cover (service/salvageAppraisalView.ts).
+  A4, no page margins: the photo runs to the edges.
+-->
+<style>
+  .cover { page: cover-page; position: relative; width: 210mm; height: 297mm; overflow: hidden; break-after: page; background: #fff; color: #15181d; font-family: Arial, Helvetica, sans-serif; }
+  .cover-photo { position: absolute; top: 0; left: 0; right: 0; height: 151mm; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4mm; background: #d9dce1; color: #474c55; }
+  .cover-photo img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+  .cover-photo svg { width: 12mm; height: 12mm; }
+  .cover-photo span { font-size: 8.5pt; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; }
+  .cover-brand { position: absolute; top: 11.5mm; left: 0; width: 112mm; height: 19.5mm; padding-left: 18mm; display: flex; align-items: center; background: #fff; }
+  .cover-brand img { display: block; height: 12mm; max-width: 88mm; object-fit: contain; object-position: left center; }
+  .cover-panel { position: absolute; top: 124mm; left: 18mm; right: 14mm; padding: 9mm 10.5mm 9.5mm; background: #8b1e24; color: #fff; }
+  .cover-eyebrow { margin: 0 0 3.5mm; font-size: 8.5pt; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: rgba(255, 255, 255, 0.82); }
+  .cover-panel h1 { margin: 0; max-width: 150mm; font-size: 34pt; font-weight: 700; line-height: 1.02; letter-spacing: -0.01em; }
+  .cover-subtitle { margin: 4mm 0 0; font-size: 11.5pt; color: rgba(255, 255, 255, 0.9); overflow-wrap: anywhere; }
+  .cover-fields { position: absolute; top: 196mm; left: 18mm; right: 14mm; margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6.5mm 6mm; }
+  .cover-fields dt { margin: 0 0 1.2mm; font-size: 7pt; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #5b616b; }
+  .cover-fields dd { margin: 0; font-size: 10.5pt; line-height: 1.3; overflow-wrap: anywhere; }
+  .cover-foot { position: absolute; left: 18mm; right: 14mm; bottom: 14mm; padding-top: 4mm; display: flex; justify-content: space-between; gap: 6mm; border-top: 0.6pt solid #d5d8de; color: #5b616b; font-size: 7.5pt; }
+  .cover-foot span:last-child { text-align: right; }
+</style>
+<section class="cover" id="cover-page" aria-label="{{v.title}}">
+  <div class="cover-photo">
+    {{#if coverPhoto}}
+    <img src="{{coverPhoto.src}}" alt="{{v.labels.photo}} {{coverPhoto.index}}" />
+    {{else}}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h1.8l1.4-2h6.6l1.4 2h1.8A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
+    <span>{{v.labels.noPhotos}}</span>
+    {{/if}}
+  </div>
+  <div class="cover-brand"><img src="{{cover_logo_url}}" alt="{{cover_brand_name}}" /></div>
+  <div class="cover-panel">
+    <p class="cover-eyebrow">{{v.cover.eyebrow}}</p>
+    <h1>{{v.title}}</h1>
+    {{#if v.cover.subtitle}}<p class="cover-subtitle">{{v.cover.subtitle}}</p>{{/if}}
+  </div>
+  <dl class="cover-fields">
+    {{#each v.cover.fields}}<div><dt>{{label}}</dt><dd>{{value}}</dd></div>{{/each}}
+  </dl>
+  <footer class="cover-foot"><span>{{v.cover.confidential}}</span><span>{{v.cover.branches}}</span></footer>
+</section>

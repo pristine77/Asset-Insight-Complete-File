@@ -1,9 +1,10 @@
-import { AlignmentType, Bookmark, BorderStyle, Document, ExternalHyperlink, Footer, Header, HeadingLevel, ImageRun,
-  InternalHyperlink, LeaderType, Packer, Paragraph, SimpleField, Table, TableCell, TableLayoutType, TableRow,
-  TabStopType, TextRun, WidthType } from "docx";
+import { AlignmentType, Bookmark, BorderStyle, Document, ExternalHyperlink, Footer, Header, HeadingLevel,
+  HorizontalPositionRelativeFrom, ImageRun, InternalHyperlink, LeaderType, Packer, Paragraph, SimpleField, Table,
+  TableCell, TableLayoutType, TableRow, TabStopType, TextRun, VerticalPositionRelativeFrom, WidthType } from "docx";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { buildSalvageAppraisalView, salvageReportUnits } from "../salvageAppraisalView.js";
+import { buildSalvageAppraisalView, salvageCoverIndexes, salvageReportUnits } from "../salvageAppraisalView.js";
+import { renderSalvageDocxCover } from "../salvagePdfService.js";
 import { prepareSalvagePhotos } from "../salvageImagePreparation.js";
 import { damageMarksByPhoto } from "../../utils/salvageDamageMarks.js";
 import { prepareSalvageExportAttachments, type SalvageExportPage } from "../salvageAppraisalExport.js";
@@ -52,7 +53,7 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
   const units = salvageReportUnits(report);
   const photos = [];
   for (const [index, unit] of units.entries()) photos.push(await prepareSalvagePhotos(unit.imageUrls || [], {
-    damageMarks: damageMarksByPhoto(unit.damage_marks || [], (unit.imageUrls || []).length), cleanCopyIndexes: index === 0 ? [0, 1, 2] : [],
+    damageMarks: damageMarksByPhoto(unit.damage_marks || [], (unit.imageUrls || []).length), cleanCopyIndexes: index === 0 ? salvageCoverIndexes(unit) : [],
   }));
   const body: Block[] = [], contents: { title: string; anchor: string }[] = [];
   const heading = (title: string, anchor?: string, pageBreakBefore = false) => {
@@ -127,10 +128,15 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
       body.push(picture(page, `${attachment.title} page ${pageIndex + 1}`, 640, pageIndex === 0 ? 720 : 770));
     }
   }
-  const cover: Block[] = [new Paragraph({ text: view.brand.name, heading: HeadingLevel.TITLE }), p(view.reportNumberText),
-    new Paragraph({ text: view.title, heading: HeadingLevel.TITLE }), p(view.subject, true), ...view.coverLines.map((value) => p(value)),
-    rows([{ label: L.claim, value: String(report.claim_number || "") }, { label: L.file, value: String(report.file_number || "") }, { label: L.reportDate, value: formatSalvageDate(report.report_date, lang) }])];
-  for (const [index, photo] of photos[0].slice(0, 3).entries()) cover.push(picture({ ...photo, buffer: photo.cleanBuffer || photo.buffer }, `Cover photo ${index + 1}`, 510, 170));
+  // The cover is a full-page picture of the PDF's cover (templates/salvage-cover.html,
+  // 2026-11-29): Word cannot lay a panel over a full-bleed photo. Its values are in the body too.
+  const coverPlate = await renderSalvageDocxCover(report, photos[0]);
+  const coverTitle = `${view.title} — cover`;
+  const cover: Block[] = [new Paragraph({ spacing: { before: 0, after: 0 }, children: [new ImageRun({ type: "png", data: coverPlate,
+    transformation: { width: 210 * 96 / 25.4, height: 297 * 96 / 25.4 },
+    floating: { horizontalPosition: { relative: HorizontalPositionRelativeFrom.PAGE, offset: 0 },
+      verticalPosition: { relative: VerticalPositionRelativeFrom.PAGE, offset: 0 }, behindDocument: true, allowOverlap: true, layoutInCell: false },
+    altText: { name: coverTitle, title: coverTitle, description: coverTitle } })] })];
   const toc = [new Paragraph({ text: lang === "fr" ? "Table des matières" : lang === "es" ? "Índice" : "Contents", heading: HeadingLevel.TITLE }), ...contents.map((entry) => new Paragraph({
     spacing: { after: 120 }, tabStops: [{ type: TabStopType.RIGHT, position: width - 20, leader: LeaderType.DOT }],
     children: [new InternalHyperlink({ anchor: entry.anchor, children: [new TextRun(entry.title)] }), new TextRun("\t"), new SimpleField(`PAGEREF ${entry.anchor} \\h`)],
@@ -144,5 +150,6 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
       paragraphStyles: [{ id: "Heading1", name: "Heading 1", basedOn: "Normal", next: "Normal", quickFormat: true,
         run: { font: "Arial", size: 26, bold: true, color: "A91D33" }, paragraph: { spacing: { before: 240, after: 140 }, keepNext: true } },
       { id: "Title", name: "Title", basedOn: "Normal", next: "Normal", run: { font: "Arial", size: 38, bold: true, color: "202126" } }] },
-    sections: [{ properties, children: cover }, { properties, headers: { default: header }, footers: { default: footer }, children: toc }, { properties, headers: { default: header }, footers: { default: footer }, children: body }] }));
+    sections: [{ properties: { page: { ...properties.page, margin: { top: 0, bottom: 0, left: 0, right: 0 } } },
+      headers: { default: new Header({ children: [] }) }, footers: { default: new Footer({ children: [] }) }, children: cover }, { properties, headers: { default: header }, footers: { default: footer }, children: toc }, { properties, headers: { default: header }, footers: { default: footer }, children: body }] }));
 }

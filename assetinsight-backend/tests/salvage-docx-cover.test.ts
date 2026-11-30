@@ -42,9 +42,18 @@ describe("Salvage Word cover shares the PDF design", () => {
     expect(browser.viewport).toHaveBeenCalledWith({ width: 794, height: 1123, deviceScaleFactor: 2.5 });
     expect(browser.media).toHaveBeenCalledWith("print");
     expect(browser.scripts).toHaveBeenCalledWith(false);
-    expect(browser.content.mock.calls[0][0].includes('class="cover-brand"')).toBe(true);
-    expect(browser.content.mock.calls[0][0].includes('class="cover-art"')).toBe(true);
-    expect(browser.content.mock.calls[0][0].includes('src="https://')).toBe(false);
+    // Handlebars writes "=" as an entity inside attributes; the browser decodes it.
+    const html: string = browser.content.mock.calls[0][0].replaceAll("&#x3D;", "=");
+    expect(html.includes('class="cover-brand"')).toBe(true);
+    expect(html.includes('class="cover-panel"')).toBe(true);
+    expect(html.includes('class="cover-fields"')).toBe(true);
+    expect(html.includes("Salvage Appraisal Report")).toBe(true);
+    expect(html.includes("REPORT LOCAL-ONLY") || html.includes("Report LOCAL-ONLY")).toBe(true);
+    // The first chosen cover photo (index 2) is embedded; with fewer photos, the first one or none.
+    const expected = count === 0 ? null : Buffer.from("photo-" + (count > 2 ? 2 : 0)).toString("base64");
+    if (expected) expect(html.includes(`data:image/jpeg;base64,${expected}`)).toBe(true);
+    else expect(html.includes("data:image/jpeg")).toBe(false);
+    expect(html.includes('src="https://')).toBe(false);
     expect(browser.close).toHaveBeenCalledOnce();
   });
 

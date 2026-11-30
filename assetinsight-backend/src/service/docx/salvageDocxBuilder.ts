@@ -29,6 +29,7 @@ import {
 import fs from "fs/promises";
 import path from "path";
 import { renderSalvageDocxCover } from "../salvagePdfService.js";
+import { salvageCoverIndexes } from "../salvageAppraisalView.js";
 import { normalizeSalvageReportData, formatSalvageDate } from "../salvageReportData.js";
 import { presentSalvageSnapshot } from "../salvagePresentation.js";
 import { salvageReportSections, safeSalvageReportLink, salvageReportRowNeedsSplit, type SalvageReportSection } from "../salvageReportSections.js";
@@ -409,10 +410,14 @@ export async function generateSalvageDocx(reportData: any): Promise<Buffer> {
   const imageUrls: string[] = Array.isArray((reportData as any)?.imageUrls)
     ? (reportData as any).imageUrls
     : [];
-  // The report prints each photo with its damage loops drawn on (owner, 2026-11-01).
+  // The report prints each photo with its damage loops drawn on (owner, 2026-11-01);
+  // the cover photo also keeps a clean copy, as the PDF cover does.
   const damageMarks = (reportData as any)?.damage_marks;
   const photos = damageMarks?.length
-    ? await prepareSalvagePhotos(imageUrls, { damageMarks: damageMarksByPhoto(damageMarks, imageUrls.length) })
+    ? await prepareSalvagePhotos(imageUrls, {
+      damageMarks: damageMarksByPhoto(damageMarks, imageUrls.length),
+      cleanCopyIndexes: salvageCoverIndexes(reportData).slice(0, 1),
+    })
     : await prepareSalvagePhotos(imageUrls);
 
   // Comparables table

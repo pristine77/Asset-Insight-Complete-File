@@ -38,6 +38,17 @@ type Json = Record<string, any>;
 /** The brand on the report (owner, 2026-11-01: "MCD Appraisals"). */
 export const SALVAGE_REPORT_BRAND = { name: "MCD Appraisals", website: "mcdappraisals.com", logoFile: "public/mcd-appraisals-logo.png" } as const;
 
+/**
+ * The cover (owner, 2026-11-29: the new cover design with the McDougall
+ * Appraisals logo and the branches along the foot). Until that logo file is
+ * added, the cover falls back to the MCD Appraisals logo above.
+ */
+export const SALVAGE_COVER_BRAND = {
+  name: "McDougall Appraisals",
+  logoFile: "public/mcdougall-appraisals-logo.png",
+  branches: ["Regina", "Saskatoon", "Brandon", "Winnipeg", "Nisku", "Calgary", "Alvarado TX"],
+} as const;
+
 /** Fields that describe one unit; unit 1 reads them from the report itself. */
 export const SALVAGE_UNIT_FIELDS = [
   "unit_label", "item_type", "year", "make", "item_model", "vin", "licence_plate", "limit_of_insurance", "coverage", "deductible",
@@ -85,6 +96,14 @@ export interface SalvageAppraisalView {
   title: string;
   subject: string;
   coverLines: string[];
+  /** The cover page's own text (2026-11-29 design): every box, worked out once for PDF and Word. */
+  cover: {
+    eyebrow: string;
+    subtitle: string;
+    fields: Row[];
+    confidential: string;
+    branches: string;
+  };
   assignmentRows: Row[];
   opinion: { type: string; comments: string };
   comments: string;
@@ -113,6 +132,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     pages: "pages", page: "page", signed: "Signed", date: "Date", notEstablished: "Not established", preparedFor: "Prepared for",
     preparedBy: "Prepared by", claim: "Claim", file: "Our file", reportDate: "Report date", lossDate: "Date of loss", units_count: "units",
     seeAppendix: "See Appendix", photo: "Photo", noPhotos: "No photographs supplied", vehicle: "Vehicle",
+    coverEyebrow: "Salvage Valuation", claimNo: "Claim No.", location: "Location", appraiserLabel: "Appraiser",
+    coverConfidential: "Confidential — for the named client only",
   },
   fr: {
     title: "Rapport d'évaluation de récupération", report: "Rapport", reportSummary: "Sommaire du rapport", assignment: "Mandat",
@@ -126,6 +147,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     pages: "pages", page: "page", signed: "Signé", date: "Date", notEstablished: "Non établi", preparedFor: "Préparé pour",
     preparedBy: "Préparé par", claim: "Sinistre", file: "Notre dossier", reportDate: "Date du rapport", lossDate: "Date du sinistre", units_count: "unités",
     seeAppendix: "Voir l'annexe", photo: "Photo", noPhotos: "Aucune photographie fournie", vehicle: "Véhicule",
+    coverEyebrow: "Évaluation de récupération", claimNo: "N° de sinistre", location: "Emplacement", appraiserLabel: "Évaluateur",
+    coverConfidential: "Confidentiel — réservé au client désigné",
   },
   es: {
     title: "Informe de tasación de salvamento", report: "Informe", reportSummary: "Resumen del informe", assignment: "Encargo",
@@ -139,6 +162,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     pages: "páginas", page: "página", signed: "Firmado", date: "Fecha", notEstablished: "No establecido", preparedFor: "Preparado para",
     preparedBy: "Preparado por", claim: "Reclamación", file: "Nuestro expediente", reportDate: "Fecha del informe", lossDate: "Fecha de la pérdida", units_count: "unidades",
     seeAppendix: "Ver el anexo", photo: "Foto", noPhotos: "No se aportaron fotografías", vehicle: "Vehículo",
+    coverEyebrow: "Valoración de salvamento", claimNo: "N.º de reclamación", location: "Ubicación", appraiserLabel: "Tasador",
+    coverConfidential: "Confidencial — solo para el cliente nombrado",
   },
 };
 
@@ -177,6 +202,15 @@ export function salvageReportUnits(report: Json): Json[] {
   delete claimLevel.additional_units;
   return [report, ...list(report.additional_units).filter((unit) => unit && typeof unit === "object")]
     .map((unit, index) => (index === 0 ? report : { ...claimLevel, ...unit }));
+}
+
+/** Cover photos: those the appraiser chose first, then the report's own order, three at most. */
+export function salvageCoverIndexes(unit: any): number[] {
+  const imageUrls: string[] = Array.isArray(unit?.imageUrls) ? unit.imageUrls : [];
+  const preferred: number[] = Array.isArray(unit?.cover_image_urls)
+    ? unit.cover_image_urls.map((url: string) => imageUrls.indexOf(url)).filter((index: number) => index >= 0)
+    : [];
+  return [...new Set([...preferred, ...imageUrls.map((_url, index) => index)])].slice(0, 3);
 }
 
 function repairableOf(value: unknown): "yes" | "no" | "tbd" {
@@ -365,6 +399,29 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
   ])];
 
   const coverLines = units.map((u) => [u.label, u.name].filter(Boolean).join(" — "));
+  // The cover's red panel: "SALVAGE VALUATION · REPORT 2611-07" uses our file
+  // number when there is one, else the report's number in words. The line
+  // under the title is the unit and its serial; several units are counted.
+  const firstUnit = object(salvageReportUnits(report)[0]);
+  const serial = first(firstUnit.vin, firstUnit.serial_number);
+  const cover = {
+    eyebrow: `${L.coverEyebrow} · ${L.report} ${first(report.file_number) || NUMBER_WORDS[reportNumber] || reportNumber}`,
+    subtitle: units.length === 1
+      ? [units[0].name, serial ? `S/N ${serial}` : ""].filter(Boolean).join(" · ")
+      : `${units.length} ${L.units_count}`,
+    // The design's "Inspected" box: no inspection date is recorded, so the
+    // report date stands there under its own name (owner, 2026-11-29).
+    fields: [
+      { label: L.preparedFor, value: first(report.company_name, report.insured_name) },
+      { label: L.claimNo, value: first(report.claim_number) },
+      { label: L.lossDate, value: dateText(report.date_of_loss, lang) },
+      { label: L.reportDate, value: dateText(report.report_date, lang) },
+      { label: L.location, value: first(report.location) },
+      { label: L.appraiserLabel, value: [appraiser.name, appraiser.designation].filter(Boolean).join(", ") },
+    ].map((row) => ({ ...row, value: row.value || "—" })),
+    confidential: L.coverConfidential,
+    branches: SALVAGE_COVER_BRAND.branches.join(" · "),
+  };
   return {
     currency, totalValueLabel,
     brand: SALVAGE_REPORT_BRAND,
@@ -372,6 +429,7 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
     title: L.title,
     subject: units.length === 1 ? units[0].name : `${units.length} ${L.units_count}`,
     coverLines: units.length > 1 ? coverLines : [],
+    cover,
     assignmentRows,
     opinion: { type: first(report.cause_of_loss_summary, L.notEstablished), comments: first(report.cause_of_loss_comments, "None") },
     comments: first(report.appraiser_comments),
