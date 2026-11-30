@@ -6,7 +6,11 @@
  * newly added source lots are appended and deleted source lots are removed.
  */
 import type { IAssetReport } from "../models/asset.model.js";
-import { resolveAuctioneerSerialOverride } from "../utils/auctioneerSpecRows.js";
+import {
+  collectAuctioneerSpecRecord,
+  resolveAuctioneerSerialOverride,
+  resolveAuctioneerSpecValue,
+} from "../utils/auctioneerSpecRows.js";
 
 export type MarketCheckValue =
   | ""
@@ -301,10 +305,13 @@ function extractVehicleDetailsFromCrDetails(crDetails: string) {
   const cleaned = crDetails.replace(/^\s*\d+\.\s*/, "").trim();
 
   const modelMatch = cleaned.match(/\bModel\s*:\s*([^,]+)\b/i);
+  // A VIN decode adds labelled values to the details ("Make: Chevrolet").
+  const makeLabelMatch = cleaned.match(/(?<![A-Za-z]\s)\bMake\s*:\s*([^,;\n]+)/i); // not "Engine Make:"
+  const yearLabelMatch = cleaned.match(/\b(?:Model\s+)?Year\s*:\s*((?:19|20)\d{2})\b/i);
   const yearMakeMatch = cleaned.match(/\b(Unknown Year|\d{4})\s+([A-Za-z]+)\s+([^,]+?)(?=,\s*(?:Model|Display|Transmission|Color|Tires|Damages|Other Details)\s*:|,|$)/i);
 
-  const year = yearMakeMatch?.[1] ? safeString(yearMakeMatch[1]) : "";
-  const make = yearMakeMatch?.[2] ? safeString(yearMakeMatch[2]) : "";
+  const year = safeString(yearLabelMatch?.[1]) || (yearMakeMatch?.[1] ? safeString(yearMakeMatch[1]) : "");
+  const make = safeString(makeLabelMatch?.[1]) || (yearMakeMatch?.[2] ? safeString(yearMakeMatch[2]) : "");
   const modelFromLead = yearMakeMatch?.[3] ? safeString(yearMakeMatch[3]) : "";
   const model = safeString(modelMatch?.[1]) || modelFromLead;
   const serialNumber = extractSerialNumberFromCrDetails(cleaned);
@@ -317,6 +324,75 @@ function extractVehicleDetailsFromCrDetails(crDetails: string) {
   };
 }
 
+const VEHICLE_YEAR = /^(19|20)\d{2}$/;
+
+function decodedVinText(lot: any, ...keys: string[]) {
+  const decoded = lot?.vinDecoded || lot?.vin_decoded || lot?.vinDecode || lot?.vin_decode;
+  if (!decoded || typeof decoded !== "object") return "";
+  return keys.map((key) => safeString(decoded[key])).find(Boolean) || "";
+}
+
+/**
+ * A title without a year ("Chevrolet Silverado Lifted Pickup") names its make
+ * and model only when the analysis tagged exactly those two first, so a plain
+ * description ("Four-Door Pickup Truck", "Lifted Chevrolet ...") never becomes
+ * a make. A word of the lot's own category is never taken.
+ */
+function makeAndModelFromTaggedTitle(lot: any, title: string) {
+  const none = { make: "", model: "" };
+  const tags = (Array.isArray(lot?.tags) ? lot.tags : [])
+    .map((tag: unknown) => safeString(tag))
+    .filter((tag: string) => tag && !tag.includes(":"));
+  const [makeTag, modelTag] = tags;
+  if (!makeTag || !modelTag) return none;
+  const prefix = `${makeTag} ${modelTag}`.toLowerCase();
+  const lowerTitle = title.toLowerCase();
+  if (lowerTitle !== prefix && !lowerTitle.startsWith(`${prefix} `)) return none;
+  const categoryWords = new Set(
+    safeString(lot?.categories).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  );
+  if ([makeTag, modelTag].some((tag) => {
+    const word = tag.toLowerCase();
+    return categoryWords.has(word) || categoryWords.has(`${word}s`);
+  })) return none;
+  return {
+    make: title.slice(0, makeTag.length),
+    model: title.slice(makeTag.length + 1, prefix.length),
+  };
+}
+
+/**
+ * Year, make and model of a Proposal Valuation row (owner 2026-11-30: they
+ * reached Schedule A but not the sheet). Same sources Schedule A and the
+ * Auctioneer lot use: the lot's own fields, its spec table, a decoded VIN,
+ * then the title; the description text only when none of those has a value.
+ */
+function resolveVehicleIdentity(lot: any, crDetails: string) {
+  const specs = collectAuctioneerSpecRecord(lot);
+  const spec = (...fields: string[]) =>
+    fields.map((field) => resolveAuctioneerSpecValue(specs, field)).find(Boolean) || "";
+  const title = safeString(lot?.title);
+  const fromTitle = extractVehicleDetailsFromCrDetails(title);
+  const fromTaggedTitle = makeAndModelFromTaggedTitle(lot, title);
+  const fromText = extractVehicleDetailsFromCrDetails(crDetails);
+  const first = (...values: unknown[]) => values.map(safeString).find(Boolean) || "";
+
+  const year =
+    [lot?.year, lot?.model_year, lot?.modelYear, spec("Year", "Model Year"),
+      decodedVinText(lot, "year", "modelYear", "ModelYear", "Model Year"), fromTitle.year]
+      .map(safeString)
+      .find((value) => VEHICLE_YEAR.test(value)) || fromText.year;
+  const make = first(
+    lot?.make, lot?.manufacturer, spec("Make", "Manufacturer"),
+    decodedVinText(lot, "make", "Make"), fromTitle.make, fromTaggedTitle.make, fromText.make
+  );
+  const model = first(
+    lot?.model, lot?.item_model, spec("Model"),
+    decodedVinText(lot, "model", "Model"), fromTitle.model, fromTaggedTitle.model, fromText.model
+  );
+  return { year, make, model, serialNumber: fromText.serialNumber };
+}
+
 function buildDefaultRow(lot: any, index: number, evaluatorColumns: AssetAdminScheduleEvaluatorColumn[]): AssetAdminScheduleRow {
   const assetIdRaw = safeString(lot?.lot_number);
   const assetId = assetIdRaw || String(index + 1);
@@ -324,7 +400,7 @@ function buildDefaultRow(lot: any, index: number, evaluatorColumns: AssetAdminSc
     evaluatorColumns.map((column) => [column.id, null])
   ) as Record<string, number | null>;
   const crDetails = joinText([lot?.description, lot?.details]);
-  const parsedVehicleDetails = extractVehicleDetailsFromCrDetails(crDetails);
+  const parsedVehicleDetails = resolveVehicleIdentity(lot, crDetails);
   const serialOverride = resolveAuctioneerSerialOverride(lot);
 
   return {
