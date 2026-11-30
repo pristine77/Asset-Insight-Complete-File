@@ -166,7 +166,7 @@ test("bid percentages save per proposal and reload on both premium bases", async
   await expect(metrics.getByText("$90,563", { exact: true })).toBeVisible();
   await expect(commission).toHaveValue("10");
   await expect(metrics.getByText("$12,938", { exact: true })).toBeVisible();
-  await expect(page.getByText("Clients Potential Take", { exact: true })).toBeVisible();
+  await expect(page.getByText("Consignors Potential Take", { exact: true })).toBeVisible();
   if (process.env.PV_QA_SCREENSHOTS) {
     await cash.evaluate(input => input.scrollIntoView({ block: "center" }));
     await page.screenshot({ path: `${process.env.PV_QA_SCREENSHOTS}/terms-${testInfo.project.name}.png` });
