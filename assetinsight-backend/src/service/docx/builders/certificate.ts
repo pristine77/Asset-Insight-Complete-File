@@ -20,7 +20,7 @@ import {
 } from "docx";
 import { calculateAssetLotsTotalValue } from "../../../utils/assetTotalValue.js";
 import { buildSignatureImageParagraph } from "./signature.js";
-import { resolveAssetValuationCodes, resolveAssetValuationCode as resolveValuationCode, type AssetValuationCode } from "../../../utils/assetValuationSelection.js";
+import { ASSET_VALUATION_LABELS, resolveAssetValuationCodes, resolveAssetValuationCode as resolveValuationCode, type AssetValuationCode } from "../../../utils/assetValuationSelection.js";
 import { projectAssetAppraisalValues } from "../../assetAppraisalValueProjectionService.js";
 
 /**
@@ -274,12 +274,7 @@ function resolveTradeInValue(reportData: any): number | undefined {
 }
 
 function methodLabel(code: AssetValuationCode): string {
-  return {
-    FMV: "Fair Market Value",
-    FLV: "Forced Liquidation Value",
-    OLV: "Orderly Liquidation Value",
-    TKV: "Trade-In Value",
-  }[code];
+  return ASSET_VALUATION_LABELS[code];
 }
 
 function methodDefinition(code: AssetValuationCode, currencyCode: string): string {

@@ -5,7 +5,7 @@ export function resolveAssetValuationCode(value: unknown): AssetValuationCode | 
   if (name === "FMV" || name === "FML" || name.includes("FAIR MARKET")) return "FMV";
   if (name === "FLV" || name.includes("FORCED LIQUIDATION") || name.includes("FORCED SALE")) return "FLV";
   if (name === "OLV" || name.includes("ORDERLY LIQUIDATION")) return "OLV";
-  if (name === "TKV" || name.includes("TRADE IN") || name.includes("TRADE VALUE")) return "TKV";
+  if (name === "TKV" || name.includes("TURN KEY") || name.includes("TURNKEY") || name.includes("TRADE IN") || name.includes("TRADE VALUE")) return "TKV";
   return null;
 }
 
@@ -13,10 +13,37 @@ export function valuationRecordCode(record: any): AssetValuationCode | null {
   return resolveAssetValuationCode(record?.method || record?.code || record?.name || record?.fullName);
 }
 
-// Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
-// The Asset form lists FLV, TKV, OLV, FML; every report lists the methods it
-// selected in this same fixed order, never in the order they happened to be ticked.
-export const ASSET_VALUATION_REPORT_ORDER: readonly AssetValuationCode[] = ["FLV", "TKV", "OLV", "FMV"];
+/** Owner, 2026-12-01: "FMV - Fair Market Value ... TKV - Turn Key Value". */
+export const ASSET_VALUATION_LABELS: Readonly<Record<AssetValuationCode, string>> = {
+  FMV: "Fair Market Value",
+  FLV: "Forced Liquidation Value",
+  OLV: "Orderly Liquidation Value",
+  TKV: "Turn Key Value",
+};
+
+// Names the app saved on comparison-table records before 2026-12-01. A record
+// still carrying one prints today's name; a name someone typed is kept as typed.
+const LEGACY_DEFAULT_METHOD_NAMES = new Set([
+  "fair market value (fml / fmv in use)",
+  "fair market value",
+  "trade value (tkv / kelly value)",
+  "trade value",
+  "trade-in value",
+  "orderly liquidation value",
+  "forced liquidation value",
+]);
+
+/** The name to print for a saved method record (or a bare code). */
+export function assetValuationMethodName(code: AssetValuationCode, savedName?: unknown): string {
+  const saved = String(savedName ?? "").trim();
+  return saved && !LEGACY_DEFAULT_METHOD_NAMES.has(saved.toLowerCase()) ? saved : ASSET_VALUATION_LABELS[code];
+}
+
+// Owner, 2026-12-01: forms and reports list the methods FMV, FLV, OLV, TKV
+// (replacing the 2026-11-28 order that put Forced Liquidation first; FLV stays
+// the default tick on new forms). Every report lists the methods it selected in
+// this fixed order, never in the order they happened to be ticked.
+export const ASSET_VALUATION_REPORT_ORDER: readonly AssetValuationCode[] = ["FMV", "FLV", "OLV", "TKV"];
 
 /**
  * Put methods (codes such as "FML", or saved method records with `codeOf`) in the
@@ -69,6 +96,6 @@ export function resolveAssetValuationCodes(
       : legacyFallback
   );
   const codes = values.map(resolveAssetValuationCode).filter(Boolean) as AssetValuationCode[];
-  // Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
+  // Report order (owner, 2026-12-01): FMV, FLV, OLV, TKV.
   return sortByAssetValuationReportOrder(Array.from(new Set(!explicit && codes.length === 0 ? legacyFallback : codes)));
 }

@@ -69,6 +69,7 @@ import {
   DEFAULT_ASSET_VALUATION_METHOD,
   restoreAssetValuationMethods,
   VALUATION_METHOD_ORDER,
+  valuationMethodLabel,
   type AssetValuationMethod,
 } from '../../utils/valuationMethodOrder';
 import AuctioneerFormBoundary, { type AuctioneerFormControl } from './AuctioneerFormBoundary';
@@ -2024,7 +2025,7 @@ const AssetFormSheet = ({
                     styles.methodText,
                     selectedValuationMethods.includes(method) && styles.methodTextActive,
                   ]}>
-                  {method}
+                  {valuationMethodLabel(method)}
                 </Text>
               </TouchableOpacity>
             ))}

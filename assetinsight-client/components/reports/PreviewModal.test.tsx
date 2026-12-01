@@ -194,13 +194,13 @@ describe("PreviewModal valuation methods", () => {
     const original = structuredClone(response.data.preview_data.lots);
     render(<PreviewModal isOpen reportId="legacy-flv-49" onClose={vi.fn()} loadPreviewDataOverride={vi.fn().mockResolvedValue(response)} />);
     await screen.findByDisplayValue("Test Client");
-    fireEvent.click(valuationMethods().getByRole("checkbox", { name: "Forced Liquidation Value" }));
+    fireEvent.click(valuationMethods().getByRole("checkbox", { name: "FLV – Forced Liquidation Value" }));
     fireEvent.click(saveChangesButton());
     expect(mocks.submitForApproval).not.toHaveBeenCalled();
     expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("percentage"));
     fireEvent.change(valuationMethods().getByLabelText("FLV percentage"), { target: { value: "52" } });
     expect(lotValuationValues(1).getByText("$624")).toBeInTheDocument();
-    expect(lotSelectedMethods(1).queryByText("FML")).not.toBeInTheDocument();
+    expect(lotSelectedMethods(1).queryByText("FMV")).not.toBeInTheDocument();
     fireEvent.click(saveChangesButton());
     await waitFor(() => expect(mocks.submitForApproval).toHaveBeenCalledTimes(1));
     const saved = mocks.submitForApproval.mock.calls[0][1];
@@ -347,12 +347,14 @@ describe("PreviewModal valuation methods", () => {
     expect(methodGroups).toHaveLength(1);
     expect(valueGroups).toHaveLength(1);
 
-    for (const method of ["FML", "TKV", "OLV", "FLV"]) {
+    for (const method of ["FMV", "TKV", "OLV", "FLV"]) {
       expect(within(methodGroups[0]).getByText(method)).toBeInTheDocument();
     }
-    // Saved FML, TKV, OLV, FLV; listed in the form's order (owner, 2026-11-28).
+    // Saved FML, TKV, OLV, FLV; listed in the form's order (owner, 2026-12-01), FML shown as FMV.
     expect(Array.from(methodGroups[0].querySelectorAll("li > span > span:first-child")).map((code) => code.textContent))
-      .toEqual(["FLV", "TKV", "OLV", "FML"]);
+      .toEqual(["FMV", "FLV", "OLV", "TKV"]);
+    // Saved with the old default name "Trade Value"; shown with today's name.
+    expect(within(methodGroups[0]).getByText("Turn Key Value")).toBeInTheDocument();
     for (const value of [
       "US$42,000",
       "US$29,400",
@@ -373,16 +375,17 @@ describe("PreviewModal valuation methods", () => {
     });
   });
 
-  // Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
-  it("lists methods ticked as FML, FLV, OLV as FLV, OLV, FML everywhere in the preview and saves edits to the right record", async () => {
+  // Owner, 2026-12-01: "FMV - Fair Market Value, FLV - Forced Liquidation Value,
+  // OLV - Orderly Liquidation Value, TKV - Turn Key Value", in that order.
+  it("lists methods ticked as OLV, FML, FLV as FMV, FLV, OLV everywhere in the preview and saves edits to the right record", async () => {
     const response: any = makePreviewResponse();
     Object.assign(response.data.preview_data, {
       include_valuation_table: true,
-      valuation_methods: ["FML", "FLV", "OLV"],
+      valuation_methods: ["OLV", "FML", "FLV"],
       valuation_data: { baseFMV: 42000, methods: [
+        { method: "OLV", fullName: "Orderly Liquidation Value", percentage: 77, value: 32340 },
         { method: "FML", fullName: "Fair Market Value", percentage: 100, value: 42000 },
         { method: "FLV", fullName: "Forced Liquidation Value", percentage: 52, value: 21840 },
-        { method: "OLV", fullName: "Orderly Liquidation Value", percentage: 77, value: 32340 },
       ] },
     });
     const savedRecords = structuredClone(response.data.preview_data.valuation_data.methods);
@@ -391,35 +394,35 @@ describe("PreviewModal valuation methods", () => {
 
     const lotMethods = document.querySelector('[aria-label="Selected valuation methods for lot 1"]')!;
     expect(Array.from(lotMethods.querySelectorAll("li")).map((item) => item.textContent)).toEqual([
-      "FLV52%Forced Liquidation Value", "OLV77%Orderly Liquidation Value", "FML100%Fair Market Value",
+      "FMV100%Fair Market Value", "FLV52%Forced Liquidation Value", "OLV77%Orderly Liquidation Value",
     ]);
     const lotValues = document.querySelector('[aria-label="Valuation method values for lot 1"]')!;
-    expect(Array.from(lotValues.querySelectorAll("dt")).map((term) => term.textContent)).toEqual(["FLV", "OLV", "FML"]);
-    expect(Array.from(lotValues.querySelectorAll("dd")).map((value) => value.textContent)).toEqual(["US$21,840", "US$32,340", "US$42,000"]);
+    expect(Array.from(lotValues.querySelectorAll("dt")).map((term) => term.textContent)).toEqual(["FMV", "FLV", "OLV"]);
+    expect(Array.from(lotValues.querySelectorAll("dd")).map((value) => value.textContent)).toEqual(["US$42,000", "US$21,840", "US$32,340"]);
 
-    // The picker follows the form: FLV, TKV, OLV, FML, with only the saved methods ticked.
+    // The picker follows the form: FMV, FLV, OLV, TKV, with only the saved methods ticked.
     const picker = valuationMethods().getAllByRole("checkbox");
     expect(picker.map((box) => box.closest("label")?.textContent)).toEqual([
-      "Forced Liquidation Value", "Trade Value", "Orderly Liquidation Value", "Fair Market Value",
+      "FMV – Fair Market Value", "FLV – Forced Liquidation Value", "OLV – Orderly Liquidation Value", "TKV – Turn Key Value",
     ]);
-    expect(picker.map((box) => (box as HTMLInputElement).checked)).toEqual([true, false, true, true]);
+    expect(picker.map((box) => (box as HTMLInputElement).checked)).toEqual([true, true, true, false]);
 
     const chips = screen.getByText("Valuation Methods Selected").parentElement!;
-    expect(Array.from(chips.querySelectorAll("span")).map((chip) => chip.textContent)).toEqual(["FLV", "OLV", "FML"]);
+    expect(Array.from(chips.querySelectorAll("span")).map((chip) => chip.textContent)).toEqual(["FMV", "FLV", "OLV"]);
     const table = screen.getByText("Comparison Table").parentElement!;
     const rows = Array.from(table.querySelectorAll("tbody tr"));
     expect(rows.map((row) => (row.querySelector('input[type="text"]') as HTMLInputElement).value)).toEqual([
-      "Forced Liquidation Value", "Orderly Liquidation Value", "Fair Market Value",
+      "Fair Market Value", "Forced Liquidation Value", "Orderly Liquidation Value",
     ]);
 
-    // The first row shown is the second saved record: an edit there must change FLV only.
-    fireEvent.change(rows[0].querySelector('input[type="text"]')!, { target: { value: "Forced Liquidation (edited)" } });
+    // The second row shown is the third saved record: an edit there must change FLV only.
+    fireEvent.change(rows[1].querySelector('input[type="text"]')!, { target: { value: "Forced Liquidation (edited)" } });
     fireEvent.click(saveChangesButton());
     await waitFor(() => expect(mocks.submitForApproval).toHaveBeenCalledTimes(1));
     const saved = mocks.submitForApproval.mock.calls[0][1];
-    expect(saved.valuation_methods).toEqual(["FML", "FLV", "OLV"]);
+    expect(saved.valuation_methods).toEqual(["OLV", "FML", "FLV"]);
     expect(saved.valuation_data.methods).toEqual([
-      savedRecords[0], { ...savedRecords[1], fullName: "Forced Liquidation (edited)" }, savedRecords[2],
+      savedRecords[0], savedRecords[1], { ...savedRecords[2], fullName: "Forced Liquidation (edited)" },
     ]);
   });
 

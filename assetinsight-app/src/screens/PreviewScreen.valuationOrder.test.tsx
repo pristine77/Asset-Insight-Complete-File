@@ -1,7 +1,8 @@
 /*
- * Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
- * An Asset preview saved with methods ticked FML, FLV, OLV lists them FLV, OLV,
- * FML in its badges and comparison cards, like the form and the generated reports.
+ * Owner, 2026-12-01: "FMV - Fair Market Value, FLV - Forced Liquidation Value,
+ * OLV - Orderly Liquidation Value, TKV - Turn Key Value", in that order. An Asset
+ * preview saved with methods ticked OLV, FML, FLV lists them FMV, FLV, OLV in its
+ * badges and comparison cards, like the form and the generated reports.
  * Only the display order changes: the saved selection and records stay as saved,
  * and an edit on a reordered card updates its own record.
  */
@@ -37,14 +38,14 @@ jest.mock('../services/assignedApprovalService', () => ({ __esModule: true, defa
 jest.mock('../components/FarmlandValuationSummary', () => () => null);
 
 const records = [
-  { method: 'FML', fullName: 'Fair Market Value', percentage: 100, value: 1000 },
-  { method: 'FLV', fullName: 'Forced Liquidation Value', percentage: 52, value: 520 },
   { method: 'OLV', fullName: 'Orderly Liquidation Value', percentage: 77, value: 770 },
+  { method: 'FML', fullName: 'Fair Market Value (FML / FMV In Use)', percentage: 100, value: 1000 },
+  { method: 'FLV', fullName: 'Forced Liquidation Value', percentage: 52, value: 520 },
 ];
 const previewData = () => ({
   client_name: 'Client', contract_no: '95600', currency: 'CAD',
   include_valuation_table: true,
-  valuation_methods: ['FML', 'FLV', 'OLV'],
+  valuation_methods: ['OLV', 'FML', 'FLV'],
   valuation_data: { baseFMV: 1000, methods: structuredClone(records) },
   lots: [{
     lot_id: 'order-1', lot_number: '1', title: 'Item 1', description: 'Item 1', estimated_value: '1000',
@@ -77,23 +78,27 @@ const confirmGeneration = () => jest.mocked(Alert.alert).mock.calls
   .filter(([title]) => title === 'Save')
   .at(-1)![2]!.find((button) => button.text === 'Save')!;
 
-it('lists FLV, OLV, FML and saves an edit to the right record', async () => {
+it("lists FMV, FLV, OLV with today's names and saves an edit to the right record", async () => {
   await render(<PreviewScreen reportId="method-order" reportType="Asset" mode="pending" onBack={jest.fn()} />);
   await screen.findByText('Valuation Methods Selected');
 
   // Badges first, then the comparison cards' codes: both in the report order.
-  expect(screen.getAllByText(/^(FLV|TKV|OLV|FML)$/).map((text) => text.props.children))
-    .toEqual(['FLV', 'OLV', 'FML', 'FLV', 'OLV', 'FML']);
+  // FML is shown as FMV.
+  expect(screen.getAllByText(/^(FLV|TKV|OLV|FML|FMV)$/).map((text) => text.props.children))
+    .toEqual(['FMV', 'FLV', 'OLV', 'FMV', 'FLV', 'OLV']);
+  // A record saved with an older default name shows today's name.
+  expect(screen.getByText('Fair Market Value')).toBeTruthy();
+  expect(screen.queryByText('Fair Market Value (FML / FMV In Use)')).toBeNull();
   const values = screen.getAllByLabelText(/ valuation value$/);
   expect(values.map((input) => input.props.accessibilityLabel)).toEqual([
-    'FLV valuation value', 'OLV valuation value', 'FML valuation value',
+    'FMV valuation value', 'FLV valuation value', 'OLV valuation value',
   ]);
-  expect(values.map((input) => input.props.value)).toEqual(['520', '770', '1000']);
+  expect(values.map((input) => input.props.value)).toEqual(['1000', '520', '770']);
 
-  // The first card shown is the second saved record.
-  await fireEvent.changeText(values[0], '600');
+  // The second card shown is the third saved record.
+  await fireEvent.changeText(values[1], '600');
   await fireEvent.press(screen.getByRole('button', { name: 'Save' }));
   await act(async () => { await confirmGeneration().onPress?.(); });
-  expect(saved.valuation_methods).toEqual(['FML', 'FLV', 'OLV']);
-  expect(saved.valuation_data.methods).toEqual([records[0], { ...records[1], value: 600 }, records[2]]);
+  expect(saved.valuation_methods).toEqual(['OLV', 'FML', 'FLV']);
+  expect(saved.valuation_data.methods).toEqual([records[0], records[1], { ...records[2], value: 600 }]);
 });

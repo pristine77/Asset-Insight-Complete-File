@@ -360,9 +360,11 @@ const dataUrlToFile = async (media: LocalDraftMedia) => {
 };
 
 /**
- * Valuation choices in the order the form lists them. Owner, 2026-11-28:
- * "make the forced Liquidation the Default and number 1", so Forced
- * Liquidation comes first and Fair Market Value last, matching the phone app.
+ * Valuation choices in the order the form lists them. Owner, 2026-12-01:
+ * "FMV - Fair Market Value, FLV - Forced Liquidation Value, OLV - Orderly
+ * Liquidation Value, TKV - Turn Key Value", in that order, matching the phone
+ * app and the reports. Forced Liquidation stays the default tick (2026-11-28).
+ * FML is the saved code for Fair Market Value; it is shown as FMV.
  */
 const valuationOptions: Array<{
   value: ValuationMethod;
@@ -370,24 +372,24 @@ const valuationOptions: Array<{
   description: string;
 }> = [
   {
+    value: "FML",
+    label: "FMV – Fair Market Value",
+    description: "Retail value for insurance or estate purposes.",
+  },
+  {
     value: "FLV",
-    label: "FLV · Forced Liquidation",
+    label: "FLV – Forced Liquidation Value",
     description: "Quick-sale value under immediate liquidation pressure.",
   },
   {
-    value: "TKV",
-    label: "TKV · Trade Value",
-    description: "Dealer trade-in value for wholesale transactions.",
-  },
-  {
     value: "OLV",
-    label: "OLV · Orderly Liquidation",
+    label: "OLV – Orderly Liquidation Value",
     description: "Auction value with reasonable marketing time.",
   },
   {
-    value: "FML",
-    label: "FML · Fair Market Value",
-    description: "Retail value for insurance or estate purposes.",
+    value: "TKV",
+    label: "TKV – Turn Key Value",
+    description: "Assembled, installed and ready for immediate use.",
   },
 ];
 

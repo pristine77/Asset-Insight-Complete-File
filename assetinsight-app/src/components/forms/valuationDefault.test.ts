@@ -16,8 +16,10 @@ describe('Asset form valuation methods', () => {
     expect(sheet).toContain('setSelectedValuationMethods([DEFAULT_ASSET_VALUATION_METHOD]);');
   });
 
-  it('lists Forced Liquidation first, Fair Market Value last', () => {
+  // Owner, 2026-12-01: listed FMV, FLV, OLV, TKV with their full names.
+  it('lists the methods in VALUATION_METHOD_ORDER with their full names', () => {
     expect(sheet).toContain('{VALUATION_METHOD_ORDER.map((method) => (');
+    expect(sheet).toContain('{valuationMethodLabel(method)}');
   });
 
   it('includes the selected methods in the submission even when the table is off', () => {

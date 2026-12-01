@@ -45,7 +45,7 @@ export interface SingleValuationData {
 
 const VALUATION_DEFINITIONS = {
   FML: {
-    fullName: "Fair Market Value (FML / FMV In Use)",
+    fullName: "Fair Market Value",
     saleConditions: "Installed and operating, open competitive market",
     typicalRange: [95, 100],
     timeline: "Normal market exposure (60-120 days)",
@@ -54,7 +54,9 @@ const VALUATION_DEFINITIONS = {
     useCase: "Setting reserve prices, insurance valuation, book value, appraisal purposes, establishing loan collateral (top end).",
   },
   TKV: {
-    fullName: "Trade Value (TKV / Kelly Value)",
+    // Owner, 2026-12-01: renamed "Turn Key Value"; asked to keep the existing
+    // 60-80% calculation and wording below unchanged for now ("Rename only").
+    fullName: "Turn Key Value",
     saleConditions: "Dealer trade-in for quick resale",
     typicalRange: [60, 80],
     timeline: "Immediate dealer acquisition",

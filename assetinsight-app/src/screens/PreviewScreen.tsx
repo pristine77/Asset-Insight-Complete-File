@@ -56,7 +56,12 @@ import {
   removeGalleryPhotoEntry,
   removeLotPhotoReference,
 } from "../utils/previewPhotoDeletion";
-import { orderValuationRecords, sortValuationMethods } from "../utils/valuationMethodOrder";
+import {
+  orderValuationRecords,
+  sortValuationMethods,
+  valuationMethodDisplayCode,
+  valuationMethodDisplayName,
+} from "../utils/valuationMethodOrder";
 import {
   applyPrimarySerialEdit,
 } from "../utils/previewSerialNumber";
@@ -2182,7 +2187,7 @@ const PreviewScreen = ({
                         previewData.valuation_methods.filter((method: unknown) => typeof method === "string"),
                       ).map((method, idx) => (
                         <View key={idx} style={styles.methodBadge}>
-                          <Text style={styles.methodBadgeText}>{method}</Text>
+                          <Text style={styles.methodBadgeText}>{valuationMethodDisplayCode(method)}</Text>
                         </View>
                       ))}
                     </View>
@@ -2220,8 +2225,8 @@ const PreviewScreen = ({
                     {orderValuationRecords<any>(previewData.valuation_data.methods).map(({ record: method, index: idx }) => (
                       <View key={idx} style={styles.methodCard}>
                         <View style={styles.methodCardHeader}>
-                          <Text style={styles.methodCardCode}>{method.method || "—"}</Text>
-                          <Text style={styles.methodCardName}>{method.fullName || "Method " + (idx + 1)}</Text>
+                          <Text style={styles.methodCardCode}>{method.method ? valuationMethodDisplayCode(method.method) : "—"}</Text>
+                          <Text style={styles.methodCardName}>{valuationMethodDisplayName(method.method, method.fullName) || "Method " + (idx + 1)}</Text>
                         </View>
                         <View style={styles.methodCardFields}>
                           <View style={styles.fieldContainer}>
@@ -2229,7 +2234,7 @@ const PreviewScreen = ({
                             <TextInput
                               style={styles.input}
                               value={String(method.value || "")}
-                              accessibilityLabel={`${method.method || idx + 1} valuation value`}
+                              accessibilityLabel={`${method.method ? valuationMethodDisplayCode(method.method) : idx + 1} valuation value`}
                               onChangeText={(text) => {
                                 const numVal = parseFloat(text) || 0;
                                 setPreviewData((prev: any) => {

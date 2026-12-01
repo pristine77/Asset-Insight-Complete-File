@@ -12,7 +12,7 @@ import {
 } from "docx";
 import { goldDivider } from "./utils.js";
 import openai from "../../../utils/openaiClient.js";
-import { resolveAssetValuationCodes, valuationRecordCode } from "../../../utils/assetValuationSelection.js";
+import { assetValuationMethodName, resolveAssetValuationCodes, valuationRecordCode } from "../../../utils/assetValuationSelection.js";
 import { projectAssetAppraisalValues } from "../../assetAppraisalValueProjectionService.js";
 
 interface ValuationMethod {
@@ -97,7 +97,9 @@ export async function buildValuationTable(
       const method = Array.isArray(savedData.methods)
         ? savedData.methods.find((record) => valuationRecordCode(record) === code)
         : undefined;
-      return method ? [method] : [];
+      // Print today's code and name (owner, 2026-12-01): "FMV", not the saved "FML",
+      // and "Turn Key Value", not an older default name; a typed name is kept.
+      return method ? [{ ...method, method: code, fullName: assetValuationMethodName(code, method.fullName) }] : [];
     }),
   } : undefined;
 

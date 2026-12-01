@@ -42,8 +42,12 @@ import {
   formatLotValuationValue,
   parseLotEstimatedValue,
   METHOD_NAMES,
+  methodDisplayCode,
+  methodDisplayName,
+  methodPickerLabel,
   orderValuationRecords,
   sortValuationMethods,
+  VALUATION_METHOD_ORDER,
   type LotValuationLine,
 } from "@/components/reports/lotValuationMethods";
 import { ReportDraftService } from "@/services/reportDrafts";
@@ -188,7 +192,7 @@ function SelectedValuationMethods({
       {lines.map((line) => (
         <li key={line.method} className="min-w-0">
           <span className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--app-border)] bg-[var(--app-panel-alt)] px-2 py-1 text-[11px] font-bold text-[var(--app-text)]">
-            <span>{line.method}</span>
+            <span>{methodDisplayCode(line.method)}</span>
             {line.percentage !== null ? (
               <span className="font-medium text-[var(--app-text-muted)]">
                 {line.percentage}%
@@ -219,7 +223,7 @@ function LotValuationValues({
     <dl className="mt-2 space-y-1.5 border-t border-[var(--app-border)] pt-2" aria-label={`Valuation method values for lot ${lotLabel}`}>
       {lines.map((line) => (
         <div key={line.method} className="flex items-center justify-between gap-2 text-xs">
-          <dt className="font-bold text-[var(--app-text-muted)]">{line.method}</dt>
+          <dt className="font-bold text-[var(--app-text-muted)]">{methodDisplayCode(line.method)}</dt>
           <dd className="text-right font-semibold tabular-nums text-[var(--app-text)]">
             {formatLotValuationValue(line.value, currency)}
           </dd>
@@ -2046,14 +2050,15 @@ export default function PreviewModal({
 
           <fieldset className="mt-5 rounded-lg border border-[var(--app-border)] p-3" disabled={workflowLocked || submitting}>
             <legend className="px-1 text-sm font-semibold">Valuation methods</legend>
-            <p className="mb-3 text-xs text-[var(--app-text-muted)]">Choose the values to show. The comparison table is optional. Confirm a percentage for liquidation or trade values; saved percentages are retained.</p>
+            <p className="mb-3 text-xs text-[var(--app-text-muted)]">Choose the values to show. The comparison table is optional. Confirm a percentage for liquidation or turn key values; saved percentages are retained.</p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {Object.entries(METHOD_NAMES).map(([method, name]) => {
+              {/* Owner, 2026-12-01: FMV, FLV, OLV, TKV, named "FMV – Fair Market Value" and so on. */}
+              {VALUATION_METHOD_ORDER.map((method) => {
                 const selected = Array.isArray(previewData?.valuation_methods) ? previewData.valuation_methods.includes(method) : method === "FML";
                 const detail = buildLotValuationLines(1, [method], previewData?.valuation_data?.methods)[0];
                 return <div key={method} className="min-w-0">
                   <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={selected}
-                    onChange={event => updateSelectedValuation(method, event.target.checked)} />{name}</label>
+                    onChange={event => updateSelectedValuation(method, event.target.checked)} />{methodPickerLabel(method)}</label>
                   {selected && method !== "FML" ? <label className="mt-2 flex items-center gap-2 text-xs">{method} percentage
                     <input type="number" min="0" step="any" aria-label={`${method} percentage`} value={detail?.percentage ?? ""}
                       onChange={event => updateSelectedValuation(method, true, event.target.value)}
@@ -2578,13 +2583,13 @@ export default function PreviewModal({
                     Valuation Methods Selected
                   </h4>
                   <div className="flex flex-wrap gap-2">
-                    {/* Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too"). */}
+                    {/* Report order (owner, 2026-12-01): FMV, FLV, OLV, TKV. */}
                     {(Array.isArray(previewData?.valuation_methods) ? sortValuationMethods<string>(previewData.valuation_methods) : []).map((method: string) => (
                       <span
                         key={method}
                         className="rounded-full border border-[var(--app-info-border)] bg-[var(--app-panel)] px-3 py-1 text-sm font-medium text-[var(--app-info)]"
                       >
-                        {method}
+                        {methodDisplayCode(method)}
                       </span>
                     ))}
                   </div>
@@ -2622,7 +2627,7 @@ export default function PreviewModal({
                           </tr>
                         </thead>
                         <tbody>
-                          {/* Rows in the report order (owner, 2026-11-28); `i` stays the saved
+                          {/* Rows in the report order (owner, 2026-12-01); `i` stays the saved
                               index so each edit still updates its own record. */}
                           {orderValuationRecords<any>(previewData.valuation_data.methods).map(({ record: m, index: i }, row) => (
                             <tr key={i} className={row % 2 === 0 ? "bg-[var(--app-panel)]" : "bg-[var(--app-panel-alt)]"}>
@@ -2631,14 +2636,14 @@ export default function PreviewModal({
                                   <input
                                     type="text"
                                     {...getFocusTrackingProps(`valuation-${i}-fullName`)}
-                                    value={m.fullName || ""}
+                                    value={methodDisplayName(m.method, m.fullName) || ""}
                                     onChange={(e) => updateValuationMethod(i, "fullName", e.target.value)}
                                     className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm"
                                     placeholder="Full method name"
                                   />
                                 </div>
                                 <div className="flex items-center gap-2 mb-1">
-                                  <span className="inline-flex items-center rounded-md border border-[var(--app-info-border)] bg-[var(--app-info-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--app-info)]">{m.method || "—"}</span>
+                                  <span className="inline-flex items-center rounded-md border border-[var(--app-info-border)] bg-[var(--app-info-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--app-info)]">{m.method ? methodDisplayCode(m.method) : "—"}</span>
                                   <span className="text-[11px] text-[var(--app-text-muted)]">Code</span>
                                 </div>
                                 <textarea

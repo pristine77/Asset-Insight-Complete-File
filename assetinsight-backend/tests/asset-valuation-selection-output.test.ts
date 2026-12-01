@@ -12,7 +12,9 @@ import { buildAssetScheduleSection } from "../src/service/docx/builders/assetSch
 import { buildScheduleRows } from "../src/service/assetSchedulePdfService.js";
 import {
   ASSET_VALUATION_REPORT_ORDER,
+  assetValuationMethodName,
   normalizeAssetReportValuationMethods,
+  resolveAssetValuationCode,
   resolveAssetValuationCodes,
   sortByAssetValuationReportOrder,
   valuationRecordCode,
@@ -103,9 +105,10 @@ describe("Asset selected methods in appraisal sections", () => {
 });
 
 /*
- * Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
- * The Asset form lists FLV, TKV, OLV, FML; a report lists the methods it selected
- * in that order whatever order they were ticked in, and never adds or drops one.
+ * Owner, 2026-12-01: "FMV - Fair Market Value, FLV - Forced Liquidation Value,
+ * OLV - Orderly Liquidation Value, TKV - Turn Key Value", in that order. A report
+ * lists the methods it selected in that order whatever order they were ticked in,
+ * and never adds or drops one.
  */
 describe("Asset reports list selected methods in the fixed report order", () => {
   /** Every needle is present and each appears after the one before it. */
@@ -116,10 +119,10 @@ describe("Asset reports list selected methods in the fixed report order", () => 
       if (index > 0) expect(position, `${needles[index]} is not after ${needles[index - 1]}`).toBeGreaterThan(positions[index - 1]);
     }
   };
-  // Ticked Fair Market first, then Forced and Orderly Liquidation.
+  // Ticked Orderly Liquidation first, then Fair Market and Forced Liquidation.
   const ticked = () => ({
     client_name: "Fixture Client", currency: "CAD", include_valuation_table: true,
-    include_valuation_summary_in_transmittal: true, valuation_methods: ["FML", "FLV", "OLV"],
+    include_valuation_summary_in_transmittal: true, valuation_methods: ["OLV", "FML", "FLV"],
     valuation_data: { baseFMV: 160, methods: methods.map((record) => ({ ...record,
       percentage: ({ FML: 100, TKV: 70, OLV: 77, FLV: 52 } as Record<string, number>)[record.method] })) },
     lots: [{ lot_number: "1", title: "Reviewed order asset", estimated_value: 160, image_urls: [] }],
@@ -129,54 +132,90 @@ describe("Asset reports list selected methods in the fixed report order", () => 
   it("orders the codes and leaves the saved selection as ticked", () => {
     const report = ticked();
     const before = structuredClone(report);
-    expect(ASSET_VALUATION_REPORT_ORDER).toEqual(["FLV", "TKV", "OLV", "FMV"]);
-    expect(resolveAssetValuationCodes(report)).toEqual(["FLV", "OLV", "FMV"]);
-    expect(resolveAssetValuationCodes({ ...report, valuation_methods: ["FML", "TKV", "OLV", "FLV"] })).toEqual(["FLV", "TKV", "OLV", "FMV"]);
+    expect(ASSET_VALUATION_REPORT_ORDER).toEqual(["FMV", "FLV", "OLV", "TKV"]);
+    expect(resolveAssetValuationCodes(report)).toEqual(["FMV", "FLV", "OLV"]);
+    expect(resolveAssetValuationCodes({ ...report, valuation_methods: ["TKV", "OLV", "FLV", "FML"] })).toEqual(["FMV", "FLV", "OLV", "TKV"]);
     // Only the order changes: the stored list, the Fair Market fallbacks and the legacy fallback are as before.
-    expect(normalizeAssetReportValuationMethods(report)).toEqual(["FML", "FLV", "OLV"]);
+    expect(normalizeAssetReportValuationMethods(report)).toEqual(["OLV", "FML", "FLV"]);
     expect(resolveAssetValuationCodes({ include_valuation_table: false, valuation_methods: [] })).toEqual(["FMV"]);
     expect(resolveAssetValuationCodes({ valuation_data: { methods: [{ method: "OLV" }, { method: "FLV" }] } })).toEqual(["FLV", "OLV"]);
     expect(report).toEqual(before);
   });
 
   it("sorts saved method records without adding, dropping or changing any", () => {
-    const records = [{ method: "FML", value: 1 }, { method: "unknown", value: 2 }, { method: "OLV", value: 3 }, { method: "FLV", value: 4 }];
+    const records = [{ method: "TKV", value: 1 }, { method: "unknown", value: 2 }, { method: "OLV", value: 3 }, { method: "FML", value: 4 }];
     expect(sortByAssetValuationReportOrder(records, valuationRecordCode)).toEqual([
-      { method: "FLV", value: 4 }, { method: "OLV", value: 3 }, { method: "FML", value: 1 }, { method: "unknown", value: 2 },
+      { method: "FML", value: 4 }, { method: "OLV", value: 3 }, { method: "TKV", value: 1 }, { method: "unknown", value: 2 },
     ]);
-    expect(records.map((record) => record.method)).toEqual(["FML", "unknown", "OLV", "FLV"]);
+    expect(records.map((record) => record.method)).toEqual(["TKV", "unknown", "OLV", "FML"]);
   });
 
-  it("lists FLV, OLV, FML in the valuation table and its recommendation", async () => {
+  it("lists FMV, FLV, OLV in the valuation table and its recommendation", async () => {
     ai.create.mockClear();
     const xml = await textOf(await buildValuationTable(ticked()));
-    expectInOrder(xml, ["Saved FLV name", "Saved OLV name", "Saved FML name"]);
+    expectInOrder(xml, ["Saved FML name", "Saved FLV name", "Saved OLV name"]);
     expect(xml).not.toContain("Saved TKV name");
     const prompt = String((ai.create.mock.calls[0] as any)?.[0]?.messages?.[0]?.content);
-    expectInOrder(prompt, ["FLV:", "OLV:", "FML:"]);
+    expectInOrder(prompt, ["FMV:", "FLV:", "OLV:"]);
   });
 
-  it("lists FLV, OLV, FML on the certificate and in the transmittal letter", async () => {
+  it("lists FMV, FLV, OLV on the certificate and in the transmittal letter", async () => {
     const report = ticked();
-    expect(resolveSelectedAssetValuationMethods(report).map((method) => method.code)).toEqual(["FLV", "OLV", "FMV"]);
-    const certificate = await textOf(await buildCertificateOfAppraisal(report, 9360, "November 28, 2026"));
-    expect(certificate).toContain("Forced Liquidation Value &amp; Orderly Liquidation Value &amp; Fair Market Value");
-    expectInOrder(certificate, ["Total Forced Liquidation Value", "Total Orderly Liquidation Value", "Total Fair Market Value"]);
-    const letter = await textOf(buildTransmittalLetter(report, "November 28, 2026"));
-    expect(letter).toContain("premise of Forced Liquidation Value and Orderly Liquidation Value and Fair Market Value");
+    expect(resolveSelectedAssetValuationMethods(report).map((method) => method.code)).toEqual(["FMV", "FLV", "OLV"]);
+    const certificate = await textOf(await buildCertificateOfAppraisal(report, 9360, "December 1, 2026"));
+    expect(certificate).toContain("Fair Market Value &amp; Forced Liquidation Value &amp; Orderly Liquidation Value");
+    expectInOrder(certificate, ["Total Fair Market Value", "Total Forced Liquidation Value", "Total Orderly Liquidation Value"]);
+    const letter = await textOf(buildTransmittalLetter(report, "December 1, 2026"));
+    expect(letter).toContain("premise of Fair Market Value and Forced Liquidation Value and Orderly Liquidation Value");
   });
 
-  it("lists FLV, OLV, FMV columns on Schedule A in Word and PDF with unchanged amounts", async () => {
+  it("lists FMV, FLV, OLV columns on Schedule A in Word and PDF with unchanged amounts", async () => {
     const report = ticked();
     const rows = buildScheduleRows(report);
     expect(rows[0].valuations).toEqual([
-      { code: "FLV", value: "CAD 83.20" }, { code: "OLV", value: "CAD 123.20" }, { code: "FMV", value: "CAD 160.00" },
+      { code: "FMV", value: "CAD 160.00" }, { code: "FLV", value: "CAD 83.20" }, { code: "OLV", value: "CAD 123.20" },
     ]);
     const xml = await textOf(await buildAssetScheduleSection(report));
     const header = xml.split("</w:tr>")[0];
-    expect([...header.matchAll(/>(FMV|TKV|OLV|FLV)<\/w:t>/g)].map((match) => match[1])).toEqual(["FLV", "OLV", "FMV"]);
+    expect([...header.matchAll(/>(FMV|TKV|OLV|FLV)<\/w:t>/g)].map((match) => match[1])).toEqual(["FMV", "FLV", "OLV"]);
     const template = handlebars.compile(await fs.readFile("src/templates/asset_schedule.html", "utf8"));
     const html = template({ schedule_rows: rows, currency_code: "CAD" });
-    expect([...html.matchAll(/class="value-heading">([A-Z]+)</g)].map((match) => match[1])).toEqual(["FLV", "OLV", "FMV"]);
+    expect([...html.matchAll(/class="value-heading">([A-Z]+)</g)].map((match) => match[1])).toEqual(["FMV", "FLV", "OLV"]);
   });
 });
+
+describe("Asset report method names (owner, 2026-12-01)", () => {
+  it("names TKV Turn Key Value everywhere a report labels it", async () => {
+    const report = { currency: "CAD", valuation_methods: ["TKV", "FML"], include_valuation_table: true,
+      valuation_data: { baseFMV: 100, methods: [] },
+      lots: [{ lot_number: "1", title: "Asset", estimated_value: 100, image_urls: [] }], total_appraised_value: 100 };
+    expect(resolveSelectedAssetValuationMethods(report).map((method) => method.label)).toEqual(["Fair Market Value", "Turn Key Value"]);
+    expect(resolveAssetValuationCode("Turn Key Value")).toBe("TKV");
+    expect(resolveAssetValuationCode("Turnkey Value")).toBe("TKV");
+  });
+
+  it("prints today's code and name for records saved with older defaults, and keeps typed names", async () => {
+    expect(assetValuationMethodName("TKV", "Trade Value (TKV / Kelly Value)")).toBe("Turn Key Value");
+    expect(assetValuationMethodName("FMV", "Fair Market Value (FML / FMV In Use)")).toBe("Fair Market Value");
+    expect(assetValuationMethodName("TKV", "")).toBe("Turn Key Value");
+    expect(assetValuationMethodName("OLV", "Auction reserve range")).toBe("Auction reserve range");
+    ai.create.mockClear();
+    const xml = await textOf(await buildValuationTable({ currency: "CAD", valuation_methods: ["FML", "TKV"],
+      valuation_data: { baseFMV: 100, methods: [
+        { method: "FML", fullName: "Fair Market Value (FML / FMV In Use)", value: 100, percentage: 100 },
+        { method: "TKV", fullName: "Trade Value (TKV / Kelly Value)", value: 70, percentage: 70 },
+      ] } }));
+    expectInOrderOf(xml, [">FMV<", ">Fair Market Value<", ">TKV<", ">Turn Key Value<"]);
+    expect(xml).not.toContain(">FML<");
+    expect(xml).not.toContain("Kelly Value");
+  });
+});
+
+/** Every needle is present and each appears after the one before it. */
+function expectInOrderOf(text: string, needles: string[]) {
+  const positions = needles.map((needle) => text.indexOf(needle));
+  for (const [index, position] of positions.entries()) {
+    expect(position, `${needles[index]} is missing`).toBeGreaterThanOrEqual(0);
+    if (index > 0) expect(position, `${needles[index]} is not after ${needles[index - 1]}`).toBeGreaterThan(positions[index - 1]);
+  }
+}

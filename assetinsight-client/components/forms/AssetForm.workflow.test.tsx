@@ -399,15 +399,19 @@ describe("AssetForm manual save and submission workflow", () => {
     expect(request.details).toMatchObject({ include_valuation_table: false, valuation_methods: ["FLV"] });
   });
 
-  // Owner, 2026-11-28: "make the forced Liquidation the Default and number 1".
-  it("starts a new report with Forced Liquidation ticked, listed first, and sends it", async () => {
+  // Owner, 2026-11-28: "make the forced Liquidation the Default"; 2026-12-01: listed
+  // "FMV - Fair Market Value, FLV - Forced Liquidation Value, OLV - Orderly
+  // Liquidation Value, TKV - Turn Key Value".
+  it("starts a new report with Forced Liquidation ticked, lists the owner's names and order, and sends it", async () => {
     render(<AssetForm />);
     await waitForResolvedAssetLocation();
     const group = document.getElementById("asset-valuationMethods") as HTMLElement;
     // The section sits in a collapsed step, so read the inputs directly rather than by role.
     const boxes = Array.from(group.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
-    expect(boxes.map((box) => box.closest("label")?.textContent?.slice(0, 3))).toEqual(["FLV", "TKV", "OLV", "FML"]);
-    expect(boxes.map((box) => box.checked)).toEqual([true, false, false, false]);
+    expect(boxes.map((box) => box.closest("label")?.querySelector("span span")?.textContent)).toEqual([
+      "FMV – Fair Market Value", "FLV – Forced Liquidation Value", "OLV – Orderly Liquidation Value", "TKV – Turn Key Value",
+    ]);
+    expect(boxes.map((box) => box.checked)).toEqual([false, true, false, false]);
     fillRequiredReportFields(); addTestMedia();
     fireEvent.click(screen.getByRole("button", { name: "Create report" }));
     await waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
@@ -416,10 +420,11 @@ describe("AssetForm manual save and submission workflow", () => {
   });
 
   it.each([
-    { table: false, saved: undefined, checked: ["FML"] },
-    { table: false, saved: [], checked: ["FML"] },
+    // FML is shown as FMV.
+    { table: false, saved: undefined, checked: ["FMV"] },
+    { table: false, saved: [], checked: ["FMV"] },
     { table: false, saved: ["FLV"], checked: ["FLV"] },
-    { table: true, saved: ["FMV", "OLV"], checked: ["OLV", "FML"] },
+    { table: true, saved: ["OLV", "FMV"], checked: ["FMV", "OLV"] },
     { table: true, saved: [], checked: [] },
   ])("restores valuation choices from a saved draft with table $table and methods $saved", async ({ table, saved, checked }) => {
     const draft = makeAssetResumeDraft(RESOLVED_ASSET_LOCATION);
@@ -444,7 +449,8 @@ describe("AssetForm manual save and submission workflow", () => {
     const request = mocks.enqueue.mock.calls[0][0] as BackgroundUploadRequest;
     expect(request.details).toMatchObject({
       include_valuation_table: table,
-      valuation_methods: expect.arrayContaining(checked),
+      // Shown as FMV, still saved as FML.
+      valuation_methods: expect.arrayContaining(checked.map((code) => code === "FMV" ? "FML" : code)),
     });
   });
 

@@ -11,19 +11,53 @@ export type LotValuationLine = {
   value: number | null;
 };
 
-// Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
-// The Asset form lists FLV, TKV, OLV, FML, and the generated reports list the
-// methods they selected in that order (the server's ASSET_VALUATION_REPORT_ORDER),
-// so the preview shows them the same way, whatever order they were ticked in.
-export const VALUATION_METHOD_ORDER = ["FLV", "TKV", "OLV", "FML"] as const;
+// Owner, 2026-12-01: "FMV - Fair Market Value, FLV - Forced Liquidation Value,
+// OLV - Orderly Liquidation Value, TKV - Turn Key Value", in that order. The Asset
+// form lists them so, and the generated reports list the methods they selected in
+// that order (the server's ASSET_VALUATION_REPORT_ORDER), so the preview shows them
+// the same way, whatever order they were ticked in. FLV stays the default tick.
+// FML is the saved code for Fair Market Value; it is shown as FMV.
+export const VALUATION_METHOD_ORDER = ["FML", "FLV", "OLV", "TKV"] as const;
 
-/** Labels in VALUATION_METHOD_ORDER: the preview's method picker lists them in this order. */
+/** Names in VALUATION_METHOD_ORDER: the preview's method picker lists them in this order. */
 export const METHOD_NAMES: Record<string, string> = {
-  FLV: "Forced Liquidation Value",
-  TKV: "Trade Value",
-  OLV: "Orderly Liquidation Value",
   FML: "Fair Market Value",
+  FLV: "Forced Liquidation Value",
+  OLV: "Orderly Liquidation Value",
+  TKV: "Turn Key Value",
 };
+
+/** The code people see: the saved "FML" is shown as "FMV". */
+export function methodDisplayCode(value: unknown) {
+  const method = normalizedMethod(value);
+  return method === "FML" ? "FMV" : method;
+}
+
+/** Picker label, e.g. "FMV – Fair Market Value". */
+export function methodPickerLabel(method: string) {
+  const name = METHOD_NAMES[normalizedMethod(method)];
+  return name ? `${methodDisplayCode(method)} – ${name}` : methodDisplayCode(method);
+}
+
+// Names saved on comparison-table records before 2026-12-01. A record still
+// carrying one shows today's name; a name someone typed is kept as typed.
+const LEGACY_DEFAULT_METHOD_NAMES = new Set([
+  "fair market value (fml / fmv in use)",
+  "fair market value",
+  "trade value (tkv / kelly value)",
+  "trade value",
+  "trade-in value",
+  "orderly liquidation value",
+  "forced liquidation value",
+]);
+
+/** The name to show for a saved method record. */
+export function methodDisplayName(method: unknown, savedName?: unknown) {
+  const code = normalizedMethod(method) === "FMV" ? "FML" : normalizedMethod(method);
+  const saved = String(savedName ?? "").trim();
+  if (saved && !LEGACY_DEFAULT_METHOD_NAMES.has(saved.toLowerCase())) return saved;
+  return METHOD_NAMES[code] || saved;
+}
 
 function methodRank(value: unknown) {
   const method = normalizedMethod(value);
@@ -98,7 +132,7 @@ export function buildLotValuationLines(
     : details.map((detail) => normalizedMethod(detail?.method));
   const baseValue = parseLotEstimatedValue(estimatedValue);
 
-  // Listed in the report order, not the saved order (owner, 2026-11-28).
+  // Listed in the report order, not the saved order (owner, 2026-12-01).
   return sortValuationMethods(Array.from(new Set(orderedMethods.filter(Boolean)))).map((method) => {
     const detail = detailByMethod.get(method);
     const percentage =
@@ -106,8 +140,7 @@ export function buildLotValuationLines(
 
     return {
       method,
-      fullName:
-        String(detail?.fullName ?? "").trim() || METHOD_NAMES[method] || method,
+      fullName: methodDisplayName(method, detail?.fullName) || method,
       percentage,
       value:
         baseValue === null || percentage === null

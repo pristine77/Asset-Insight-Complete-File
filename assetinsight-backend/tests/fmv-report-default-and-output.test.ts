@@ -10,8 +10,8 @@ import { buildCertificateOfAppraisal, resolveSelectedAssetValuationMethods } fro
 import { buildTransmittalLetter } from "../src/service/docx/builders/transmittal.js";
 
 const names = ["FML", "TKV", "OLV", "FLV"];
-// Owner, 2026-11-28: Forced Liquidation first ("make it first in reports too").
-const reportOrder = ["FLV", "TKV", "OLV", "FMV"];
+// Owner, 2026-12-01: reports list FMV, FLV, OLV, TKV.
+const reportOrder = ["FMV", "FLV", "OLV", "TKV"];
 const selections = Array.from({ length: 16 }, (_, mask) => names.filter((_, index) => mask & (1 << index)));
 const lots = [{ lot_number: "1", title: "Reviewed short title", description: "DO_NOT_PRINT_LONG_NARRATIVE",
   estimated_value: 160, image_urls: [] }, { lot_number: "2", title: "Zero value asset", estimated_value: 0, image_urls: [] }];
@@ -62,7 +62,7 @@ describe("Asset report FMV defaults and selected output", () => {
   }
 
   it("normalizes aliases and duplicates without adding omitted methods", () => {
-    expect(resolveAssetValuationCodes({ include_valuation_table: false, valuation_methods: [" fml ", "FMV", "TKV", "bad"] })).toEqual(["TKV", "FMV"]);
+    expect(resolveAssetValuationCodes({ include_valuation_table: false, valuation_methods: ["TKV", " fml ", "FMV", "bad"] })).toEqual(["FMV", "TKV"]);
     expect(resolveAssetValuationCodes({ include_valuation_table: true, valuation_methods: [], valuation_data: { methods: [{ method: "OLV" }] } })).toEqual([]);
     expect(resolveAssetValuationCodes({ include_valuation_table: false, valuation_methods: [], valuation_data: { methods: [{ method: "OLV" }] } })).toEqual(["FMV"]);
   });
