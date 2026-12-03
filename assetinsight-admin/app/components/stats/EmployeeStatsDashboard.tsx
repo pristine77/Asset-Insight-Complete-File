@@ -51,6 +51,7 @@ const PerformanceCharts = dynamic(() => import("./PerformanceCharts"), {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const toDateInput = (value: Date) => value.toISOString().slice(0, 10);
 const number = (value: unknown) => Number(value || 0).toLocaleString();
+const ESTIMATED_VALUE_CURRENCIES = ["CAD", "USD"] as const;
 const estimatedAmount = new Intl.NumberFormat("en-CA", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -271,11 +272,46 @@ export default function EmployeeStatsDashboard() {
     { label: "Total lots", value: number(data.summary.totalLots), icon: BarChart3 },
     {
       label: "Estimated Value",
-      value: estimatedValues?.length ? estimatedValues.map(({ currency, amount }) => (
-        <Box key={currency} component="span" sx={{ display: "block" }}>
-          {currency} {estimatedAmount.format(amount)}
+      value: (
+        <Box component="dl" sx={{ m: 0, mt: 0.25 }}>
+          {ESTIMATED_VALUE_CURRENCIES.map((currency) => {
+            const amount = estimatedValues?.find((entry) => entry.currency === currency)?.amount;
+            return (
+              <Box key={currency} sx={{
+                display: "grid",
+                gridTemplateColumns: "auto minmax(0, 1fr)",
+                alignItems: "center",
+                gap: 0.75,
+                py: 0.5,
+                "& + &": { borderTop: "1px solid", borderColor: "divider" },
+              }}>
+                <Typography component="dt" sx={{
+                  px: 0.625,
+                  borderRadius: 0.75,
+                  bgcolor: "action.hover",
+                  color: "text.secondary",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  lineHeight: 1.65,
+                }}>
+                  {currency}
+                </Typography>
+                <Typography component="dd" sx={{
+                  m: 0,
+                  color: amount === undefined ? "text.secondary" : "text.primary",
+                  fontSize: { xs: 14, sm: 16 },
+                  fontWeight: 750,
+                  fontVariantNumeric: "tabular-nums",
+                  lineHeight: 1.25,
+                  textAlign: "right",
+                }}>
+                  {amount === undefined ? <span aria-label="No estimate">—</span> : estimatedAmount.format(amount)}
+                </Typography>
+              </Box>
+            );
+          })}
         </Box>
-      )) : "—",
+      ),
       icon: DollarSign,
       wide: true,
     },
@@ -320,10 +356,10 @@ export default function EmployeeStatsDashboard() {
       {data ? <>
         <Box sx={{ display: "grid", gridTemplateColumns: { xs: "repeat(2, minmax(0,1fr))", md: "repeat(5, minmax(0,1fr))", xl: "repeat(12, minmax(0,1fr))" }, gap: 1.25, mb: 1.5 }}>
           {summaryCards.map(({ label, value, icon: Icon, wide }) => (
-            <Box key={label} className="desktop-flat-panel" sx={{ minWidth: 0, p: 1.75, gridColumn: wide ? { xl: "span 2" } : undefined, "@media (max-width: 374px)": wide ? { gridColumn: "span 2" } : undefined }}>
+            <Box key={label} className="desktop-flat-panel" sx={{ minWidth: 0, p: 1.75, gridColumn: wide ? { xl: "span 2" } : undefined, "@media (max-width: 420px)": wide ? { gridColumn: "span 2" } : undefined }}>
               <Icon size={18} />
               <Typography sx={{ mt: 1, color: "text.secondary", fontSize: 11 }}>{label}</Typography>
-              <Typography component="div" sx={{ mt: 0.25, fontSize: wide ? { xs: 16, sm: 17 } : 21, fontWeight: 750, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}>
+              <Typography component="div" sx={{ mt: 0.25, fontSize: 21, fontWeight: 750, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}>
                 {value}
               </Typography>
             </Box>
