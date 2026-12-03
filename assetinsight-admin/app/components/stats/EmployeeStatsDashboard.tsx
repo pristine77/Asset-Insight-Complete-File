@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -27,6 +27,7 @@ import {
   ArrowLeft,
   BarChart3,
   Clock3,
+  DollarSign,
   Download,
   Eye,
   FileCheck2,
@@ -50,6 +51,10 @@ const PerformanceCharts = dynamic(() => import("./PerformanceCharts"), {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const toDateInput = (value: Date) => value.toISOString().slice(0, 10);
 const number = (value: unknown) => Number(value || 0).toLocaleString();
+const estimatedAmount = new Intl.NumberFormat("en-CA", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 const minutes = (value: number | null | undefined) => value == null ? "--" : value < 60 ? `${Math.round(value)}m` : `${(value / 60).toFixed(1)}h`;
 const percent = (value: number | null | undefined) => `${Number(value || 0).toFixed(1)}%`;
 const dateTime = (value?: string | null) => value ? new Date(value).toLocaleString() : "--";
@@ -207,6 +212,8 @@ export default function EmployeeStatsDashboard() {
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
   const [creatorOptions, setCreatorOptions] = useState<PerformancePayload["filterOptions"]["creators"]>([]);
 
+  const request = useRef<AbortController | null>(null);
+
   const query = useMemo(() => {
     const params = new URLSearchParams({ from, to });
     if (userId) params.set("userId", userId);
@@ -217,22 +224,29 @@ export default function EmployeeStatsDashboard() {
   }, [from, outcome, reportType, to, userId, workflowStage]);
 
   const load = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     try {
       setLoading(true);
       setError("");
-      const response = await fetch(`/api/admin/stats/performance?${query}`, { cache: "no-store" });
+      const response = await fetch(`/api/admin/stats/performance?${query}`, { cache: "no-store", signal: controller.signal });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload?.message || "Failed to load employee statistics");
+      if (controller.signal.aborted) return;
       setData(payload);
       setCreatorOptions((current) => payload.filterOptions.creators.length >= current.length ? payload.filterOptions.creators : current);
     } catch (currentError) {
-      setError(currentError instanceof Error ? currentError.message : "Failed to load employee statistics");
+      if (!controller.signal.aborted) setError(currentError instanceof Error ? currentError.message : "Failed to load employee statistics");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [query]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, [load]);
 
   const employees = useMemo(() => {
     const direction = sortDirection === "asc" ? 1 : -1;
@@ -251,9 +265,20 @@ export default function EmployeeStatsDashboard() {
   const exportEmployees = () => downloadCsv(`employee-performance-${from}-to-${to}.csv`, ["Employee","Email","State","Active Days","Reports","Lots","Images","Videos","Avg Lots/Report","Median Preview Min","P90 Preview Min","Median Files Min","P90 Files Min","Ready %","Retry %","Failure %","Last Activity"], employees.map((row) => [row.name,row.email,row.accountState,row.activeDays,row.reports,row.lots,row.images,row.videos ?? 0,row.averageLotsPerReport,row.medianPreviewMinutes,row.p90PreviewMinutes,row.medianFileMinutes,row.p90FileMinutes,row.readyRate,row.retryRate,row.failureRate,row.lastActivityAt]));
   const exportDaily = () => downloadCsv(`daily-report-activity-${from}-to-${to}.csv`, ["Date","Reports","Lots","Images","Videos","Active Creators","Median Preview Min","Median Files Min"], (data?.daily || []).map((row) => [row.date,row.reports,row.lots,row.images,row.videos ?? 0,row.activeCreators,row.medianPreviewMinutes,row.medianFileMinutes]));
 
+  const estimatedValues = !loading && !error ? data?.summary.estimatedValues : undefined;
   const summaryCards = data ? [
     { label: "Total reports", value: number(data.summary.totalReports), icon: Files },
     { label: "Total lots", value: number(data.summary.totalLots), icon: BarChart3 },
+    {
+      label: "Estimated Value",
+      value: estimatedValues?.length ? estimatedValues.map(({ currency, amount }) => (
+        <Box key={currency} component="span" sx={{ display: "block" }}>
+          {currency} {estimatedAmount.format(amount)}
+        </Box>
+      )) : "—",
+      icon: DollarSign,
+      wide: true,
+    },
     { label: "Total images", value: number(data.summary.totalImages), icon: ImageIcon },
     { label: "Total videos", value: number(data.summary.totalVideos), icon: VideoIcon },
     { label: "Active creators", value: number(data.summary.activeCreators), icon: Users },
@@ -293,8 +318,16 @@ export default function EmployeeStatsDashboard() {
       {error ? <Alert severity="error" sx={{ mb: 1.5 }}>{error}</Alert> : null}
       {loading && !data ? <Stack spacing={1.5}><Skeleton variant="rectangular" height={210} /><Skeleton variant="rectangular" height={580} /><Skeleton variant="rectangular" height={350} /></Stack> : null}
       {data ? <>
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "repeat(2, minmax(0,1fr))", md: "repeat(5, minmax(0,1fr))", xl: "repeat(10, minmax(0,1fr))" }, gap: 1.25, mb: 1.5 }}>
-          {summaryCards.map(({ label, value, icon: Icon }) => <Box key={label} className="desktop-flat-panel" sx={{ minWidth: 0, p: 1.75 }}><Icon size={18} /><Typography sx={{ mt: 1, color: "text.secondary", fontSize: 11 }}>{label}</Typography><Typography sx={{ mt: 0.25, fontSize: 21, fontWeight: 750, fontVariantNumeric: "tabular-nums" }}>{value}</Typography></Box>)}
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "repeat(2, minmax(0,1fr))", md: "repeat(5, minmax(0,1fr))", xl: "repeat(12, minmax(0,1fr))" }, gap: 1.25, mb: 1.5 }}>
+          {summaryCards.map(({ label, value, icon: Icon, wide }) => (
+            <Box key={label} className="desktop-flat-panel" sx={{ minWidth: 0, p: 1.75, gridColumn: wide ? { xl: "span 2" } : undefined, "@media (max-width: 374px)": wide ? { gridColumn: "span 2" } : undefined }}>
+              <Icon size={18} />
+              <Typography sx={{ mt: 1, color: "text.secondary", fontSize: 11 }}>{label}</Typography>
+              <Typography component="div" sx={{ mt: 0.25, fontSize: wide ? { xs: 16, sm: 17 } : 21, fontWeight: 750, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" }}>
+                {value}
+              </Typography>
+            </Box>
+          ))}
         </Box>
         <Alert severity="info" icon={false} sx={{ mb: 1.5 }}><Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center"><Typography sx={{ fontSize: 12, fontWeight: 700 }}>Timing coverage:</Typography><Coverage label="Preview" metric={data.coverage.previewTiming} /><Coverage label="Files" metric={data.coverage.fileTiming} /><Coverage label="End-to-end" metric={data.coverage.endToEndTiming} /><Typography sx={{ fontSize: 11 }}>Incomplete legacy timestamps are omitted, never counted as zero.</Typography></Stack></Alert>
         <PerformanceCharts data={data} />

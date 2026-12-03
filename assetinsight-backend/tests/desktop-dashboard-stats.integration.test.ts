@@ -237,3 +237,77 @@ describe.sequential("desktop dashboard metric integrity", () => {
     expect(payload.queue.readyForRelease).toBe(payload.queue.awaitingRelease);
   });
 });
+
+async function performance(query: Record<string, string> = {}) {
+  const response = await request(app)
+    .get("/api/admin/stats/performance")
+    .set("Authorization", authorization)
+    .query({ from: "2026-09-10", to: "2026-09-12", ...query });
+  expect(response.status).toBe(200);
+  expect(response.headers["cache-control"]).toBe("no-store");
+  return response.body;
+}
+
+describe.sequential("performance dashboard estimated value", () => {
+  const date = "2026-09-10T12:00:00.000Z";
+
+  it("totals valid saved estimates by currency and leaves merged copies out", async () => {
+    const original = reportRecord(date, {
+      currency: "CAD",
+      total_value: 9000,
+      preview_data: { currency: " cad ", total_appraised_value: "CA$1,200.10", total_value: 8000 },
+    });
+    await AssetReport.collection.insertMany([
+      original,
+      reportRecord(date, { total_value: 0.2 }),
+      reportRecord(date, {
+        currency: "USD", total_value: 300,
+        preview_data: { currency: "USD", valuation_data: { baseFMV: 250.5 } },
+      }),
+      reportRecord(date, { currency: "JPY", total_appraised_value: 0, total_value: 1000 }),
+      reportRecord(date, { is_merged_report: true, total_value: 1200.1 }),
+      reportRecord(date, {
+        merged_from_report_ids: [original._id],
+        preview_data: { currency: "CAD", total_value: 30000 },
+      }),
+      reportRecord(date, { is_draft_preview: true, currency: "CAD", total_value: 900000 }),
+      reportRecord(date, { currency: "CAD", preview_data: { total_value: "US$4,000" } }),
+      reportRecord(date, { currency: "CAD", preview_data: { total_value: "1,500–2,500" } }),
+    ]);
+    await LotListing.collection.insertOne(reportRecord(date, {
+      currency: "USD", total_value: 100,
+      preview_data: { total_value: 500.25 },
+    }));
+    await RealEstateReport.collection.insertOne(reportRecord(date, { total_value: 100000 }));
+
+    const payload = await performance();
+    expect(payload.summary.estimatedValues).toEqual([
+      { currency: "CAD", amount: 1200.3 },
+      { currency: "JPY", amount: 0 },
+      { currency: "USD", amount: 750.75 },
+    ]);
+  });
+
+  it("uses the same report and outcome filters as the lot count", async () => {
+    await AssetReport.collection.insertMany([
+      reportRecord(date, { lots: [{}], total_value: 250 }),
+      reportRecord(date, {
+        lots: [{}], total_value: 500, status: "error", job_status: "failed", job_error: "Test error",
+      }),
+      reportRecord(date, { user: new mongoose.Types.ObjectId(), lots: [{}], total_value: 1000 }),
+      reportRecord("2026-09-09T12:00:00.000Z", { lots: [{}], total_value: 2000 }),
+    ]);
+    await LotListing.collection.insertOne(reportRecord(date, { lots: [{}], total_value: 4000 }));
+
+    const filters = { userId: String(ownerId), reportType: "Asset" };
+    expect((await performance({ ...filters, workflowStage: "preview_ready" })).summary).toMatchObject({
+      totalLots: 1,
+      estimatedValues: [{ currency: "CAD", amount: 250 }],
+    });
+    expect((await performance({ ...filters, outcome: "error" })).summary).toMatchObject({
+      totalLots: 1,
+      estimatedValues: [{ currency: "CAD", amount: 500 }],
+    });
+    expect((await performance({ reportType: "RealEstate" })).summary.estimatedValues).toEqual([]);
+  });
+});

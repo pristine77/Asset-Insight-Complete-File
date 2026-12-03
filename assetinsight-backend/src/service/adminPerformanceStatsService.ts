@@ -17,6 +17,7 @@ import {
   resolveReportGenerationState,
 } from "../utils/reportFileState.js";
 import { reportVideoCountExpression } from "../utils/reportVideoCount.js";
+import { savedReportCurrency } from "../utils/reportCurrencyLock.js";
 
 export const ADMIN_STATS_TIME_ZONE = "America/Regina";
 
@@ -26,6 +27,7 @@ const REPORT_TYPES = ["Asset", "LotListing", "RealEstate", "Salvage"] as const;
 
 type AdminReportType = (typeof REPORT_TYPES)[number];
 type OutcomeFilter = "all" | "ready" | "error";
+type EstimatedValue = { currency: string; amount: number };
 
 export type AdminPerformanceFilters = {
   from: Date;
@@ -49,6 +51,7 @@ type NormalizedReport = {
   workflowStage: ReportWorkflowStage;
   workflowMessage: string;
   lotCount: number;
+  estimatedValue?: EstimatedValue;
   imageCount: number;
   // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add Video".
   videoCount: number;
@@ -118,6 +121,47 @@ function safeString(value: unknown): string {
 function safeNumber(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function savedEstimate(value: unknown, currency: string): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? value : undefined;
+  }
+  if (typeof value !== "string" || !value.trim()) return undefined;
+
+  // Legacy preview records may contain an en-CA formatted amount. Reject
+  // ranges and amounts explicitly marked with a different currency.
+  const symbol = new Intl.NumberFormat("en-CA", { style: "currency", currency })
+    .formatToParts(1).find((part) => part.type === "currency")?.value;
+  const tokens = [currency, symbol, ...(currency === "CAD" ? ["CA$", "C$"] : currency === "USD" ? ["US$", "$"] : [])];
+  let text = value.trim();
+  const prefix = tokens.find((token) => token && text.startsWith(token));
+  const suffix = tokens.find((token) => token && text.endsWith(token));
+  if (prefix) text = text.slice(prefix.length).trim();
+  else if (suffix) text = text.slice(0, -suffix.length).trim();
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) return undefined;
+  const amount = Number(text.replace(/,/g, ""));
+  return Number.isFinite(amount) ? amount : undefined;
+}
+
+function reportEstimate(record: {
+  previewCurrency?: unknown;
+  currency?: unknown;
+  previewEstimates?: unknown[];
+  rootEstimates?: unknown[];
+}): EstimatedValue | undefined {
+  const previewCurrency = savedReportCurrency(record, { currency: record.previewCurrency });
+  const rootCurrency = savedReportCurrency({ currency: record.previewCurrency }, record);
+  for (const [values, currency] of [
+    [record.previewEstimates, previewCurrency],
+    [record.rootEstimates, rootCurrency],
+  ] as const) {
+    for (const value of values ?? []) {
+      const amount = savedEstimate(value, currency);
+      if (amount !== undefined) return { currency, amount };
+    }
+  }
+  return undefined;
 }
 
 function durationMinutes(start: unknown, end: unknown): number | undefined {
@@ -237,9 +281,21 @@ function baseMatch(filters: AdminPerformanceFilters): Record<string, unknown> {
 // needed for the normalized analytics contract. `$ifNull` aliases preserve old reports.
 function assetLikePipeline(
   filters: AdminPerformanceFilters,
-  reportType: "Asset" | "LotListing"
+  reportType: "Asset" | "LotListing",
+  includeEstimatedValues: boolean
 ): PipelineStage[] {
   const lots = preferredLotsExpression();
+  const isAsset = reportType === "Asset";
+  // Merging copies the source reports' lots and can span currencies. Count
+  // their saved estimates on the original reports only.
+  const isMerged = {
+    $or: [
+      { $eq: ["$is_merged_report", true] },
+      { $eq: ["$preview_data.is_merged_report", true] },
+      { $gt: [{ $size: arrayExpression("$merged_from_report_ids") }, 0] },
+      { $gt: [{ $size: arrayExpression("$preview_data.merged_from_report_ids") }, 0] },
+    ],
+  };
   return [
     { $match: baseMatch(filters) },
     {
@@ -273,6 +329,24 @@ function assetLikePipeline(
           ],
         },
         lotCount: { $size: lots },
+        ...(includeEstimatedValues ? {
+          estimate: {
+            $cond: [
+              isAsset ? isMerged : { $literal: false },
+              null,
+              {
+                currency: "$currency",
+                previewCurrency: "$preview_data.currency",
+                previewEstimates: isAsset
+                  ? ["$preview_data.total_appraised_value", "$preview_data.total_value", "$preview_data.valuation_data.baseFMV"]
+                  : ["$preview_data.total_value"],
+                rootEstimates: isAsset
+                  ? ["$total_appraised_value", "$total_value", "$valuation_data.baseFMV"]
+                  : ["$total_value"],
+              },
+            ],
+          },
+        } : {}),
         imageCount: imageCountExpression(),
         // Owner, 2026-11-27: "anywhere there is a count of Lot, Images, you add
         // Video". Same lots as lotCount; each clip once (reportVideoCount.ts).
@@ -285,16 +359,19 @@ function assetLikePipeline(
 
 // Salvage stores one PDF row per generated artifact, unlike the document-per-report
 // collections above; its aggregation groups siblings before all rows enter this model.
-async function loadNormalizedReports(filters: AdminPerformanceFilters): Promise<NormalizedReport[]> {
+async function loadNormalizedReports(
+  filters: AdminPerformanceFilters,
+  includeEstimatedValues: boolean
+): Promise<NormalizedReport[]> {
   const requested = filters.reportType;
   const tasks: Array<Promise<any[]>> = [];
 
   if (!requested || requested === "Asset") {
-    tasks.push(AssetReport.aggregate(assetLikePipeline(filters, "Asset")));
+    tasks.push(AssetReport.aggregate(assetLikePipeline(filters, "Asset", includeEstimatedValues)));
   } else tasks.push(Promise.resolve([]));
 
   if (!requested || requested === "LotListing") {
-    tasks.push(LotListing.aggregate(assetLikePipeline(filters, "LotListing")));
+    tasks.push(LotListing.aggregate(assetLikePipeline(filters, "LotListing", includeEstimatedValues)));
   } else tasks.push(Promise.resolve([]));
 
   if (!requested || requested === "RealEstate") {
@@ -426,6 +503,7 @@ async function loadNormalizedReports(filters: AdminPerformanceFilters): Promise<
       workflowStage,
       workflowMessage,
       lotCount: Math.max(0, Math.round(safeNumber(record.lotCount))),
+      estimatedValue: record.estimate ? reportEstimate(record.estimate) : undefined,
       imageCount: Math.max(0, Math.round(safeNumber(record.imageCount))),
       videoCount: Math.max(0, Math.round(safeNumber(record.videoCount))),
       thumbnailUrl: null,
@@ -556,8 +634,8 @@ function serializeEmployee(employee: EmployeeAccumulator, user?: UserRef) {
 
 // Reports, jobs, sessions, and users are independent reads. Joining them in memory keeps
 // collection-specific indexes usable and avoids a large cross-collection aggregation.
-async function loadAnalyticsContext(filters: AdminPerformanceFilters) {
-  let reports = await loadNormalizedReports(filters);
+async function loadAnalyticsContext(filters: AdminPerformanceFilters, includeEstimatedValues = false) {
+  let reports = await loadNormalizedReports(filters, includeEstimatedValues);
   const reportIds = reports.map((report) => report.id);
   const userIds = [...new Set(reports.map((report) => report.userId).filter((value) => mongoose.isValidObjectId(value)))];
 
@@ -619,8 +697,9 @@ async function loadAnalyticsContext(filters: AdminPerformanceFilters) {
 }
 
 export async function getAdminPerformanceStats(filters: AdminPerformanceFilters) {
-  const { reports, timingByReport, usersById } = await loadAnalyticsContext(filters);
+  const { reports, timingByReport, usersById } = await loadAnalyticsContext(filters, true);
   const employeeMap = new Map<string, EmployeeAccumulator>();
+  const estimatesByCurrency = new Map<string, number>();
   const dailyMap = new Map<string, {
     reports: number;
     lots: number;
@@ -659,6 +738,11 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
       if (!employee.lastActivityAt || activity > employee.lastActivityAt) employee.lastActivityAt = activity;
     }
     employeeMap.set(report.userId, employee);
+
+    if (report.estimatedValue) {
+      const { currency, amount } = report.estimatedValue;
+      estimatesByCurrency.set(currency, (estimatesByCurrency.get(currency) ?? 0) + amount);
+    }
 
     const day = reginaDateKey(report.createdAt);
     const daily = dailyMap.get(day) || {
@@ -728,6 +812,13 @@ export async function getAdminPerformanceStats(filters: AdminPerformanceFilters)
     summary: {
       totalReports: reports.length,
       totalLots: reports.reduce((sum, report) => sum + report.lotCount, 0),
+      estimatedValues: [...estimatesByCurrency.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .filter(([, amount]) => Number.isFinite(amount))
+        .map(([currency, amount]) => {
+          const { maximumFractionDigits } = new Intl.NumberFormat("en-CA", { style: "currency", currency }).resolvedOptions();
+          return { currency, amount: Number(amount.toFixed(maximumFractionDigits)) };
+        }),
       totalImages: reports.reduce((sum, report) => sum + report.imageCount, 0),
       totalVideos: reports.reduce((sum, report) => sum + report.videoCount, 0),
       activeCreators: employeeMap.size,

@@ -18,7 +18,7 @@ import sharp from "sharp";
 import { buildScheduleRows, type AssetScheduleRow } from "../../assetSchedulePdfService.js";
 import { resolveAssetValuationCodes } from "../../../utils/assetValuationSelection.js";
 import { assetScheduleAmountWidth } from "../../../utils/assetScheduleAmountWidth.js";
-import { fetchImageBuffer, prefetchImages, usesCompactDocxImages, withCompactDocxImages } from "./utils.js";
+import { fetchImageBuffer, prefetchImages, withCompactDocxImages } from "./utils.js";
 import { isLargeMergedReport, reportDocumentImageBudget } from "../../../utils/reportDocumentImageBudget.js";
 
 /**
@@ -32,6 +32,10 @@ const BLACK = "000000";
 const WHITE = "FFFFFF";
 const LINE = "6B7280";
 const LIGHT_LINE = "D1D5DB";
+const CELL_SIDE_MARGIN_TW = 35;
+const PICTURE_CELL_MARGIN_TW = 20;
+// Word layout uses twips. docx image dimensions use pixels at 96 dpi.
+const TWIPS_PER_PIXEL = convertInchesToTwip(1) / 96;
 // `docx` font sizes are half-points. The previous value of 12 produced 6 pt
 // text, which was too small to read in a full-page Schedule A printout.
 const SCHEDULE_HEADER_FONT_SIZE = 16; // 8 pt
@@ -94,7 +98,7 @@ function makeHeaderCell(text: string, width: number): TableCell {
       left: border(BLACK, 2),
       right: border(BLACK, 2),
     },
-    margins: { top: 45, bottom: 45, left: 35, right: 35 },
+    margins: { top: 45, bottom: 45, left: CELL_SIDE_MARGIN_TW, right: CELL_SIDE_MARGIN_TW },
     verticalAlign: VerticalAlign.CENTER,
     children: [headerText(text)],
   });
@@ -113,7 +117,7 @@ function makeBodyCell(
       left: noBorder(),
       right: noBorder(),
     },
-    margins: { top: 45, bottom: 45, left: 35, right: 35 },
+    margins: { top: 45, bottom: 45, left: CELL_SIDE_MARGIN_TW, right: CELL_SIDE_MARGIN_TW },
     verticalAlign: VerticalAlign.TOP,
     children: children.length
       ? children
@@ -122,14 +126,13 @@ function makeBodyCell(
 }
 
 function fitImageInsideBox(
-  metadata: sharp.Metadata,
+  sourceWidth: number,
+  sourceHeight: number,
   maxWidth: number,
   maxHeight: number
 ): { width: number; height: number } {
   // Never upscale evidence images. Preserving aspect ratio avoids distortion,
   // while the fixed bounding box keeps every schedule row within its column.
-  const sourceWidth = metadata.width || maxWidth;
-  const sourceHeight = metadata.height || maxHeight;
   const ratio = Math.min(maxWidth / sourceWidth, maxHeight / sourceHeight, 1);
   return {
     width: Math.max(1, Math.floor(sourceWidth * ratio)),
@@ -141,21 +144,22 @@ async function buildScheduleImageRun(
   buffer: Buffer,
   maxWidth: number,
   maxHeight: number
-): Promise<ImageRun> {
+): Promise<ImageRun | null> {
   try {
-    const metadata = await sharp(buffer).metadata();
-    const size = fitImageInsideBox(metadata, maxWidth, maxHeight);
-    return new ImageRun({
-      ...(usesCompactDocxImages() ? { type: "jpg" } : {}),
-      data: buffer as any,
-      transformation: size,
-    } as any);
+    const photo = sharp(buffer);
+    const metadata = await photo.metadata();
+    const sourceType = metadata.format === "jpeg" ? "jpg" : metadata.format;
+    const type = sourceType === "jpg" || sourceType === "png" || sourceType === "gif"
+      ? sourceType
+      : metadata.hasAlpha ? "png" : "jpg";
+    const needsOrientation = metadata.orientation !== undefined && metadata.orientation !== 1;
+    const data = sourceType === type && !needsOrientation
+      ? buffer
+      : await photo.autoOrient().toFormat(type === "jpg" ? "jpeg" : type).toBuffer();
+    const { width, height } = metadata.autoOrient;
+    return new ImageRun({ type, data, transformation: fitImageInsideBox(width, height, maxWidth, maxHeight) });
   } catch {
-    return new ImageRun({
-      ...(usesCompactDocxImages() ? { type: "jpg" } : {}),
-      data: buffer as any,
-      transformation: { width: maxWidth, height: maxHeight },
-    } as any);
+    return null;
   }
 }
 
@@ -172,9 +176,8 @@ function selectSchedulePhotoUrls(row: AssetScheduleRow): string[] {
 async function buildPictureGrid(urls: string[], pictureWidth: number): Promise<Table | Paragraph> {
   if (urls.length === 0) return bodyText("N/A", { alignment: AlignmentType.LEFT });
 
-  const columnWidth = Math.floor(pictureWidth / 2);
-  const tableWidth = columnWidth * 2;
-  const maxImageWidth = Math.max(70, Math.floor((columnWidth - 120) / 11));
+  const columnWidth = Math.floor((pictureWidth - 2 * CELL_SIDE_MARGIN_TW) / urls.length);
+  const maxImageWidth = Math.max(1, Math.floor((columnWidth - 2 * PICTURE_CELL_MARGIN_TW) / TWIPS_PER_PIXEL));
   const maxImageHeight = 112;
 
   const cells: TableCell[] = [];
@@ -185,14 +188,14 @@ async function buildPictureGrid(urls: string[], pictureWidth: number): Promise<T
       new TableCell({
         width: { size: columnWidth, type: WidthType.DXA },
         borders: { top: noBorder(), bottom: noBorder(), left: noBorder(), right: noBorder() },
-        margins: { top: 20, bottom: 20, left: 20, right: 20 },
+        margins: { top: 20, bottom: 20, left: PICTURE_CELL_MARGIN_TW, right: PICTURE_CELL_MARGIN_TW },
         verticalAlign: VerticalAlign.CENTER,
         children: [
           new Paragraph({
             alignment: AlignmentType.CENTER,
             spacing: { before: 0, after: 0 },
-            children: buffer
-              ? [imageRun as ImageRun]
+            children: imageRun
+              ? [imageRun]
               : [new TextRun({ text: "N/A", size: 10, font: "Times New Roman" })],
           }),
         ],
@@ -200,21 +203,10 @@ async function buildPictureGrid(urls: string[], pictureWidth: number): Promise<T
     );
   }
 
-  while (cells.length < 2) {
-    cells.push(
-      new TableCell({
-        width: { size: columnWidth, type: WidthType.DXA },
-        borders: { top: noBorder(), bottom: noBorder(), left: noBorder(), right: noBorder() },
-        margins: { top: 20, bottom: 20, left: 20, right: 20 },
-        children: [new Paragraph("")],
-      })
-    );
-  }
-
   return new Table({
-    width: { size: tableWidth, type: WidthType.DXA },
+    width: { size: columnWidth * urls.length, type: WidthType.DXA },
     layout: TableLayoutType.FIXED,
-    columnWidths: [columnWidth, columnWidth],
+    columnWidths: urls.map(() => columnWidth),
     rows: [new TableRow({ children: cells })],
   });
 }

@@ -17,11 +17,12 @@ const lot = {
   details: "Unreviewed details must not be appended", estimated_value: 160,
   image_urls: [], condition_report_specs: {},
 };
-const xmlFor = async (report: any) => {
+const documentZipFor = async (report: any) => {
   const children = await buildAssetScheduleSection(report);
   const buffer = await Packer.toBuffer(new Document({ sections: [{ children }] }));
-  return new PizZip(buffer).file("word/document.xml")!.asText();
+  return new PizZip(buffer);
 };
+const xmlFor = async (report: any) => (await documentZipFor(report)).file("word/document.xml")!.asText();
 const headers = (xml: string) => [...xml.split("</w:tr>")[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]);
 
 describe("Asset Schedule A saved output authority", () => {
@@ -38,6 +39,69 @@ describe("Asset Schedule A saved output authority", () => {
       clearImageCache();
     }
   });
+
+  it("fits wide and portrait photos within the Pictures column with all valuation methods", async () => {
+    const [wide, portrait] = await Promise.all([
+      sharp({ create: { width: 480, height: 160, channels: 3, background: "red" } }).jpeg().toBuffer(),
+      sharp({ create: { width: 120, height: 360, channels: 3, background: "blue" } }).jpeg().toBuffer(),
+    ]);
+    const [wideUrl, portraitUrl] = [wide, portrait].map((image) => `data:image/jpeg;base64,${image.toString("base64")}`);
+    const report = {
+      currency: "USD",
+      valuation_methods: ["FLV", "TKV", "OLV", "FMV"],
+      lots: [
+        { ...lot, estimated_value: 97_500_000_000, flv: 40_000_000_000, tkv: 58_200_000_000,
+          olv: 61_000_000_000, image_urls: [wideUrl, portraitUrl] },
+        { ...lot, lot_number: "2", image_urls: [wideUrl] },
+      ],
+    };
+    const docx = await documentZipFor(report);
+    const xml = docx.file("word/document.xml")!.asText();
+    const gridWidths = [...xml.matchAll(/<w:gridCol w:w="(\d+)"/g)].map(([, width]) => Number(width));
+    const pictureWidth = gridWidths[9];
+    const photoSlots = gridWidths.slice(10);
+    expect(photoSlots).toHaveLength(3);
+    expect(photoSlots[0] + photoSlots[1] + 70).toBeLessThanOrEqual(pictureWidth);
+    expect(photoSlots[2] + 70).toBeLessThanOrEqual(pictureWidth);
+
+    // Convert Word drawing extents to twips to compare with the table grid.
+    const extents = [...xml.matchAll(/<wp:extent cx="(\d+)" cy="(\d+)"\/>/g)]
+      .map(([, width, height]) => ({ width: Number(width) / 635, height: Number(height) / 635 }));
+    expect(extents).toHaveLength(3);
+    extents.forEach(({ width, height }, index) => {
+      expect(width + 40).toBeLessThanOrEqual(photoSlots[index]);
+      expect(height).toBeLessThanOrEqual(112 * 15);
+    });
+    expect(Math.abs(extents[0].width - 3 * extents[0].height)).toBeLessThanOrEqual(3 * 15);
+    expect(Math.abs(extents[1].height - 3 * extents[1].width)).toBeLessThanOrEqual(3 * 15);
+    expect(extents[2].width).toBeGreaterThan(extents[0].width);
+
+    const embeddedPhotos = docx.file(/^word\/media\/.*\.jpg$/).map((file) => file.asNodeBuffer());
+    expect(embeddedPhotos).toHaveLength(2);
+    expect(embeddedPhotos).toEqual(expect.arrayContaining([wide, portrait]));
+  });
+
+  it("fits orientation-tagged camera photographs using their upright dimensions", async () => {
+    const image = await sharp({ create: { width: 300, height: 100, channels: 3, background: "red" } })
+      .jpeg().withMetadata({ orientation: 6 }).toBuffer();
+    const imageUrl = `data:image/jpeg;base64,${image.toString("base64")}`;
+    const docx = await documentZipFor({ lots: [{ ...lot, image_urls: [imageUrl] }] });
+    const [photo] = docx.file(/^word\/media\/.*\.jpg$/);
+    const { width, height, orientation } = await sharp(photo.asNodeBuffer()).metadata();
+    expect([width, height, orientation]).toEqual([100, 300, undefined]);
+    const xml = docx.file("word/document.xml")!.asText();
+    const [, widthEmu, heightEmu] = xml.match(/<wp:extent cx="(\d+)" cy="(\d+)"\/>/) ?? [];
+    expect(Number(heightEmu)).toBeGreaterThan(Number(widthEmu));
+  });
+
+  it("fits the full source photograph within the Schedule A PDF thumbnail", async () => {
+    const photoUrl = "https://images.example.test/full-photo.jpg";
+    const template = handlebars.compile(await fs.readFile("src/templates/asset_schedule.html", "utf8"));
+    const html = template({ schedule_rows: buildScheduleRows({ lots: [{ ...lot, image_urls: [photoUrl] }] }) });
+    expect(html).toContain(`src="${photoUrl}"`);
+    expect(html).toMatch(/\.asset-image\s*\{[^}]*object-fit:\s*contain/);
+  });
+
   it("prints the exact saved Title under Description without rewriting source data", async () => {
     const report = { lots: [lot], valuation_methods: ["FML"] };
     const before = structuredClone(report);
