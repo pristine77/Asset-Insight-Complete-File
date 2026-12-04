@@ -1704,6 +1704,32 @@ describe("Incoming 'See Schedule A' descriptions (owner 2026-12-03)", () => {
     expect(incoming.description).toBe("See Schedule A");
   });
 
+  /*
+     Owner 2026-12-04, contract 826082 (Schedule A: a 2018 Ford Focus): "Why
+     was this description not flowing from Auction to incoming of Asset
+     Insight?", then "Yes, fix it". A blank description on a Schedule A
+     contract is described too; Auctioneer now sends each item's serial.
+  */
+  const focus = {
+    lineId: "line-focus", title: "2018 Ford Focus", severalLots: false, parentLotId: null, lotCount: 0, sortOrder: 1,
+    serialNumber: "1FADP3H28JL285928",
+  };
+
+  it("describes a Schedule A contract with a blank description, never an Unknown Number of Lots one", async () => {
+    const owner = String((await createUser("schedule-a-blank"))._id);
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    upstream.listIncomingContracts.mockResolvedValue([
+      { ...proposalContract(owner, "825291"), description: "" },
+      { ...proposalContract(owner, "825295"), description: null, hasScheduleA: false, hasUnknownLots: true },
+    ]);
+    upstream.getContractScheduleAItems.mockImplementation(async (contractId: string) => ({
+      contractId, hasScheduleA: contractId === "contract-825291", items: [focus],
+    }));
+    const rows = await integration.listAuctioneerIncoming(true, owner);
+    const described = Object.fromEntries(rows.map((row: any) => [row.contractNo, row.description]));
+    expect(described).toEqual({ "825291": "2018 Ford Focus (S/N 1FADP3H28JL285928)", "825295": undefined });
+  });
+
   it("reads fresh Schedule A items on Refresh for a regular incoming contract", async () => {
     const owner = String((await createUser("schedule-a-refresh"))._id);
     const contract = { ...proposalContract(owner, "825291"), status: "OpToDo", description: "See Schedule A" };

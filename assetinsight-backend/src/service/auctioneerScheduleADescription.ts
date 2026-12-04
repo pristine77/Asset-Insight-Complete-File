@@ -18,6 +18,15 @@
    The read is the one Incoming already makes for Proposal lists (shared,
    short cache). The text built from it is kept a few minutes, so a list the
    apps poll does not ask Auctioneer every time; Refresh reads it again.
+
+   BLANK DESCRIPTIONS TOO (owner 2026-12-04, contract 826082 "2018 Ford
+   Focus": "Why was this description not flowing from Auction to incoming of
+   Asset Insight?", then "Yes, fix it"). A Schedule A contract whose
+   description is empty (the "—" rows) is described from its items as well.
+   Only a contract Auctioneer says has a Schedule A, or a Proposal list, is
+   read for that, so an Unknown Number of Lots contract costs no read. Which
+   rows are offered at all is decided in listAuctioneerIncoming (live
+   Available and claimed rows; saved and sent rows keep their saved text).
 */
 import type { Auctioneer2ScheduleAItem } from "./auctioneer2Client.js";
 import { isProposalListResponse, proposalItemsPushedTo } from "./auctioneerProposalList.js";
@@ -158,6 +167,17 @@ function readDescription(
 }
 
 /**
+ * A "See Schedule A" pointer is always replaced. A blank description only on
+ * a Schedule A contract (a "scheduleA" row, a contract named in
+ * scheduleAContractIds) or a Proposal list; the office's own words never.
+ */
+function wantsItems(row: IncomingRowLike, contractId: string, scheduleAContractIds?: ReadonlySet<string>): boolean {
+  if (isScheduleAReference(row.description)) return true;
+  if (clean(row.description)) return false;
+  return row.kind === "scheduleA" || row.proposalList === true || Boolean(scheduleAContractIds?.has(contractId));
+}
+
+/**
  * The rows with each "See Schedule A" description replaced by the contract's
  * Schedule A items. Never rejects and never waits longer than waitMs: a read
  * still running then finishes in the background and is used on the next load.
@@ -166,7 +186,12 @@ export async function withScheduleADescriptions<T extends IncomingRowLike>(
   rows: T[],
   userId: string,
   read: ScheduleAItemsReader,
-  options: { fresh?: boolean; waitMs?: number } = {}
+  options: {
+    fresh?: boolean;
+    waitMs?: number;
+    /** Contracts Auctioneer says have a Schedule A: their blank descriptions are read too. */
+    scheduleAContractIds?: ReadonlySet<string>;
+  } = {}
 ): Promise<T[]> {
   try {
     const now = Date.now();
@@ -176,7 +201,7 @@ export async function withScheduleADescriptions<T extends IncomingRowLike>(
     for (const row of rows) {
       if (row.kind !== "scheduleA" && row.kind !== "unknown") continue;
       const contractId = clean(row.contractId);
-      if (!contractId || !isScheduleAReference(row.description)) continue;
+      if (!contractId || !wantsItems(row, contractId, options.scheduleAContractIds)) continue;
       const proposalList = row.proposalList === true;
       const key = readKey(contractId, userId, proposalList);
       keys.set(row, key);

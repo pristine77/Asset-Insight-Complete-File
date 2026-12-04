@@ -1780,13 +1780,18 @@ export async function listAuctioneerIncoming(
   // A historical work item or an individual incoming task does not authorize
   // reading the contract's current inventory. Require the scoped contract feed.
   const admittedContractIds = new Set(contracts.map((contract) => contract.id));
+  // A blank description on a Schedule A contract is described as well as
+  // "See Schedule A" (owner 2026-12-04, contract 826082). Saved and sent rows
+  // still keep their saved text (see the test "does not enrich saved or
+  // completed rows with live contract inventory").
+  const scheduleAContractIds = new Set(contracts.filter((contract) => contract.hasScheduleA === true).map((contract) => contract.id));
   const eligible = activeRows.filter((row) => admittedContractIds.has(row.contractId) && row.assignedToCurrentUser &&
     (row.status === "available" || ("claimedByMe" in row && row.claimedByMe)));
   const described = await withScheduleADescriptions(eligible, userId, (contractId, scope) => {
     // Proposal list admission already refreshed the scoped read, but the
     // description may be the first whole-contract read on this refresh.
     return readProposalList(contractId, scope, { fresh: force && !scope });
-  }, { fresh: force });
+  }, { fresh: force, scheduleAContractIds });
   const replacement = new Map(eligible.map((row, index) => [row, described[index]]));
   return [...activeRows.map((row) => replacement.get(row) ?? row), ...frozenRows, ...completedRows, ...salvageRows];
 }

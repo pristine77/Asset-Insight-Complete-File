@@ -102,22 +102,38 @@ describe("scheduleADescriptionFromItems", () => {
 describe("withScheduleADescriptions", () => {
   const user = "65f0c0ffee0000000000aaaa";
 
-  it("replaces only 'See Schedule A' descriptions, from the whole contract's items", async () => {
+  it("replaces 'See Schedule A' and a Schedule A row's blank description, never the office's words", async () => {
     const read = vi.fn(async () => ({ items: [blazer] }));
     const rows = [
       { contractId: "826015", description: "See Schedule A", kind: "unknown" },
       { contractId: "826016", description: "Farm equipment", kind: "unknown" },
+      // Blank on a Schedule A contract (owner 2026-12-04, the "—" rows).
       { contractId: "826017", kind: "scheduleA" },
     ];
     const result = await withScheduleADescriptions(rows, user, read);
     expect(result).toEqual([
       { contractId: "826015", description: "2021 Chevy Blazer (S/N 3746827342374)", kind: "unknown" },
       rows[1],
-      rows[2],
+      { contractId: "826017", description: "2021 Chevy Blazer (S/N 3746827342374)", kind: "scheduleA" },
     ]);
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenCalledWith("826015", "");
+    expect(read).toHaveBeenCalledWith("826017", "");
     expect(rows[0].description).toBe("See Schedule A");
+  });
+
+  it("reads a blank description only where Auctioneer says the contract has a Schedule A", async () => {
+    const read = vi.fn(async () => ({ items: [blazer] }));
+    const rows = [
+      // An Unknown Number of Lots contract: no read, nothing shown.
+      { contractId: "826090", description: "", kind: "unknown" },
+      // A row of kind "unknown" whose contract Auctioneer says has a Schedule A.
+      { contractId: "826082", description: "  ", kind: "unknown" },
+    ];
+    const result = await withScheduleADescriptions(rows, user, read, { scheduleAContractIds: new Set(["826082"]) });
+    expect(result).toEqual([rows[0], { contractId: "826082", description: "2021 Chevy Blazer (S/N 3746827342374)", kind: "unknown" }]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("826082", "");
   });
 
   it("reads a Proposal list row's items for this user only", async () => {
