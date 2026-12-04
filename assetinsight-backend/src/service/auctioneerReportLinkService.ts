@@ -312,7 +312,25 @@ export async function resolveAuctioneerReportContext(input: {
   const requestedId = String(
     input.details?.auctioneer_work_item_id || ""
   ).trim();
-  if (!requestedId) return null;
+  if (!requestedId) {
+    const submissionId = [
+      input.details?.client_submission_id,
+      input.details?.progress_id,
+      input.details?.progressId,
+      input.details?.job_id,
+    ].find((id): id is string => typeof id === "string" && Boolean(id));
+    // A first request without its work item would otherwise create an ordinary
+    // report with the reserved submission ID. It could never return the lot to
+    // Auctioneer, and a retry from Incoming would reuse that report's identity.
+    if (submissionId && /^auctioneer2-[a-f0-9]{40}$/.test(submissionId.trim())) {
+      throw new AuctioneerReportContextError(
+        "This submission is missing its Auctioneer assignment. Reopen the saved capture from Incoming and retry.",
+        409,
+        "AUCTIONEER_WORK_ITEM_REQUIRED"
+      );
+    }
+    return null;
+  }
 
   const workItemId = asObjectId(requestedId);
   const userId = asObjectId(input.userId);

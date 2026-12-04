@@ -731,6 +731,28 @@ describe("My Reports thumbnails", () => {
     expect(within(table()).queryByText(/CV-NO-IMAGE/i)).not.toBeInTheDocument();
   });
 
+  it("identifies a Proposal review return in Completed and offers its receipt", async () => {
+    mocks.getAssetReports.mockResolvedValue({ data: [reportWithThumbnail] });
+    mocks.getDeliveries.mockResolvedValue([{
+      workItemId: "wi-proposal",
+      reportId: reportWithThumbnail._id,
+      reportModel: "AssetReport",
+      state: "sent",
+      destination: "LottingBoard",
+      proposalReturn: {
+        returnedAt: "2026-12-04T11:00:00.000Z",
+        itemCount: 1,
+        remainsInAssetInsight: true,
+      },
+    }]);
+    render(<ReportsPage />);
+    const tabs = await screen.findByRole("tablist", { name: "Queue" });
+    fireEvent.click(within(tabs).getByRole("tab", { name: /Completed/i }));
+    const table = await screen.findByRole("table", { name: "Generated reports" });
+    expect(await within(table).findByText("Returned for Proposal review")).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: /View receipt/ })).toBeEnabled();
+  });
+
   it("counts each tab so the rows on screen are explained", async () => {
     const tabs = await renderWithTwoDeliveries();
     await waitFor(() => {

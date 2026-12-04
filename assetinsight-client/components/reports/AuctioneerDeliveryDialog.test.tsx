@@ -54,6 +54,32 @@ describe("AuctioneerDeliveryDialog", () => {
     contractCompletionScope: "user",
   };
 
+  it("shows the confirmed Proposal review receipt without board or send controls", async () => {
+    render(
+      <AuctioneerDeliveryDialog
+        open
+        delivery={{
+          ...assignedDelivery,
+          state: "sent",
+          destination: "LottingBoard",
+          proposalReturn: {
+            returnedAt: "2026-12-04T11:00:00.000Z",
+            itemCount: 1,
+            remainsInAssetInsight: true,
+          },
+        }}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByRole("dialog", { name: "Proposal review receipt" })).toBeInTheDocument();
+    expect(screen.getByText("Auctioneer received 1 item for Proposal review.")).toBeInTheDocument();
+    expect(screen.queryByText("Posting Board")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send report" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
   it("offers an assigned user a close-my-part box, unticked, and sends false when left so", async () => {
     const onClose = vi.fn();
     const onUpdated = vi.fn();

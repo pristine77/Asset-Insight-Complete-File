@@ -291,6 +291,12 @@ export type AuctioneerDeliverySummary = {
   /** Whether the whole contract was complete when that close was confirmed. */
   contractTaskCompleted?: boolean;
   contractCloseUserStatus?: "completed" | "revoked";
+  /** Auctioneer acknowledged a Proposal review return instead of a board delivery. */
+  proposalReturn?: {
+    returnedAt: string;
+    itemCount: number;
+    remainsInAssetInsight: boolean;
+  };
   error?: string;
   sentAt?: string;
   updatedAt?: string;
@@ -848,6 +854,22 @@ function normalizeSetup(value: unknown): AuctioneerWorkItemSetup {
 function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
   const raw = asRecord(value);
   const delivery = asRecord(raw.delivery);
+  const state = textValue(
+    delivery.state,
+    delivery.status,
+    raw.state,
+    raw.status,
+    raw.deliveryState
+  )
+    .replace(/[-\s]/g, "_")
+    .toLowerCase() as AuctioneerDeliveryState;
+  const { returnedAt, itemCount, remainsInAssetInsight } = asRecord(
+    raw.proposalReturn ?? delivery.proposalReturn
+  );
+  const hasProposalReceipt = state === "sent" &&
+    typeof returnedAt === "string" && Number.isFinite(Date.parse(returnedAt)) &&
+    Number.isSafeInteger(itemCount) && itemCount >= 0 &&
+    typeof remainsInAssetInsight === "boolean";
   return {
     workItemId: textValue(
       raw.workItemId,
@@ -861,15 +883,7 @@ function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
     contractId: textValue(raw.contractId, raw.contract_id) || undefined,
     contractNo: textValue(raw.contractNo, raw.contract_no) || undefined,
     accessRevision: accessRevision(raw.accessRevision),
-    state: textValue(
-      delivery.state,
-      delivery.status,
-      raw.state,
-      raw.status,
-      raw.deliveryState
-    )
-      .replace(/[-\s]/g, "_")
-      .toLowerCase() as AuctioneerDeliveryState,
+    state,
     canSend:
       typeof raw.canSend === "boolean"
         ? raw.canSend
@@ -903,6 +917,7 @@ function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
         : undefined,
     contractCloseUserStatus: raw.contractCloseUserStatus === "completed" || raw.contractCloseUserStatus === "revoked"
       ? raw.contractCloseUserStatus : undefined,
+    ...(hasProposalReceipt ? { proposalReturn: { returnedAt, itemCount, remainsInAssetInsight } } : {}),
     error: textValue(delivery.error, raw.error) || undefined,
     sentAt: textValue(delivery.sentAt, raw.sentAt) || undefined,
     updatedAt: textValue(delivery.updatedAt, raw.updatedAt) || undefined,

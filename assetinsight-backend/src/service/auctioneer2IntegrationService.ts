@@ -82,6 +82,8 @@ import {
 } from "./auctioneerReassignmentService.js";
 import {
   clearScheduleADescriptionCacheForTests,
+  isScheduleAReference,
+  scheduleADescriptionFromItems,
   withScheduleADescriptions,
 } from "./auctioneerScheduleADescription.js";
 // Salvage Appraisals (owner 2026-12-03) are listed, claimed and opened by their own module.
@@ -635,6 +637,37 @@ function taskCycleKeyFor(contractId: string, task: NormalizedTask): string {
 
 function proposalContractCycleKey(contractId: string): string {
   return stableHash(`${contractId}:proposal-contract`);
+}
+
+function describeAssignedLots(lots: readonly IAuctioneerSourceLot[]): string {
+  return scheduleADescriptionFromItems(lots.map((lot) => {
+    const number = String(lot.lotNumber ?? "").trim();
+    if (!number) return lot;
+    const reference = /^lot\b/i.test(number) ? number : `Lot ${number}`;
+    const name = lot.title || [lot.year, lot.make, lot.model].filter(Boolean).join(" ");
+    return { ...lot, title: name ? `${reference} – ${name}` : reference };
+  }));
+}
+
+/** A task can describe its assigned lot without granting access to the rest of the contract. */
+function assignedLotDescription(tasks: readonly NormalizedTask[], contractId: string): string {
+  const lots = tasks.flatMap((task) => {
+    if (!task.lotId || !task.embeddedLot ||
+        readAuctioneerContractIdentityCandidates(task.raw).some((id) => id !== contractId)) return [];
+    const lot = normalizeAuctioneer2Lot(task.embeddedLot, { sourceKey: "" });
+    return lot.lotId === task.lotId ? [lot] : [];
+  });
+  return describeAssignedLots(lots);
+}
+
+function savedAssignedLotDescription(
+  workItem?: Pick<IAuctioneerWorkItem, "cycleKey" | "contract" | "snapshot">,
+  lotId?: string
+): string {
+  if (!workItem?.snapshot?.tasks?.length ||
+      workItem.cycleKey === proposalContractCycleKey(workItem.contract.id)) return "";
+  const lots = workItem.snapshot.lots || [];
+  return describeAssignedLots(lotId ? lots.filter((lot) => lot.lotId === lotId) : lots);
 }
 
 function addTaskIdentityCycleKeys(
@@ -1605,6 +1638,11 @@ export async function listAuctioneerIncoming(
         : undefined;
       const publicContract = ownedWorkItem?.contract || contract;
       const publicKind = ownedWorkItem?.kind || kind;
+      const description = options.describeScheduleA !== false && cycleSource === "task" &&
+        (!publicContract.description || isScheduleAReference(publicContract.description))
+        ? savedAssignedLotDescription(ownedWorkItem, contractTasks[0]?.lotId) ||
+          assignedLotDescription(contractTasks, contract.id) || publicContract.description
+        : publicContract.description;
       const frozenLotCount = ownedWorkItem
         ? ownedWorkItem.snapshot?.lots?.length ||
           ownedWorkItem.snapshot?.tasks?.length ||
@@ -1625,7 +1663,7 @@ export async function listAuctioneerIncoming(
         ...(publicContract.customerName
           ? { customerName: publicContract.customerName }
           : {}),
-        ...(publicContract.description ? { description: publicContract.description } : {}),
+        ...(description ? { description } : {}),
         ...(ownedWorkItem ? savedContractContactNames(ownedWorkItem) : contractContactNames(publicContract, publicContract.id)),
         ...(publicContract.eventTitle ? { eventTitle: publicContract.eventTitle } : {}),
         ...(publicContract.eventDate ? { eventDate: publicContract.eventDate } : {}),
@@ -1675,6 +1713,10 @@ export async function listAuctioneerIncoming(
     .map((workItem: any) => {
       const claimedBy = publicClaimedBy(workItem.claimedBy);
       const contract = workItem.contract;
+      const description = options.describeScheduleA !== false &&
+        (!contract.description || isScheduleAReference(contract.description))
+        ? savedAssignedLotDescription(workItem) || contract.description
+        : contract.description;
       const assignmentUserId = workItem.assignmentUserId
         ? String(workItem.assignmentUserId)
         : userId;
@@ -1683,7 +1725,7 @@ export async function listAuctioneerIncoming(
         contractId: String(contract.id),
         contractNo: String(contract.contractNo),
         ...(contract.customerName ? { customerName: contract.customerName } : {}),
-        ...(contract.description ? { description: contract.description } : {}),
+        ...(description ? { description } : {}),
         ...savedContractContactNames(workItem),
         ...(contract.eventTitle ? { eventTitle: contract.eventTitle } : {}),
         ...(contract.eventDate ? { eventDate: contract.eventDate } : {}),
@@ -3240,6 +3282,8 @@ function publicDeliverySummary(
     ? "user"
     : "contract";
   const contractClose = workItem.delivery?.contractClose;
+  const proposalList = isProposalListWorkItem(workItem);
+  const proposalReturn = workItem.delivery?.proposalReturn;
   return {
     workItemId: String(workItem._id),
     reportId: workItem.linkedReportId ? String(workItem.linkedReportId) : null,
@@ -3259,19 +3303,15 @@ function publicDeliverySummary(
     opTaskDescription: workItem.delivery?.opTaskDescription || null,
     // A Proposal list leaves the queue by itself once every listed item is
     // back (owner 2026-10-28); nobody closes it, so the choice is not offered.
-    canCompleteContract: !isProposalListWorkItem(workItem),
-    ...(isProposalListWorkItem(workItem)
-      ? {
-          proposalList: true,
-          proposalReturn: workItem.delivery?.proposalReturn
-            ? {
-                returnedAt: workItem.delivery.proposalReturn.returnedAt,
-                itemCount: workItem.delivery.proposalReturn.itemCount,
-                remainsInAssetInsight: workItem.delivery.proposalReturn.remainsInAssetInsight,
-              }
-            : null,
-        }
-      : {}),
+    canCompleteContract: !proposalList,
+    ...(proposalList ? { proposalList: true } : {}),
+    ...(proposalReturn ? {
+      proposalReturn: {
+        returnedAt: proposalReturn.returnedAt,
+        itemCount: proposalReturn.itemCount,
+        remainsInAssetInsight: proposalReturn.remainsInAssetInsight,
+      },
+    } : proposalList ? { proposalReturn: null } : {}),
     contractCompletionScope,
     completeContract: Boolean(workItem.delivery?.completeContract),
     // Set once Auctioneer confirmed the close: this user's part for assigned

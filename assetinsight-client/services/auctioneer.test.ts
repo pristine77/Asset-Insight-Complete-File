@@ -514,6 +514,29 @@ describe("AuctioneerService contract close", () => {
     expect(unknown.contractId).toBeUndefined();
   });
 
+  it("keeps an acknowledged Proposal review receipt without requiring a Proposal list", async () => {
+    const proposalReturn = {
+      returnedAt: "2026-12-04T11:00:00.000Z",
+      itemCount: 1,
+      remainsInAssetInsight: true,
+    };
+    vi.mocked(API.get).mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: [
+          { workItemId: "old-proposal", state: "sent", proposalReturn },
+          { workItemId: "pending", state: "sending", proposalReturn },
+          { workItemId: "invalid", state: "sent", proposalReturn: { ...proposalReturn, itemCount: "1" } },
+          { workItemId: "normal", state: "sent", destination: "LottingBoard" },
+        ],
+      },
+    });
+
+    const [confirmed, ...others] = await AuctioneerService.getDeliveries();
+    expect(confirmed.proposalReturn).toEqual(proposalReturn);
+    for (const delivery of others) expect(delivery.proposalReturn).toBeUndefined();
+  });
+
   it("closes the signed-in user's part without sending who they are", async () => {
     vi.mocked(API.post).mockResolvedValueOnce({
       data: {

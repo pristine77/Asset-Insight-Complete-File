@@ -1707,8 +1707,9 @@ describe("Incoming 'See Schedule A' descriptions (owner 2026-12-03)", () => {
   it("reads fresh Schedule A items on Refresh for a regular incoming contract", async () => {
     const owner = String((await createUser("schedule-a-refresh"))._id);
     const contract = { ...proposalContract(owner, "825291"), status: "OpToDo", description: "See Schedule A" };
+    const task = assignedTask(owner, "1", contract.id);
     upstream.listIncomingContracts.mockResolvedValue([contract]);
-    upstream.listIncomingTasks.mockResolvedValue([assignedTask(owner, "1", contract.id)]);
+    upstream.listIncomingTasks.mockResolvedValue([{ ...task, lot: { ...task.lot, description: undefined } }]);
     upstream.getContractScheduleAItems.mockResolvedValue({ contractId: contract.id, hasScheduleA: true, items: [blazer] });
     expect((await integration.listAuctioneerIncoming(true, owner))[0].description).toContain("2021 Chevy Blazer");
 
@@ -1722,12 +1723,62 @@ describe("Incoming 'See Schedule A' descriptions (owner 2026-12-03)", () => {
 
   it("keeps a task-only assignment's original text without reading the whole contract", async () => {
     const owner = String((await createUser("schedule-a-task-only"))._id);
+    const task = assignedTask(owner);
     upstream.listIncomingContracts.mockResolvedValue([]);
     upstream.listIncomingTasks.mockResolvedValue([{
-      ...assignedTask(owner), contract: { id: "contract-1", eventId: "event-1", description: "See Schedule A" },
+      ...task,
+      lot: { ...task.lot, description: undefined },
+      contract: { id: "contract-1", eventId: "event-1", description: "See Schedule A" },
     }]);
     const [row] = await integration.listAuctioneerIncoming(true, owner);
     expect(row.description).toBe("See Schedule A");
+    expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
+  });
+
+  it("describes each assigned lot independently and retains the owner's saved description", async () => {
+    const owner = String((await createUser("assigned-lot-description"))._id);
+    const contract = { id: "contract-1", eventId: "event-1", description: "See Schedule A" };
+    const first = assignedTask(owner);
+    const second = assignedTask(owner, "2");
+    const loader = {
+      ...first.lot, lotNumber: "0563", year: "2017", make: "Case", model: "580", description: "Loader",
+    };
+    upstream.listIncomingContracts.mockResolvedValue([]);
+    upstream.listIncomingTasks.mockResolvedValue([
+      { ...first, contract, lot: loader },
+      { ...second, contract: { ...contract, description: undefined }, lot: second.lot },
+    ]);
+    upstream.getLot.mockResolvedValue(loader);
+
+    const token = jwt.sign({ id: owner, role: "user" }, process.env.JWT_SECRET!, { expiresIn: "30m" });
+    const response = await request(app).get("/api/auctioneer/incoming?refresh=true")
+      .set("Authorization", `Bearer ${token}`).expect(200);
+    const incoming = response.body.data;
+    expect(incoming.map((row: { description?: string }) => row.description)).toEqual([
+      "Lot 0563 – 2017 Case 580 – Loader", "Excavator 2",
+    ]);
+    expect(upstream.getLot).not.toHaveBeenCalled();
+    expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
+
+    const claim = await integration.claimAuctioneerIncoming(incoming[0].cycleKey, owner, "asset");
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    const [saved] = await integration.listAuctioneerIncoming(true, owner);
+    expect(saved).toMatchObject({ workItemId: claim.workItemId, description: "Lot 0563 – 2017 Case 580 – Loader" });
+    expect((await AuctioneerWorkItem.findById(claim.workItemId).lean())?.contract.description).toBe("See Schedule A");
+  });
+
+  it("ignores the description of an embedded lot belonging to a different task", async () => {
+    const owner = String((await createUser("wrong-assigned-lot-description"))._id);
+    const task = assignedTask(owner);
+    upstream.listIncomingContracts.mockResolvedValue([]);
+    upstream.listIncomingTasks.mockResolvedValue([{
+      ...task,
+      lotId: "lot-2",
+      contract: { id: "contract-1", eventId: "event-1", description: "See Schedule A" },
+    }]);
+    const [row] = await integration.listAuctioneerIncoming(true, owner);
+    expect(row.description).toBe("See Schedule A");
+    expect(upstream.getLot).not.toHaveBeenCalled();
     expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
   });
 

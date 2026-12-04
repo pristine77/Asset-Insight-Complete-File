@@ -142,6 +142,7 @@ export default function AuctioneerDeliveryDialog({
 
   const needsReconciliation = delivery?.state === "needs_reconciliation";
   const terminal = delivery?.state === "sent";
+  const proposalReceipt = terminal ? delivery.proposalReturn : undefined;
   const retrying = delivery?.state === "failed";
   const lotListingDelivery = isLotListingDelivery(delivery);
   /*
@@ -177,9 +178,11 @@ export default function AuctioneerDeliveryDialog({
       });
       onUpdated(updated);
       toast.success(
-        updated.state === "sent"
-          ? "Report sent to Auctioneer."
-          : "Auctioneer delivery queued."
+        updated.state !== "sent"
+          ? "Auctioneer delivery queued."
+          : updated.proposalReturn
+            ? "Report returned for Proposal review."
+            : "Report sent to Auctioneer."
       );
       onClose();
     } catch (sendError: unknown) {
@@ -223,7 +226,9 @@ export default function AuctioneerDeliveryDialog({
 
   const title = needsReconciliation
     ? "Reconcile Auctioneer lot"
-    : "Send to Auctioneer";
+    : proposalReceipt
+      ? "Proposal review receipt"
+      : "Send to Auctioneer";
 
   return (
     <dialog
@@ -293,11 +298,19 @@ export default function AuctioneerDeliveryDialog({
       <div className="app-dialog__body">
         <div style={{ display: "grid", gap: 16 }}>
           <p className="app-muted" style={{ margin: 0, fontSize: 13.5 }}>
-            Contract {delivery?.contractNo || "report"} will send{" "}
-            {lotListingDelivery
-              ? "final generated listing data and photos"
-              : "approved and released Asset Listing data and final report photos"}
-            . Generated report files remain in Asset Insight.
+            {proposalReceipt ? (
+              proposalReceipt.itemCount === 0
+                ? "Auctioneer confirmed the Proposal review delivery."
+                : `Auctioneer received ${proposalReceipt.itemCount} ${proposalReceipt.itemCount === 1 ? "item" : "items"} for Proposal review.`
+            ) : (
+              <>
+                Contract {delivery?.contractNo || "report"} will send{" "}
+                {lotListingDelivery
+                  ? "final generated listing data and photos"
+                  : "approved and released Asset Listing data and final report photos"}
+                . Generated report files remain in Asset Insight.
+              </>
+            )}
           </p>
 
           {delivery?.error ? (
@@ -313,7 +326,7 @@ export default function AuctioneerDeliveryDialog({
             </Notice>
           ) : null}
 
-          {needsReconciliation ? (
+          {proposalReceipt ? null : needsReconciliation ? (
             <>
               <Notice tone="warning">
                 Auctioneer may have created the Unknown Lot before the connection

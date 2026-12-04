@@ -88,20 +88,49 @@ beforeEach(async () => {
 });
 afterAll(async () => { const { waitForActivityDispatch } = await import("../src/service/reportActivityService.js"); await waitForActivityDispatch(); await mongoose.disconnect(); await mongo.stop(); vi.unstubAllEnvs(); });
 
-async function incoming(type = "asset") {
+async function incomingSubmission(type: string, clientSubmissionId = `incoming-${randomUUID()}`) {
   const work = await Work.create({ cycleKey: randomUUID(), activeContractKey: randomUUID(), assignmentUserId: owner._id, claimedBy: owner._id,
-    selectedReportType: type, clientSubmissionId: `incoming-${randomUUID()}`, kind: "unknown", status: "claimed",
+    selectedReportType: type, clientSubmissionId, kind: "unknown", status: "claimed",
     contract: { id: "contract-incoming", contractNo: "93530", eventId: "event-incoming", eventDate: "2026-10-08", customerName: "Frozen owner", description: "Frozen contract", location: "Regina" },
     snapshot: { contract: { id: "contract-incoming" }, event: { id: "event-incoming" }, lots: [], tasks: [], capturedAt: new Date() } });
   const payload = { details: { auctioneer_work_item_id: String(work._id), client_submission_id: work.clientSubmissionId, capture_id: randomUUID(), contract_no: "93530",
     location: "Regina", sales_date: "2026-10-08", valuation_methods: ["FML"], grouping_mode: "mixed", mixed_lots: [{ count: 1, extra_count: 0, mode: "single_lot", title: "Fixture", description: "Fixture capture" }] },
     files: [{ fileId: "photo-0", fieldname: "images", originalname: "photo-0.jpg", mimetype: "image/jpeg", size: 12, imageIndex: 0, lotIndex: 0, originalOrder: 0, role: "main" }] };
+  return { work, payload };
+}
+async function incoming(type = "asset") {
+  const { work, payload } = await incomingSubmission(type);
   const response = await request(app).post(`/session/${type}`).set(auth()).send(payload); expect(response.status, JSON.stringify(response.body)).toBe(201);
   session = await Session.findById(response.body.data.sessionId); token = (await issue()).body.data.token;
   return { work, payload };
 }
 const reserve = (work: any, extra: any = {}) => request(app).post(`/api/auctioneer/work-items/${work._id}/continue-upload`).set(auth()).send({ sessionId: String(session._id), ...extra });
 const acceptedContinue = (work: any, reportId: string) => request(app).post(`/api/auctioneer/work-items/${work._id}/continue`).set(auth()).send({ reportId });
+
+describe("Incoming submission identity", () => {
+  it.each(["asset", "lotListing"])("keeps a first %s upload tied to the exact Incoming claim across devices", async type => {
+    const { work, payload } = await incomingSubmission(type, `auctioneer2-${hash(type).slice(0, 40)}`);
+    const missingWorkItem = { ...payload.details, auctioneer_work_item_id: undefined };
+    const refused = await request(app).post(`/session/${type}`).set(auth()).send({ ...payload, details: missingWorkItem });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe("AUCTIONEER_WORK_ITEM_REQUIRED");
+    expect(await Session.exists({ clientSubmissionId: work.clientSubmissionId })).toBeNull();
+    expect(await Job.countDocuments()).toBe(0);
+    expect(mocks.sign).not.toHaveBeenCalled();
+
+    const created = await request(app).post(`/session/${type}`).set(auth()).send(payload);
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    session = await Session.findById(created.body.data.sessionId);
+    expect(session.details.auctioneer_work_item_id).toBe(String(work._id));
+    token = (await issue()).body.data.token;
+    const completed = await request(app).post(`${path()}/complete`).set(capability());
+    expect(completed.status, JSON.stringify(completed.body)).toBe(202);
+    expect(completed.body.reportId).toEqual(expect.any(String));
+    expect(String((await Work.findById(work._id)).linkedReportId)).toBe(completed.body.reportId);
+    const report = await (type === "asset" ? Asset : Lot).findById(completed.body.reportId);
+    expect(String(report.auctioneerWorkItem)).toBe(String(work._id));
+  });
+});
 
 describe.sequential("durable queued Incoming continuation", () => {
   it.each(["asset", "lotListing"])("reserves empty independent %s work before acceptance and converges with accepted Continue", async type => {

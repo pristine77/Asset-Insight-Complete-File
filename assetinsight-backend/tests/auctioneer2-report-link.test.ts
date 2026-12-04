@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyCanonicalAuctioneerDetails,
   AuctioneerReportContextError,
+  resolveAuctioneerReportContext,
 } from "../src/service/auctioneerReportLinkService.js";
 
 function workItem(kind: "scheduleA" | "unknown") {
@@ -29,6 +30,25 @@ function workItem(kind: "scheduleA" | "unknown") {
 }
 
 describe("Auctioneer 2.0 report submission authority", () => {
+  it.each(["client_submission_id", "progress_id", "progressId", "job_id"])(
+    "does not let %s create an ordinary report with an Incoming submission identity",
+    async (field) => {
+      await expect(resolveAuctioneerReportContext({
+        details: { [field]: `auctioneer2-${"a".repeat(40)}` },
+        userId: "68a12c24f3c7f07935f6d112",
+        reportType: "asset",
+      })).rejects.toMatchObject({ statusCode: 409, code: "AUCTIONEER_WORK_ITEM_REQUIRED" });
+    }
+  );
+
+  it("leaves ordinary submission IDs and legacy progress labels available", async () => {
+    await expect(resolveAuctioneerReportContext({
+      details: { client_submission_id: "ordinary-draft", progress_id: "auctioneer2-report-progress" },
+      userId: "68a12c24f3c7f07935f6d112",
+      reportType: "lotListing",
+    })).resolves.toBeNull();
+  });
+
   it("preserves a split identity while binding its parent to the canonical source", () => {
     const details = { mixed_lots: [
       { count: 2, source_key: "opaque-source-1" },

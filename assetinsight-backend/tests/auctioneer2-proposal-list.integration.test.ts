@@ -344,6 +344,7 @@ describe.sequential("A Proposal without a list returns all its lots for review (
     await linkedReport(claimed.workItemId, threeLots);
     const queued = await integration.queueAuctioneerDelivery(claimed.workItemId, ownerId, { destination: "LottingBoard" });
     expect(queued).toMatchObject({ canCompleteContract: true });
+    expect(queued).not.toHaveProperty("proposalReturn");
     await delivery.runAuctioneerDeliveryJob(claimed.workItemId);
 
     expect(upstream.submitLot).not.toHaveBeenCalled();
@@ -362,6 +363,14 @@ describe.sequential("A Proposal without a list returns all its lots for review (
     ]);
     expect(input.items.some((item: any) => "scheduleALineId" in item)).toBe(false);
     expect(work).toMatchObject({ status: "sent", delivery: { status: "sent", proposalReturn: { itemCount: 3 } } });
+    const receipt = { state: "sent", canCompleteContract: true,
+      proposalReturn: { itemCount: 3, remainsInAssetInsight: true, returnedAt: expect.any(Date) } };
+    const summary = await integration.getAuctioneerDeliverySummary(claimed.workItemId, ownerId);
+    expect(summary).toMatchObject(receipt);
+    expect(summary).not.toHaveProperty("proposalList");
+    expect(await integration.listAuctioneerDeliveries(ownerId)).toEqual([
+      expect.objectContaining(receipt),
+    ]);
   });
 
   it("closes the Proposal with Close my part once its lots are back", async () => {

@@ -148,7 +148,9 @@ function auctioneerDeliveryPresentation(
     sent: {
       // Say where the contract stands once a close has been confirmed: the
       // user's own part, or (when Auctioneer reported it) the whole contract.
-      label: delivery.contractClosedAt
+      label: delivery.proposalReturn
+        ? "Returned for Proposal review"
+        : delivery.contractClosedAt
         ? delivery.contractTaskCompleted ||
           delivery.contractCompletionScope === "contract"
           ? "Sent · contract complete"
@@ -1703,6 +1705,7 @@ export default function ReportsPage() {
       String(group.reportStatus || "").toLowerCase()
     );
     const delivery = group.auctioneerDelivery;
+    const proposalReceipt = delivery?.state === "sent" && Boolean(delivery.proposalReturn);
     const lotListingDelivery = Boolean(
       delivery &&
         (delivery.reportType === "lotListing" ||
@@ -1712,12 +1715,14 @@ export default function ReportsPage() {
       ? "final file generation"
       : "approval, release, and final file generation";
     const deliveryDisabled = Boolean(
-      delivery &&
+      delivery && !proposalReceipt &&
         (["not_ready", "queued", "sending", "sent"].includes(delivery.state) ||
           (delivery.state === "failed" && delivery.canSend === false))
     );
     const deliveryLabel =
-      delivery?.state === "failed"
+      proposalReceipt
+        ? "View receipt"
+        : delivery?.state === "failed"
         ? "Retry delivery"
         : delivery?.state === "needs_reconciliation"
           ? "Resolve"
@@ -1727,7 +1732,9 @@ export default function ReportsPage() {
               ? "Sending"
               : "Send";
     const deliveryTitle =
-      delivery?.state === "not_ready"
+      proposalReceipt
+        ? "View the Auctioneer Proposal review receipt"
+        : delivery?.state === "not_ready"
         ? `Available after ${deliveryReadinessRequirement}`
         : delivery?.state === "sent"
           ? "This report has been sent to Auctioneer"
