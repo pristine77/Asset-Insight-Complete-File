@@ -28,6 +28,11 @@ import AuctioneerWorkItem, {
   type AuctioneerReportType,
   type IAuctioneerWorkItem,
 } from "../models/auctioneerWorkItem.model.js";
+import {
+  AUCTIONEER_LOT_REASSIGNED,
+  auctioneerLotReassignedMessage,
+  findAuctioneerHandOverAwayFrom,
+} from "./auctioneerReassignmentService.js";
 
 export class AuctioneerReportContextError extends Error {
   readonly statusCode: number;
@@ -328,6 +333,16 @@ export async function resolveAuctioneerReportContext(input: {
     );
   }
   if (plainId(item.claimedBy) !== String(userId)) {
+    // Reassigned in Auctioneer 2.0 and handed on (owner, 2026-12-03): the
+    // phone shows this message as it is, so it says who has the lot now.
+    const handedOver = await findAuctioneerHandOverAwayFrom(String(userId), { workItemId: String(workItemId) });
+    if (handedOver) {
+      throw new AuctioneerReportContextError(
+        auctioneerLotReassignedMessage(handedOver.toUserName),
+        409,
+        AUCTIONEER_LOT_REASSIGNED
+      );
+    }
     throw new AuctioneerReportContextError(
       "This Auctioneer contract is claimed by another user.",
       403,

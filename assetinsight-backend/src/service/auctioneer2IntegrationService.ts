@@ -69,8 +69,16 @@ import {
   getLot,
   listIncomingContracts,
   listIncomingTasks,
+  listReassignedAwayTasks,
   returnProposalReviewItems,
 } from "./auctioneer2Client.js";
+import {
+  AUCTIONEER_LOT_REASSIGNED,
+  type AuctioneerHandOverCandidate,
+  auctioneerLotReassignedMessage,
+  findAuctioneerHandOverAwayFrom,
+  handOverReassignedAuctioneerLots,
+} from "./auctioneerReassignmentService.js";
 
 export class Auctioneer2ServiceError extends Error {
   readonly statusCode: number;
@@ -1313,6 +1321,82 @@ function buildIncomingCycles(source: IncomingSource): IncomingCycle[] {
   ];
 }
 
+/**
+ * Lots reassigned in Auctioneer 2.0: hand the claim, draft and photos to whoever
+ * has them now, BEFORE this read builds the list (owner, 2026-12-03;
+ * auctioneerReassignmentService.ts). Two sides, either of which may be first:
+ *   - the new holder's tasks name who each lot came from (`reassignedFrom`);
+ *     whoever still claims it hands it to them. This is the side that matters
+ *     when the first person is off sick and their phone is off.
+ *   - the first holder's own lots taken away (GET /tasks/reassigned), so their
+ *     copy closes and they are told even before the new holder looks.
+ * Never fails the read: an Auctioneer 2.0 without the endpoint, or a hand-over
+ * error, is logged and the list is built as before.
+ */
+const REASSIGNED_AWAY_POLL_MS = 2 * 60 * 1000;
+const reassignedAwayCheckedAt = new Map<string, number>();
+
+async function settleAuctioneerReassignments(userId: string, source: IncomingSource, force: boolean) {
+  const candidates: AuctioneerHandOverCandidate[] = [];
+  for (const raw of source.tasks) {
+    const from = nestedRecord(raw, ["reassignedFrom"]);
+    if (!from || !textValue(from, ["userId"])) continue;
+    const task = normalizeTask(raw);
+    if (!task.lotId || !task.contractId || !userIdsMatch(String(task.assignedUserId || ""), userId)) continue;
+    const at = new Date(String(firstValue(from, ["at"]) ?? ""));
+    candidates.push({
+      cycleKey: taskCycleKeyFor(task.contractId, { lotId: task.lotId, raw }),
+      contractId: task.contractId,
+      contractNo: task.contractNo,
+      lotId: task.lotId,
+      lotNumber: textValue(raw, ["lot.lotNumber", "lotNumber"]),
+      toUserId: userId,
+      reassignedAt: Number.isNaN(at.getTime()) ? undefined : at,
+      trigger: "new_holder",
+    });
+  }
+
+  // Only a user holding a claim that is still a draft has anything to hand
+  // over, so nobody else's poll costs Auctioneer 2.0 a request.
+  const userKey = userId.trim().toLowerCase();
+  const lastAway = reassignedAwayCheckedAt.get(userKey) ?? 0;
+  const due = force || Date.now() - lastAway >= REASSIGNED_AWAY_POLL_MS;
+  if (due && await AuctioneerWorkItem.exists({ claimedBy: userId, status: "claimed", linkedReportId: { $exists: false } })) {
+    reassignedAwayCheckedAt.set(userKey, Date.now());
+    try {
+      for (const lot of await listReassignedAwayTasks(userId)) {
+        const lotId = textValue(lot, ["lotId"]);
+        const contractId = textValue(lot, ["contractId"]);
+        const holder = textValue(lot, ["currentHolderId"]);
+        if (!lotId || !contractId || !holder || userIdsMatch(holder, userId)) continue;
+        const at = new Date(String(firstValue(lot, ["reassignedAt"]) ?? ""));
+        candidates.push({
+          cycleKey: taskCycleKeyFor(contractId, { lotId, raw: lot }),
+          contractId,
+          lotId,
+          lotNumber: textValue(lot, ["lotNumber"]),
+          toUserId: holder,
+          // The name Auctioneer gave applies only when the holder is who it named.
+          toUserName: userIdsMatch(String(textValue(lot, ["toUserId"]) || ""), holder) ? textValue(lot, ["toUserName"]) : undefined,
+          fromUserId: userId,
+          reassignedAt: Number.isNaN(at.getTime()) ? undefined : at,
+          trigger: "first_holder",
+        });
+      }
+    } catch (error) {
+      // Older Auctioneer 2.0 (no endpoint yet) or a passing outage: the new
+      // holder's side still hands the lot over.
+      if (!(error instanceof Auctioneer2ClientError)) throw error;
+      console.warn("[Auctioneer2] lots reassigned away could not be read", { code: error.code });
+    }
+  }
+  if (!candidates.length) return;
+  const { affectedUserIds } = await handOverReassignedAuctioneerLots(candidates);
+  for (const affected of affectedUserIds) {
+    if (!userIdsMatch(affected, userId)) clearAuctioneer2IncomingCacheForUser(affected);
+  }
+}
+
 export async function listAuctioneerIncoming(force: boolean, userId: string) {
   if (!userId || !Types.ObjectId.isValid(userId)) {
     throw new Auctioneer2ServiceError(
@@ -1322,6 +1406,11 @@ export async function listAuctioneerIncoming(force: boolean, userId: string) {
     );
   }
   const source = await loadIncomingSource(userId, force);
+  try {
+    await settleAuctioneerReassignments(userId, source, force);
+  } catch (error) {
+    console.error("[Auctioneer2] reassignment hand-over skipped for this read", { userId, error });
+  }
   const contracts = source.contracts.map(normalizeAuctioneer2Contract).filter((c): c is NormalizedContract => Boolean(c));
   const captureStates = await AuctioneerContractClose.find({ user: userId, contractId: { $in: contracts.map(c => c.id) } }).lean();
   const stateByContract = new Map(captureStates.map(state => [state.contractId, state]));
@@ -2907,6 +2996,12 @@ export async function resolveAuctioneerWorkItemForSubmission(input: {
     claimedBy: input.userId,
   });
   if (!workItem) {
+    // Reassigned in Auctioneer 2.0 and handed to someone else (owner,
+    // 2026-12-03): say so, in the owner's words, rather than "not found".
+    const handedOver = await findAuctioneerHandOverAwayFrom(input.userId, { workItemId: input.workItemId });
+    if (handedOver) {
+      throw new Auctioneer2ServiceError(auctioneerLotReassignedMessage(handedOver.toUserName), 409, AUCTIONEER_LOT_REASSIGNED);
+    }
     throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
   }
   if (workItem.selectedReportType !== input.reportType) {

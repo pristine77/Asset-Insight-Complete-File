@@ -79,6 +79,11 @@ import {
   resubmitLotListing,
   submitLotListingForApproval,
 } from "./lotListing.controller.js";
+import {
+  AUCTIONEER_LOT_REASSIGNED,
+  auctioneerLotReassignedMessage,
+  findAuctioneerHandOverAwayFrom,
+} from "../service/auctioneerReassignmentService.js";
 
 const MAX_DRAFT_JSON_BYTES = 2 * 1024 * 1024;
 
@@ -258,6 +263,22 @@ export const upsertReportDraft = async (req: AuthRequest, res: Response) => {
     }
     const clientDraftId = normalizeDraftClientId(rawClientDraftId);
     if (!clientDraftId) return res.status(400).json({ message: "clientDraftId is required" });
+    // An Auctioneer lot reassigned to someone else (owner, 2026-12-03): this
+    // draft and its photos were handed to them. Without this, the first
+    // phone's next autosave would find no draft of its own under this id and
+    // quietly make a second one. The app closes its copy on this code.
+    const auctioneerWorkItemId = formData && typeof formData === "object" ? (formData as any).auctioneerWorkItemId : undefined;
+    if (auctioneerWorkItemId) {
+      const handedOver = await findAuctioneerHandOverAwayFrom(String(req.userId), { workItemId: auctioneerWorkItemId });
+      if (handedOver) {
+        return res.status(409).json({
+          code: AUCTIONEER_LOT_REASSIGNED,
+          message: auctioneerLotReassignedMessage(handedOver.toUserName),
+          toUserName: handedOver.toUserName,
+          lotNumber: handedOver.lotNumber,
+        });
+      }
+    }
     const nextRevision = Math.max(0, Number(revision) || 0);
     const identity = { user: req.userId as any, type, clientDraftId };
     let existing: any = await ReportDraft.findOne(identity).select(

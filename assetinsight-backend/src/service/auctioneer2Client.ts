@@ -715,6 +715,26 @@ export async function listIncomingTasks(
   ]);
 }
 
+/**
+ * The lots Auctioneer 2.0 took from this user in the last month and has not
+ * given back (owner, 2026-12-03; Auctioneer's GET /tasks/reassigned). Each
+ * names the lot, its contract, when, and who holds it now
+ * (`currentHolderId`, null when nobody does). Read on the user's own Incoming
+ * poll so their lock and draft are handed on promptly
+ * (auctioneerReassignmentService.ts).
+ */
+export async function listReassignedAwayTasks(userId: string): Promise<Auctioneer2Record[]> {
+  const normalizedUserId = String(userId || "").trim();
+  if (!normalizedUserId) {
+    throw new Auctioneer2ClientError(
+      "An Asset Insight user is required to list lots reassigned away from them.",
+      { statusCode: 500, code: "auctioneer2_user_required" }
+    );
+  }
+  const query = new URLSearchParams({ userId: normalizedUserId });
+  return requireArray(await auctioneer2Request(`/tasks/reassigned?${query.toString()}`), ["lots", "items"]);
+}
+
 export async function listCompletedTasks(): Promise<Auctioneer2Record[]> {
   return requireArray(await auctioneer2Request("/tasks/completed"), [
     "tasks",
