@@ -277,6 +277,27 @@ function safeUpstreamValidation(
   }
 
   /*
+     SALVAGE APPRAISAL (owner 2026-12-03): a Salvage Appraisal "is never
+     signed and never becomes lots"; its finished report goes back as one PDF.
+     Auctioneer refuses a lot for one with SALVAGE_APPRAISAL_NO_LOTS, and the
+     report upload's own refusals are fixed sentences without customer data
+     (Auctioneer's server/externalSalvageApi.ts and salvageAppraisal.ts), so
+     each crosses as a stable code and a sentence the user can act on.
+  */
+  if (status === 409 && codes.has("SALVAGE_APPRAISAL_NO_LOTS")) {
+    return new Auctioneer2ClientError(
+      "SALVAGE_APPRAISAL_NO_LOTS: This contract is a Salvage Appraisal in Auctioneer 2.0 and takes no lots. Work it as a Salvage report from Incoming instead.",
+      { statusCode: 409, code: "SALVAGE_APPRAISAL_NO_LOTS", upstreamStatus: status }
+    );
+  }
+  if (status === 400) {
+    const salvage = SALVAGE_REPORT_REFUSALS.find(refusal => messages.some(message => refusal.pattern.test(message)));
+    if (salvage) {
+      return new Auctioneer2ClientError(salvage.text, { statusCode: 400, code: salvage.code, upstreamStatus: status });
+    }
+  }
+
+  /*
      Auctioneer 2.0 refuses new Proposal items once the office has approved
      the Proposal's Schedule A (externalApi.ts, code PROPOSAL_SCHEDULE_A_APPROVED).
      It reached the user as "rejected the request with status 409"; found
@@ -379,6 +400,25 @@ const AUCTIONEER_LOT_REFUSALS: ReadonlyArray<{ pattern: RegExp; code: string; te
     pattern: /^childCategory must be \d{1,4} characters or fewer\.$/,
     code: "CATEGORY_REJECTED",
     text: "CATEGORY_REJECTED: Auctioneer 2.0 did not accept the lot's category name. Contact support to review the category in the saved delivery before retrying.",
+  },
+];
+
+/* The Salvage report upload's fixed refusals (POST /salvage-appraisals/:id/report-pdf). */
+const SALVAGE_REPORT_REFUSALS: ReadonlyArray<{ pattern: RegExp; code: string; text: string }> = [
+  {
+    pattern: /^This contract is not a Salvage Appraisal\.$/,
+    code: "SALVAGE_APPRAISAL_TYPE_CHANGED",
+    text: "SALVAGE_APPRAISAL_TYPE_CHANGED: Auctioneer 2.0 says this contract is no longer a Salvage Appraisal. Ask the office to check the contract, then retry sending the report.",
+  },
+  {
+    pattern: /^This Salvage Appraisal was never pushed to Asset Insight\.$/,
+    code: "SALVAGE_APPRAISAL_NOT_PUSHED",
+    text: "SALVAGE_APPRAISAL_NOT_PUSHED: Auctioneer 2.0 has no push of this Salvage Appraisal to Asset Insight. Ask the office to push it to you again, then retry sending the report.",
+  },
+  {
+    pattern: /^(A Salvage report PDF file is required|The condition-report PDF exceeds|The uploaded condition report is not a valid PDF|The condition-report upload must use application\/pdf)/,
+    code: "SALVAGE_REPORT_PDF_REJECTED",
+    text: "SALVAGE_REPORT_PDF_REJECTED: Auctioneer 2.0 did not accept the Salvage report PDF. Regenerate the report's files, approve it again, then retry sending.",
   },
 ];
 
@@ -1042,6 +1082,218 @@ export function uploadConditionReportPdf(
     { method: "POST", body: form },
     { expectedStatuses: [200, 201] }
   );
+}
+
+/*
+   ── SALVAGE APPRAISALS (owner 2026-12-03) ─────────────────────────────────
+   "Auctioneer 2.0 has a new contract type, Salvage Appraisal ... This goes
+   straight to asset insight and when the user is completed, the pdf reports
+   comes back to the contract as others." A Salvage Appraisal is never signed
+   and never becomes lots, so Auctioneer lists it apart from GET /contracts and
+   takes its finished report as one PDF.
+*/
+
+/** One Schedule A item of a Salvage Appraisal. */
+export type Auctioneer2SalvageAppraisalItem = {
+  id: string;
+  itemNumber: number;
+  year: string | null;
+  make: string | null;
+  model: string | null;
+  serialNumber: string | null;
+  description: string | null;
+  hoursShowing: string | null;
+  odometerShowing: string | null;
+};
+
+/** One Salvage Appraisal pushed to an Asset Insight user. */
+export type Auctioneer2SalvageAppraisal = {
+  contractId: string;
+  contractNumber: string | null;
+  status: "assigned" | "completed";
+  description: string | null;
+  contractDate: string | null;
+  notes: string | null;
+  /** e.g. "Regina, Saskatchewan, Canada". */
+  taxJurisdiction: string | null;
+  currency: "CAD" | "USD";
+  sentAt: string | null;
+  sentBy: string | null;
+  customer: {
+    name: string;
+    company: string | null;
+    email: string | null;
+    phone: string | null;
+    address: string | null;
+  } | null;
+  event: { id: string; title: string | null; eventNumber: string | null; eventDate: string | null } | null;
+  items: Auctioneer2SalvageAppraisalItem[];
+};
+
+function salvageText(value: unknown, max = 2_000): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text ? text.slice(0, max) : null;
+}
+
+/** A row Asset Insight cannot work safely is dropped, never guessed at. */
+function normalizeSalvageAppraisal(record: Auctioneer2Record): Auctioneer2SalvageAppraisal | null {
+  const contractId = salvageText(record.contractId, 100);
+  if (!contractId) return null;
+  // Auctioneer names the type on every row; anything else is not this work.
+  const type = String(record.contractType ?? record.kind ?? "").replace(/[\s_-]+/g, "").toLowerCase();
+  if (type !== "salvageappraisal") return null;
+  const status = String(record.status ?? "").trim().toLowerCase();
+  if (status !== "assigned" && status !== "completed") return null;
+  const customer = isRecord(record.customer) ? record.customer : undefined;
+  const event = isRecord(record.event) ? record.event : undefined;
+  const items = (Array.isArray(record.items) ? record.items : [])
+    .filter(isRecord)
+    .map((item, index) => {
+      const itemNumber = Number(item.itemNumber);
+      return {
+        id: salvageText(item.id, 100) || "",
+        itemNumber: Number.isInteger(itemNumber) && itemNumber > 0 ? itemNumber : index + 1,
+        year: salvageText(item.year, 20),
+        make: salvageText(item.make, 200),
+        model: salvageText(item.model, 200),
+        serialNumber: salvageText(item.serialNumber, 200),
+        description: salvageText(item.description),
+        hoursShowing: salvageText(item.hoursShowing, 50),
+        odometerShowing: salvageText(item.odometerShowing, 50),
+      };
+    })
+    .filter(item => item.id);
+  const eventId = event ? salvageText(event.id, 100) : null;
+  return {
+    contractId,
+    contractNumber: salvageText(record.contractNumber, 60),
+    status,
+    description: salvageText(record.description),
+    contractDate: salvageText(record.contractDate, 40),
+    notes: salvageText(record.notes, 4_000),
+    taxJurisdiction: salvageText(record.taxJurisdiction, 200),
+    currency: String(record.currency ?? "").trim().toUpperCase() === "USD" ? "USD" : "CAD",
+    sentAt: salvageText(record.sentAt, 40),
+    sentBy: salvageText(record.sentBy, 200),
+    customer: customer
+      ? {
+          name: salvageText(customer.name, 200) || salvageText(customer.company, 200) || "",
+          company: salvageText(customer.company, 200),
+          email: salvageText(customer.email, 200),
+          phone: salvageText(customer.phone, 60),
+          address: salvageText(customer.address, 500),
+        }
+      : null,
+    event: event && eventId
+      ? {
+          id: eventId,
+          title: salvageText(event.title, 300),
+          eventNumber: salvageText(event.eventNumber, 60),
+          eventDate: salvageText(event.eventDate, 40),
+        }
+      : null,
+    items,
+  };
+}
+
+/**
+ * GET /salvage-appraisals?userId=…[&includeCompleted=true]: the Salvage
+ * Appraisals pushed to this user and not yet returned (with includeCompleted,
+ * also those returned in the last seven days).
+ */
+export async function listSalvageAppraisals(
+  userId: string,
+  options: { includeCompleted?: boolean } = {}
+): Promise<Auctioneer2SalvageAppraisal[]> {
+  const normalizedUserId = String(userId || "").trim();
+  if (!normalizedUserId) {
+    throw new Auctioneer2ClientError("An Asset Insight user is required to load Salvage Appraisals.", {
+      statusCode: 500,
+      code: "auctioneer2_user_required",
+    });
+  }
+  const query = new URLSearchParams({ userId: normalizedUserId });
+  if (options.includeCompleted) query.set("includeCompleted", "true");
+  const payload = await auctioneer2Request<unknown>(`/salvage-appraisals?${query.toString()}`, {}, { expectedStatuses: [200] });
+  if (!isRecord(payload) || payload.success !== true || !Array.isArray(payload.salvageAppraisals)) {
+    throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid Salvage Appraisal list.", {
+      statusCode: 502,
+      code: "auctioneer2_invalid_response",
+    });
+  }
+  const seen = new Set<string>();
+  const result: Auctioneer2SalvageAppraisal[] = [];
+  for (const record of payload.salvageAppraisals.filter(isRecord)) {
+    const appraisal = normalizeSalvageAppraisal(record);
+    // One push per contract is current; a repeat row is ignored, not merged.
+    if (!appraisal || seen.has(appraisal.contractId)) continue;
+    seen.add(appraisal.contractId);
+    result.push(appraisal);
+  }
+  return result;
+}
+
+export type Auctioneer2SalvageReportStored = {
+  folderFileId: string | null;
+  fileUrl: string | null;
+  alreadyStored: boolean;
+};
+
+/**
+ * POST /salvage-appraisals/:contractId/report-pdf (multipart field
+ * reportPdf). Auctioneer files the PDF in the contract's Folder and marks the
+ * push returned. The same bytes again answer 200 alreadyStored, so a retry
+ * after a lost response is harmless; that is why a network failure is
+ * reported as an ambiguous write the caller may simply repeat.
+ */
+export async function uploadSalvageAppraisalReportPdf(
+  contractId: string,
+  pdf: { bytes: Uint8Array; filename: string },
+  completedBy?: string
+): Promise<Auctioneer2SalvageReportStored> {
+  const normalizedContractId = String(contractId || "").trim();
+  if (!normalizedContractId) {
+    throw new Auctioneer2ClientError("A Salvage Appraisal contract is required to send its report.", {
+      statusCode: 500,
+      code: "auctioneer2_salvage_contract_required",
+    });
+  }
+  const form = new FormData();
+  form.append("reportPdf", new Blob([Uint8Array.from(pdf.bytes)], { type: "application/pdf" }), pdf.filename);
+  if (completedBy) form.append("completedBy", completedBy);
+  let response: unknown;
+  try {
+    response = await auctioneer2Request<unknown>(
+      `/salvage-appraisals/${encodeURIComponent(normalizedContractId)}/report-pdf`,
+      { method: "POST", body: form },
+      { expectedStatuses: [200, 201], ambiguousWriteOnNetworkFailure: true }
+    );
+  } catch (error) {
+    // Auctioneer answers 404 for a contract it no longer has. An Auctioneer
+    // without this route answers 404 as well; either way people must look.
+    if (error instanceof Auctioneer2ClientError && error.upstreamStatus === 404) {
+      throw new Auctioneer2ClientError(
+        "SALVAGE_APPRAISAL_NOT_FOUND: Auctioneer 2.0 could not find this Salvage Appraisal. Ask the office to check the contract still exists, then retry sending the report.",
+        { statusCode: 409, code: "SALVAGE_APPRAISAL_NOT_FOUND", upstreamStatus: 404 }
+      );
+    }
+    throw error;
+  }
+  if (!isRecord(response) || response.success !== true) {
+    throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid response while storing the Salvage report.", {
+      statusCode: 502,
+      code: "auctioneer2_invalid_response",
+      ambiguousWrite: true,
+    });
+  }
+  return {
+    folderFileId: salvageText(response.folderFileId, 100),
+    fileUrl: salvageText(response.fileUrl, 2_000),
+    alreadyStored: response.alreadyStored === true,
+  };
 }
 
 export function submitLot(body: Auctioneer2Record): Promise<Auctioneer2Record> {

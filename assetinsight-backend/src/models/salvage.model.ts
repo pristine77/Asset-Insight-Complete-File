@@ -94,6 +94,12 @@ export interface ISalvageReport extends Document {
   research_checkpoint?: Record<string, unknown>;
   research_requests?: Array<{ clientRequestId: string; baseRevision: number; jobId: string; requestedAt: Date }>;
   assessment_edit_history?: Array<Record<string, unknown>>;
+  /**
+   * The Auctioneer 2.0 Salvage Appraisal this report was made for (owner
+   * 2026-12-03): its approved PDF goes back to that contract. Absent on every
+   * report started from the dashboard.
+   */
+  auctioneerWorkItem?: mongoose.Types.ObjectId;
 }
 
 const SalvageReportSchema: Schema = new Schema(
@@ -261,9 +267,13 @@ const SalvageReportSchema: Schema = new Schema(
     // Uploaded documents printed as Appendix A, B, C (server-owned; salvageAppendixService.ts).
     appendices: { type: [Schema.Types.Mixed], default: undefined },
     appendices_version: { type: Number, default: 0 },
+    // Set once, when the report is created from an Incoming Salvage Appraisal.
+    auctioneerWorkItem: { type: Schema.Types.ObjectId, ref: "AuctioneerWorkItem", immutable: true },
   },
   { timestamps: true }
 );
+
+SalvageReportSchema.index({ auctioneerWorkItem: 1 }, { sparse: true });
 
 const SalvageReport = mongoose.model<ISalvageReport>(
   "SalvageReport",

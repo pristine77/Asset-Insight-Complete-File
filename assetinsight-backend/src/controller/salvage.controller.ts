@@ -7,10 +7,14 @@ import { cleanupReportJobSourceFiles } from "../utils/reportTempFiles.js";
 import { addSalvageAppendix, updateSalvageAppendices } from "../service/salvageAppendixService.js";
 import { acceptSalvageReport, ownedSalvageReport, requestSalvageGeneration, salvageRow, salvageRows,
   cancelSalvageProcessing, requestSalvageResearch, saveSalvagePreview, SalvageWorkflowError } from "../service/salvageWorkflowService.js";
+import { Auctioneer2ClientError } from "../service/auctioneer2Client.js";
+import { assertSalvageAppraisalWorkForReport, linkSalvageReportToWorkItem } from "../service/auctioneerSalvageAppraisalService.js";
 
 const userId = (req: AuthRequest) => String(req.userId || (req as any).user?._id || "");
 function failure(res: Response, error: unknown) {
   if (error instanceof SalvageWorkflowError) return res.status(error.status).json({ message: error.message, code: error.code });
+  // An Incoming Salvage Appraisal the report cannot be made for (owner 2026-12-03).
+  if (error instanceof Auctioneer2ClientError) return res.status(error.statusCode).json({ message: error.message, code: error.code });
   console.error("Salvage workflow request failed", error instanceof Error ? error.name : "UnknownError");
   return res.status(500).json({ message: "Unable to process the report. Please retry." });
 }
@@ -24,15 +28,36 @@ export const createSalvageReport = async (req: AuthRequest, res: Response) => {
   try {
     let details: unknown;
     try { details = JSON.parse(req.body.details || "{}"); } catch { throw new SalvageWorkflowError(400, "Report details must be valid JSON."); }
+    /*
+       Owner 2026-12-03: a Salvage Appraisal pushed from Auctioneer 2.0 is
+       worked here, and its approved PDF "comes back to the contract as
+       others". The form names its Incoming work item; the work item must be
+       this user's open Salvage Appraisal, checked before anything is stored.
+    */
+    const rawWorkItemId = (details as any)?.auctioneer_work_item_id;
+    if (rawWorkItemId !== undefined && rawWorkItemId !== null && rawWorkItemId !== "" &&
+      (typeof rawWorkItemId !== "string" || !/^[a-f\d]{24}$/i.test(rawWorkItemId))) {
+      throw new SalvageWorkflowError(400, "The Incoming work item is invalid. Reopen the Salvage Appraisal from Incoming.");
+    }
+    const workItemId = typeof rawWorkItemId === "string" && rawWorkItemId ? rawWorkItemId : undefined;
+    if (workItemId) await assertSalvageAppraisalWorkForReport(workItemId, userId(req), (details as any)?.client_submission_id);
     // Once persistence starts, an unknown write outcome may have committed the
     // durable outbox. Never remove its originals merely because the ACK was lost.
     cleanupSources = false;
-    const result = await acceptSalvageReport(userId(req), details, images, unitImages);
+    const result = await acceptSalvageReport(userId(req), details, images, unitImages,
+      workItemId ? { auctioneerWorkItem: workItemId } : {});
     cleanupSources = result.reused;
+    if (workItemId) {
+      // The report already names its work item, so a link lost here is
+      // repaired when the report is approved; the report itself is accepted.
+      await linkSalvageReportToWorkItem(workItemId, userId(req), String(result.report._id)).catch((error) => {
+        console.warn("Salvage report not yet linked to its Incoming work item", error instanceof Auctioneer2ClientError ? error.code : "unknown");
+      });
+    }
     return res.status(202).json({ message: "Report accepted. Review the preview when analysis is complete.",
       reportId: String(result.report._id), jobId: result.report.legacy_progress_id || result.report.job_id, phase: "processing" });
   } catch (error) {
-    if (error instanceof SalvageWorkflowError) cleanupSources = true;
+    if (error instanceof SalvageWorkflowError || error instanceof Auctioneer2ClientError) cleanupSources = true;
     return failure(res, error);
   }
   finally { if (cleanupSources) await cleanupReportJobSourceFiles([...images, ...unitImages]).catch(() => undefined); }

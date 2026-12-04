@@ -16,6 +16,7 @@ import AssetReport from "../models/asset.model.js";
 import { createLotPhotoResolver, firstReportImageManifest } from "../utils/lotPhotoOrder.js";
 import AuctioneerWorkItem, {
   type AuctioneerDeliveryDestination,
+  type AuctioneerLotReportType,
   type AuctioneerReportType,
   type IAuctioneerProposalItem,
   type IAuctioneerScheduleAChoice,
@@ -83,6 +84,16 @@ import {
   clearScheduleADescriptionCacheForTests,
   withScheduleADescriptions,
 } from "./auctioneerScheduleADescription.js";
+// Salvage Appraisals (owner 2026-12-03) are listed, claimed and opened by their own module.
+import {
+  SALVAGE_APPRAISAL_KIND,
+  claimSalvageAppraisal,
+  clearSalvageAppraisalCacheForTests,
+  clearSalvageAppraisalCacheForUser,
+  isKnownSalvageAppraisalCycle,
+  salvageAppraisalIncomingRows,
+  salvageAppraisalSetup,
+} from "./auctioneerSalvageAppraisalService.js";
 
 export class Auctioneer2ServiceError extends Error {
   readonly statusCode: number;
@@ -1019,6 +1030,7 @@ export function clearAuctioneer2IncomingCacheForTests() {
   reassignedAwayCheckedAt.clear();
   reassignedAwayUnavailableUntil = 0;
   clearScheduleADescriptionCacheForTests();
+  clearSalvageAppraisalCacheForTests();
 }
 
 /*
@@ -1125,6 +1137,7 @@ export function clearAuctioneer2IncomingCacheForUser(userId: string) {
   // The user's own Proposal lists: a not-found return or a delivery changes them.
   const listSuffix = `\u0000${userId.trim().toLowerCase()}`;
   for (const key of proposalListCaches.keys()) if (key.endsWith(listSuffix)) proposalListCaches.delete(key);
+  clearSalvageAppraisalCacheForUser(userId);
 }
 const clearAuctioneer2IncomingCache = clearAuctioneer2IncomingCacheForUser;
 
@@ -1440,6 +1453,9 @@ export async function listAuctioneerIncoming(
       "invalid_user"
     );
   }
+  // Read beside the ordinary contracts; it never rejects, so a Salvage
+  // Appraisal problem can never change or fail the rest of the list.
+  const salvageRowsRead = salvageAppraisalIncomingRows(userId, force);
   const source = await loadIncomingSource(userId, force);
   try {
     await settleAuctioneerReassignments(userId, source, force);
@@ -1484,6 +1500,8 @@ export async function listAuctioneerIncoming(
   }
   const workItems = await AuctioneerWorkItem.find({
     $or: workItemClauses,
+    // Salvage Appraisal work is listed by salvageAppraisalIncomingRows.
+    kind: { $ne: SALVAGE_APPRAISAL_KIND },
   })
     .populate("claimedBy", "username email")
     .lean();
@@ -1709,7 +1727,8 @@ export async function listAuctioneerIncoming(
     source.proposalLists?.has(contract.id) && !stateByContract.has(contract.id) && !completedIds.has(contract.id));
   const proposalListRows = (await availableProposalListCycles(listContracts, source.proposalLists, userId))
     .map(({ row }) => row);
-  const listed = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows, ...frozenRows, ...completedRows];
+  const salvageRows = await salvageRowsRead;
+  const listed = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows, ...frozenRows, ...completedRows, ...salvageRows];
   // "See Schedule A" shows the contract's Schedule A items (owner 2026-12-03;
   // auctioneerScheduleADescription.ts). Display only, best effort.
   return options.describeScheduleA === false
@@ -2274,6 +2293,9 @@ export async function claimAuctioneerIncoming(
   userId: string,
   reportType: AuctioneerReportType
 ) {
+  // Owner 2026-12-03: a Salvage Appraisal is only ever worked as a Salvage
+  // report, and only a Salvage Appraisal is claimed with "salvage".
+  if (reportType === "salvage") return claimSalvageAppraisal(cycleKey, userId);
   if (!["asset", "lotListing"].includes(reportType)) {
     throw new Auctioneer2ServiceError(
       "Report type must be asset or lotListing.",
@@ -2364,6 +2386,15 @@ export async function claimAuctioneerIncoming(
   }
   const cycle = findIncomingCycle(source, cycleKey);
   if (!cycle) {
+    // An app that does not know Salvage Appraisals offers Asset or Lot
+    // listing for one; say what to do instead of "no longer available".
+    if (existing?.kind === SALVAGE_APPRAISAL_KIND || isKnownSalvageAppraisalCycle(cycleKey, userId)) {
+      throw new Auctioneer2ServiceError(
+        "This is a Salvage Appraisal. It is worked as a Salvage report: open Incoming in Asset Insight on the web and claim it with Salvage.",
+        409,
+        "auctioneer_salvage_report_required"
+      );
+    }
     throw new Auctioneer2ServiceError(
       "This incoming contract is no longer available.",
       404,
@@ -2899,6 +2930,9 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
   if (!workItem) {
     throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
   }
+  // Owner 2026-12-03: a Salvage Appraisal opens the Salvage form, with the
+  // contract's customer and Schedule A items; it has no lots or choices.
+  if (workItem.kind === SALVAGE_APPRAISAL_KIND) return salvageAppraisalSetup(workItem);
   // Owner 2026-10-28: read afresh on every open, because the office may have
   // ticked "Several lots" since the work item was created.
   const scheduleAChoices = await refreshScheduleAChoices(workItem);
@@ -3095,7 +3129,7 @@ export async function linkAuctioneerWorkItemToReport(input: {
     {
       $set: {
         linkedReportId: new Types.ObjectId(input.reportId),
-        linkedReportModel: input.reportType === "asset" ? "AssetReport" : "LotListing",
+        linkedReportModel: input.reportType === "asset" ? "AssetReport" : input.reportType === "salvage" ? "SalvageReport" : "LotListing",
         status: "report_created",
       },
     },
@@ -3116,6 +3150,8 @@ async function loadLinkedReport(workItem: {
   selectedReportType: AuctioneerReportType;
 }) {
   if (!workItem.linkedReportId) return null;
+  // A Salvage report is never a lot delivery; it returns as one PDF on approval.
+  if (workItem.selectedReportType === "salvage") return null;
   return workItem.selectedReportType === "asset"
     ? AssetReport.findById(workItem.linkedReportId).select("+youtube_submission").lean()
     : LotListing.findById(workItem.linkedReportId).select("+youtube_submission").lean();
@@ -3260,6 +3296,8 @@ export async function listAuctioneerDeliveries(userId: string) {
   const workItems = await AuctioneerWorkItem.find({
     claimedBy: userId,
     linkedReportId: { $exists: true },
+    // A Salvage Appraisal's report returns itself on approval (owner 2026-12-03).
+    selectedReportType: { $ne: "salvage" },
   })
     .sort({ updatedAt: -1 })
     .lean();
@@ -3284,7 +3322,7 @@ export async function getAuctioneerDeliverySummary(workItemId: string, userId: s
     _id: workItemId,
     claimedBy: userId,
   });
-  if (!workItem || !workItem.linkedReportId) {
+  if (!workItem || !workItem.linkedReportId || workItem.selectedReportType === "salvage") {
     throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
   }
   const [report, captureState] = await Promise.all([
@@ -3338,8 +3376,15 @@ export async function queueAuctioneerDelivery(
   if (!Types.ObjectId.isValid(workItemId)) {
     throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
   }
-  const work = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId }).select("contract.id").lean();
+  const work = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId }).select("contract.id selectedReportType").lean();
   if (!work) throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
+  if (work.selectedReportType === "salvage") {
+    throw new Auctioneer2ServiceError(
+      "A Salvage Appraisal's report goes back to Auctioneer 2.0 by itself once it is approved. If it failed, use Retry in Incoming.",
+      409,
+      "auctioneer_salvage_returns_on_approval"
+    );
+  }
   return withAuctioneerContractOperation(work.contract.id, userId, (lease) =>
     queueAuctioneerDeliveryLocked(workItemId, userId, input, lease));
 }
@@ -3481,7 +3526,8 @@ async function queueAuctioneerDeliveryLocked(
         photoOrderVersion: 2,
         photoUrlsByLot: (Array.isArray(previewData.lots) ? previewData.lots : []).map((lot: any) => resolvePhotos(lot).map((photo) => photo.url)),
         videoOrderVersion: 1,
-        ...await buildAuctioneerVideoManifest(report, initial.selectedReportType, Array.isArray(previewData.lots) ? previewData.lots : []),
+        // queueAuctioneerDelivery refused a Salvage Appraisal before this point.
+        ...await buildAuctioneerVideoManifest(report, initial.selectedReportType as AuctioneerLotReportType, Array.isArray(previewData.lots) ? previewData.lots : []),
         destination: validated.destination,
         opTaskDescription: validated.opTaskDescription || "",
         completeContract,
@@ -3835,7 +3881,7 @@ export async function refreshAuctioneerDeliveryReadinessForReport(
 ): Promise<void> {
   if (!Types.ObjectId.isValid(reportId)) return;
   const workItem = await AuctioneerWorkItem.findOne({ linkedReportId: reportId });
-  if (!workItem || !["not_ready", "ready"].includes(workItem.delivery.status)) return;
+  if (!workItem || workItem.selectedReportType === "salvage" || !["not_ready", "ready"].includes(workItem.delivery.status)) return;
   const report = (await loadLinkedReport(workItem)) as Record<string, any> | null;
   const readiness = linkedReportEligibility(workItem.selectedReportType, report);
   await AuctioneerWorkItem.updateOne(

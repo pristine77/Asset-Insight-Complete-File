@@ -220,7 +220,9 @@ export async function dispatchSalvage(reportId: string, token?: string) {
   // Acceptance is the persisted outbox, not this best-effort dispatch. Workers recover it after restart.
   try { await ensureReportJobOutbox("salvage", reportId, token); } catch { console.warn("Salvage job dispatch deferred to durable outbox sweep", reportId); }
 }
-export async function acceptSalvageReport(userId: string, raw: any, images: Express.Multer.File[], unitImages: Express.Multer.File[] = []): Promise<{ report: any; reused: boolean }> {
+export async function acceptSalvageReport(userId: string, raw: any, images: Express.Multer.File[], unitImages: Express.Multer.File[] = [],
+  // An Incoming Salvage Appraisal's work item (owner 2026-12-03), checked by the caller.
+  options: { auctioneerWorkItem?: string } = {}): Promise<{ report: any; reused: boolean }> {
   if (images.length > 50) throw new SalvageWorkflowError(400, "Salvage reports support at most 50 photos.");
   // Units 2 onward (owner, 2026-11-01): their photos follow in unit order; each
   // unit says how many are its own. Photos and research stay server-owned.
@@ -258,6 +260,7 @@ export async function acceptSalvageReport(userId: string, raw: any, images: Expr
   const report = new SalvageReport({ ...details, _id: id, user: userId, workflow_version: 1, status: "processing", revision: 0,
     source_files: serializeMulterFiles(images), submission_fingerprint: fingerprint, client_submission_id: clientId,
     ...(unitImages.length ? { unit_source_files: salvageUnitSourceFiles(details.additional_units || [], unitImages) } : {}),
+    ...(options.auctioneerWorkItem ? { auctioneerWorkItem: options.auctioneerWorkItem } : {}),
     legacy_progress_id: legacyProgressId,
     imageUrls: [], job_id: jobId, job_status: "queued", generation_kind: "preview", queued_at: new Date(),
     report_job_outbox: outbox(id, jobId, "preview", 0) });

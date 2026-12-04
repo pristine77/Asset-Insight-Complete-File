@@ -8,6 +8,7 @@ import mongoose from "mongoose";
 import AssetReport from "../models/asset.model.js";
 import AuctioneerWorkItem, {
   type AuctioneerDeliveryDestination,
+  type AuctioneerLotReportType,
   type IAuctioneerDeliveryLotCheckpoint,
   type IAuctioneerSourceLot,
   type IAuctioneerWorkItem,
@@ -1046,7 +1047,8 @@ async function uploadApprovedVideo(input: {
   catch { throw new AuctioneerDeliveryError("The saved lot video manifest is invalid. Ask support to review this delivery before retrying."); }
   if (!url) return;
   const receiptId = manifest.videoReceiptIdsByLot?.[lotIndex];
-  if (receiptId) await assertAuctioneerVideoReceipt(report, workItem.selectedReportType, receiptId, url);
+  // A Salvage Appraisal is never queued as a lot delivery (queueAuctioneerDelivery refuses it).
+  if (receiptId) await assertAuctioneerVideoReceipt(report, workItem.selectedReportType as AuctioneerLotReportType, receiptId, url);
   checkpoint.step = "setting_video";
   await persistDelivery(workItem);
   // Photos are checkpointed separately; same-link retries are idempotent upstream.

@@ -32,6 +32,8 @@ const upstream = vi.hoisted(() => ({
 vi.mock("../src/service/auctioneer2Client.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/service/auctioneer2Client.js")>(),
   ...upstream,
+  // Incoming also reads Salvage Appraisals (2026-12-03); none here.
+  listSalvageAppraisals: async () => [],
 }));
 vi.mock("../src/service/auctioneer2PhotoService.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/service/auctioneer2PhotoService.js")>(),

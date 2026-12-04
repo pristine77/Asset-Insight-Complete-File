@@ -717,7 +717,7 @@ export async function releaseReportGroupById(id: string, user: any, options: { i
   if (!canReleaseReport(pdf, user, options.isAdmin)) {
     throw Object.assign(new Error(releaseDeniedMessage()), { statusCode: 403 });
   }
-  await assertCurrentSalvagePdfArtifact(pdf);
+  const salvageParent = await assertCurrentSalvagePdfArtifact(pdf);
   const filter = pdfReportSiblingFilter(pdf);
   const siblings = await PdfReport.find(filter)
     .select("approvalStatus release_assigned_to")
@@ -739,6 +739,14 @@ export async function releaseReportGroupById(id: string, user: any, options: { i
       released_at: now,
     },
   });
+  // A Salvage Appraisal's PDF goes back to its Auctioneer contract once
+  // released (owner 2026-12-03). Imported here, when needed, because that
+  // module reads this one's release checks.
+  if (salvageParent) {
+    await import("./auctioneerSalvageAppraisalService.js")
+      .then(({ queueSalvageAppraisalReturnForReport }) => queueSalvageAppraisalReturnForReport(String(salvageParent._id)))
+      .catch(() => undefined);
+  }
   await notifyReportReleased(pdf, (pdf as any).reportType || "Report");
   return { reportType: (pdf as any).reportType || "Report", id: String((pdf as any).report || pdf._id), released_at: now };
 }

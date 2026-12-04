@@ -112,6 +112,8 @@ export const PAGE_TITLES: Record<string, string> = {
   "/notifications": "Notifications",
   "/create/asset": "Asset Report",
   "/create/lot-listing": "Lot Listing",
+  // A Salvage Appraisal from Auctioneer 2.0, opened from Incoming (owner 2026-12-03).
+  "/create/salvage": "Salvage Report",
   "/salvage/status": "Salvage progress",
   "/salvage/preview": "Salvage preview",
 };

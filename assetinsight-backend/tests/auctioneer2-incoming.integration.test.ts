@@ -36,6 +36,8 @@ vi.mock("../src/service/auctioneer2Client.js", async (importOriginal) => {
     getContractLots: upstream.getContractLots,
     getLot: upstream.getLot,
     getContractScheduleAItems: upstream.getContractScheduleAItems,
+    // Incoming also reads Salvage Appraisals (2026-12-03); none here.
+    listSalvageAppraisals: async () => [],
   };
 });
 

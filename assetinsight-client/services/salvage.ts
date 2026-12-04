@@ -72,6 +72,22 @@ export type SalvageDetails = SalvageUnitFields & {
   // Background progress id (optional, server will use it if provided)
   progress_id?: string;
   client_submission_id?: string;
+  /*
+     Unit 1's identity. The server already takes these at create (its editable
+     fields); the form sets them only when it is opened from an Auctioneer 2.0
+     Salvage Appraisal (owner 2026-12-03), whose Schedule A items name them.
+  */
+  item_type?: string;
+  year?: string;
+  make?: string;
+  item_model?: string;
+  vin?: string;
+  /**
+   * The Incoming work item this report is made for: a Salvage Appraisal pushed
+   * from Auctioneer 2.0 (owner 2026-12-03). The server checks it is this user's
+   * and returns the approved PDF to that contract. Not stored in the report.
+   */
+  auctioneer_work_item_id?: string;
   /**
    * Damage the appraiser looped on photos (owner, 2026-11-01): per photo, by its
    * position in the uploaded list, each loop's points as fractions of the photo.

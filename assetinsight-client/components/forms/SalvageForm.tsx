@@ -10,20 +10,42 @@ import ImageAnnotatorModal, { type AnnotatorAction, type DamageLoop } from "./sa
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import CollapsibleSection from "./real-estate/CollapsibleSection";
 import { FIELD_CLASS } from "./real-estate/Field";
-import SalvageUnitsEditor, { salvageUnitPayload, type SalvageUnitDraft } from "./salvage/SalvageUnitsEditor";
+import SalvageUnitsEditor, { newSalvageUnitDraft, salvageUnitPayload, type SalvageUnitDraft } from "./salvage/SalvageUnitsEditor";
 import { ClipboardList, Layers } from "lucide-react";
+import type { AuctioneerWorkItemSetup } from "@/services/auctioneer";
+import { auctioneerSalvagePrefill, SALVAGE_REPORT_MAX_UNITS } from "./salvage/auctioneerSalvagePrefill";
+
+type UnitOneField = readonly [keyof SalvageDetails, string, string];
 
 /* Unit 1's details as the company's appraisal reports print them (owner, 2026-11-01). */
 const UNIT_ONE_FIELDS = [
   ["unit_label", "Unit name", "Heavy Truck #807"], ["licence_plate", "Licence plate", ""], ["limit_of_insurance", "Limit of insurance", "$85,240.00"],
   ["coverage", "Coverage", "Collision"], ["deductible", "Deductible", "$1,000.00"], ["hours", "Hour / kilometre reading", ""],
-] as const;
+] as const satisfies readonly UnitOneField[];
+
+/*
+   Unit 1's identity, shown only on a Salvage Appraisal from Auctioneer 2.0
+   (owner 2026-12-03): its first Schedule A item names them, so they are
+   filled in and can be corrected, and the analysis takes them as supplied
+   facts. Every other Salvage report reads them from the photos, as before.
+*/
+const UNIT_ONE_IDENTITY_FIELDS = [
+  ["item_type", "Type", ""], ["year", "Year", ""], ["make", "Make", ""], ["item_model", "Model", ""], ["vin", "VIN / serial number", ""],
+] as const satisfies readonly UnitOneField[];
 
 type Props = {
   onSuccess?: (message?: string) => void;
   onCancel?: () => void;
   onSubmittingChange?: (submitting: boolean) => void;
   onReportAccepted?: (reportId: string) => void;
+  /**
+   * The Incoming work item of a Salvage Appraisal pushed from Auctioneer 2.0
+   * (owner 2026-12-03). The form starts from the contract, submits under the
+   * work item's own submission id (one report per work item, so a retried
+   * upload is the same report) and names the work item, so the approved PDF
+   * goes back to the contract.
+   */
+  auctioneer?: AuctioneerWorkItemSetup;
 };
 
 const isoDate = (d: Date) => d.toISOString().slice(0, 10);
@@ -58,10 +80,12 @@ function SalvageField({ id, label, span, children }: { id: string; label: string
   );
 }
 
-export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, onReportAccepted }: Props) {
+export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, onReportAccepted, auctioneer }: Props) {
   const { user } = useAuthContext();
+  // Read once: the form owns its values after it opens.
+  const [prefill] = useState(() => auctioneerSalvagePrefill(auctioneer));
 
-  const [details, setDetails] = useState<SalvageDetails>({
+  const [details, setDetails] = useState<SalvageDetails>(() => ({
     report_date: isoDate(new Date()),
     file_number: "",
     date_received: isoDate(new Date()),
@@ -88,9 +112,16 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
     deductible: "",
     hours: "",
     pre_existing_damage: "",
-  });
+    // A Salvage Appraisal's contract and first Schedule A item (owner 2026-12-03).
+    ...(prefill?.details || {}),
+  }));
   // Units 2 onward, each with its own photos (owner, 2026-11-01: several units per report).
-  const [units, setUnits] = useState<SalvageUnitDraft[]>([]);
+  // A Salvage Appraisal starts with one per further Schedule A item (owner 2026-12-03).
+  const [units, setUnits] = useState<SalvageUnitDraft[]>(() => (prefill?.units || []).map((fields) => {
+    const draft = newSalvageUnitDraft();
+    return { ...draft, fields: { ...draft.fields, ...fields } };
+  }));
+  const unitOneFields: readonly UnitOneField[] = prefill ? [...UNIT_ONE_IDENTITY_FIELDS, ...UNIT_ONE_FIELDS] : UNIT_ONE_FIELDS;
 
   const [images, setImages] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
@@ -252,7 +283,9 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       setUploadProgress(0);
       setError(null);
 
-      submissionIdRef.current ||= crypto.randomUUID();
+      // A Salvage Appraisal's report is always its work item's one report
+      // (owner 2026-12-03): the server checks this id against the work item.
+      submissionIdRef.current ||= (prefill && auctioneer?.clientSubmissionId) || crypto.randomUUID();
       const damageMarks = images.flatMap((_, photoIndex) => {
         const loops = photoEdits[photoIndex]?.damageLoops || [];
         return loops.length ? [{ photoIndex, loops }] : [];
@@ -261,6 +294,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
         ...details,
         currency: "CAD",
         client_submission_id: submissionIdRef.current,
+        ...(prefill && auctioneer ? { auctioneer_work_item_id: auctioneer.workItemId } : {}),
         ...(damageMarks.length ? { damage_marks: damageMarks } : {}),
         report_date: details.report_date,
         date_received: details.date_received,
@@ -359,6 +393,29 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
             {error}
           </div>
         )}
+
+        {prefill ? (
+          <section className="rounded-lg border border-[var(--app-info-border,var(--app-border))] bg-[var(--app-info-soft)] px-3 py-2.5" aria-labelledby="salvage-auctioneer-heading">
+            <h2 id="salvage-auctioneer-heading" className="text-sm font-semibold text-[var(--app-text)]">
+              From Auctioneer 2.0{prefill.contractNo ? ` · Salvage Appraisal ${prefill.contractNo}` : " · Salvage Appraisal"}
+            </h2>
+            <p className="mt-1 text-sm text-[var(--app-text-muted)]">
+              {prefill.customerLabel ? `Prepared for ${prefill.customerLabel}${prefill.customerContact ? ` (${prefill.customerContact})` : ""}. ` : ""}
+              {prefill.itemCount
+                ? `${Math.min(prefill.itemCount, SALVAGE_REPORT_MAX_UNITS)} Schedule A item${Math.min(prefill.itemCount, SALVAGE_REPORT_MAX_UNITS) === 1 ? " is" : "s are"} filled in as units. `
+                : ""}
+              Enter the claim number, policy number, adjuster and insured. Once the report is approved, its PDF goes back to this contract in Auctioneer 2.0.
+            </p>
+            {prefill.itemsNotAdded ? (
+              <p className="mt-1 text-sm font-semibold text-[var(--app-text)]">
+                A report holds {SALVAGE_REPORT_MAX_UNITS} units, so the last {prefill.itemsNotAdded} Schedule A item{prefill.itemsNotAdded === 1 ? " was" : "s were"} not added. Note {prefill.itemsNotAdded === 1 ? "it" : "them"} in the comments.
+              </p>
+            ) : null}
+            {prefill.currency === "USD" ? (
+              <p className="mt-1 text-sm text-[var(--app-text-muted)]">Auctioneer 2.0 lists this contract in US dollars; the Salvage assessment is in Canadian dollars.</p>
+            ) : null}
+          </section>
+        ) : null}
 
         <CollapsibleSection step={1} title="Claim and report details" description="The file and claim this report is for, and its dates." icon={<FileText />}>
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
@@ -486,7 +543,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
 
         <CollapsibleSection step={3} title="Unit details" description="As the appraisal report prints them for this unit. Leave anything that does not apply blank; it prints as N/A." icon={<ClipboardList />} optional>
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
-            {UNIT_ONE_FIELDS.map(([key, label, placeholder]) => (
+            {unitOneFields.map(([key, label, placeholder]) => (
               <SalvageField key={key} id={`salvage-${key}`} label={label}>
                 <input id={`salvage-${key}`} className={FIELD_CLASS} value={String(details[key] ?? "")} placeholder={placeholder || undefined} onChange={(e) => handleChange(key, e.target.value)} />
               </SalvageField>

@@ -1,8 +1,15 @@
 import mongoose, { Document, Schema, Types } from "mongoose";
 import { reportActivityPlugin } from "../utils/reportActivityPlugin.js";
 
-export type AuctioneerReportType = "asset" | "lotListing";
-export type AuctioneerWorkItemKind = "scheduleA" | "unknown";
+/*
+   "salvage" and "salvageAppraisal" (owner 2026-12-03): an Auctioneer 2.0
+   Salvage Appraisal is worked as a Salvage report and never becomes lots. Its
+   work item returns one PDF (salvageReturn below) instead of a lot delivery.
+*/
+export type AuctioneerReportType = "asset" | "lotListing" | "salvage";
+export type AuctioneerWorkItemKind = "scheduleA" | "unknown" | "salvageAppraisal";
+/** The report types that become lots; only these reach a lot delivery or upload session. */
+export type AuctioneerLotReportType = Exclude<AuctioneerReportType, "salvage">;
 export type AuctioneerWorkItemStatus =
   | "claimed"
   | "report_created"
@@ -191,6 +198,51 @@ export interface IAuctioneerDelivery {
   };
 }
 
+/**
+ * A Salvage Appraisal as Auctioneer pushed it (owner 2026-12-03), kept
+ * unchanged with the work item so the form can be prefilled from it later.
+ */
+export interface IAuctioneerSalvageAppraisalSnapshot {
+  contractNumber: string | null;
+  description: string | null;
+  contractDate: string | null;
+  notes: string | null;
+  taxJurisdiction: string | null;
+  currency: "CAD" | "USD";
+  sentAt: string | null;
+  sentBy: string | null;
+  customer: Record<string, unknown> | null;
+  event: Record<string, unknown> | null;
+  items: Array<Record<string, unknown>>;
+}
+
+/**
+ * The approved Salvage report's PDF on its way back to the contract (owner
+ * 2026-12-03: "when the user is completed, the pdf reports comes back to the
+ * contract as others"). One row per work item; a newer approved generation
+ * replaces it and is sent again. Auctioneer files the same bytes once, so
+ * resending after a lost answer is harmless.
+ */
+export type AuctioneerSalvageReturnStatus = "pending" | "sending" | "failed" | "sent";
+export interface IAuctioneerSalvageReturn {
+  status: AuctioneerSalvageReturnStatus;
+  reportId: Types.ObjectId;
+  artifactGeneration?: string;
+  attempts: number;
+  queuedAt?: Date;
+  lastAttemptAt?: Date;
+  leaseUntil?: Date;
+  leaseToken?: string;
+  lastError?: string;
+  failedAt?: Date;
+  sha256?: string;
+  filename?: string;
+  folderFileId?: string;
+  fileUrl?: string;
+  alreadyStored?: boolean;
+  sentAt?: Date;
+}
+
 export interface IAuctioneerWorkItem extends Document {
   source: "auctioneer2";
   cycleKey: string;
@@ -222,7 +274,7 @@ export interface IAuctioneerWorkItem extends Document {
   clientSubmissionId: string;
   continuationOfWorkItemId?: Types.ObjectId;
   queuedContinuation?: Record<string, any>;
-  linkedReportModel?: "AssetReport" | "LotListing";
+  linkedReportModel?: "AssetReport" | "LotListing" | "SalvageReport";
   linkedReportId?: Types.ObjectId;
   eventIdentityRecovery?: { eventId: string; source: "saved_snapshot" | "assigned_contract" | "contract_lots"; resolvedAt: Date };
   /**
@@ -248,6 +300,10 @@ export interface IAuctioneerWorkItem extends Document {
   proposalCapturedLineIds?: string[];
   /** Listed items this work item returned to Auctioneer as not found. */
   proposalNotFound?: IAuctioneerProposalNotFound[];
+  /** Present only on a Salvage Appraisal: what Auctioneer sent with the push. */
+  salvageAppraisal?: IAuctioneerSalvageAppraisalSnapshot;
+  /** Present only on a Salvage Appraisal once its report is approved. */
+  salvageReturn?: IAuctioneerSalvageReturn;
   status: AuctioneerWorkItemStatus;
   delivery: IAuctioneerDelivery;
   createdAt: Date;
@@ -393,6 +449,28 @@ const ContractCloseSchema = new Schema<IAuctioneerContractClose>(
   { _id: false }
 );
 
+const SalvageReturnSchema = new Schema<IAuctioneerSalvageReturn>(
+  {
+    status: { type: String, enum: ["pending", "sending", "failed", "sent"], required: true },
+    reportId: { type: Schema.Types.ObjectId, required: true },
+    artifactGeneration: { type: String },
+    attempts: { type: Number, default: 0 },
+    queuedAt: { type: Date },
+    lastAttemptAt: { type: Date },
+    leaseUntil: { type: Date },
+    leaseToken: { type: String },
+    lastError: { type: String },
+    failedAt: { type: Date },
+    sha256: { type: String },
+    filename: { type: String },
+    folderFileId: { type: String },
+    fileUrl: { type: String },
+    alreadyStored: { type: Boolean },
+    sentAt: { type: Date },
+  },
+  { _id: false }
+);
+
 const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
   {
     source: {
@@ -416,7 +494,7 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
     },
     kind: {
       type: String,
-      enum: ["scheduleA", "unknown"],
+      enum: ["scheduleA", "unknown", "salvageAppraisal"],
       required: true,
       immutable: true,
     },
@@ -450,7 +528,7 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
     auctioneerReassignedAt: { type: Date },
     selectedReportType: {
       type: String,
-      enum: ["asset", "lotListing"],
+      enum: ["asset", "lotListing", "salvage"],
       required: true,
       immutable: true,
     },
@@ -467,13 +545,16 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
       index: true,
     },
     queuedContinuation: { type: Schema.Types.Mixed, select: false },
-    linkedReportModel: { type: String, enum: ["AssetReport", "LotListing"] },
+    linkedReportModel: { type: String, enum: ["AssetReport", "LotListing", "SalvageReport"] },
     linkedReportId: { type: Schema.Types.ObjectId },
     scheduleAChoices: { type: [ScheduleAChoiceSchema], default: undefined },
     // No defaults: absence is what marks an ordinary (non-list) work item.
     proposalList: { type: ProposalListSchema, default: undefined },
     proposalCapturedLineIds: { type: [String], default: undefined },
     proposalNotFound: { type: [ProposalNotFoundSchema], default: undefined },
+    // Salvage Appraisal only (owner 2026-12-03); absent on every other work item.
+    salvageAppraisal: { type: Schema.Types.Mixed, default: undefined, immutable: true },
+    salvageReturn: { type: SalvageReturnSchema, default: undefined },
     status: {
       type: String,
       enum: ["claimed", "report_created", "abandoned", "sent"],

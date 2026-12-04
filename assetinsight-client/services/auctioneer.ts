@@ -1,7 +1,13 @@
 import API, { type RetriableAxiosConfig } from "@/lib/api";
 
-export type AuctioneerReportType = "asset" | "lotListing";
-export type AuctioneerIncomingKind = "scheduleA" | "unknown";
+/*
+   "salvage" / "salvageAppraisal" (owner 2026-12-03): Auctioneer 2.0's Salvage
+   Appraisal contract "goes straight to asset insight" and is worked as a
+   Salvage report: "If its sent to asset insight, it will always default the
+   option report in asset insight to Salvage." It never becomes lots.
+*/
+export type AuctioneerReportType = "asset" | "lotListing" | "salvage";
+export type AuctioneerIncomingKind = "scheduleA" | "unknown" | "salvageAppraisal";
 export type AuctioneerIncomingStatus =
   | "available"
   | "claimed"
@@ -89,6 +95,51 @@ export type AuctioneerIncomingItem = AuctioneerContractReopenMetadata & {
   selectedReportType?: AuctioneerReportType;
   /** A Proposal worked from its list (owner 2026-10-28); lotCount is the user's items to capture. */
   proposalList?: boolean;
+  /** The report made for this work, when there is one (a Salvage Appraisal's status page). */
+  reportId?: string;
+  /** A Salvage Appraisal's approved PDF on its way back to Auctioneer. */
+  salvageReturn?: AuctioneerSalvageReturn;
+};
+
+/**
+ * Where a Salvage Appraisal's report stands on its way back to the contract
+ * (owner 2026-12-03: "the pdf reports comes back to the contract as others").
+ * awaiting_approval: made but not approved; failed: shown with Retry.
+ */
+export type AuctioneerSalvageReturnState = "awaiting_approval" | "pending" | "sending" | "failed" | "sent";
+export type AuctioneerSalvageReturn = {
+  state: AuctioneerSalvageReturnState;
+  error?: string;
+  sentAt?: string;
+};
+
+/** One Schedule A item of a Salvage Appraisal, as Auctioneer pushed it. */
+export type AuctioneerSalvageAppraisalItem = {
+  id: string;
+  itemNumber: number;
+  year?: string;
+  make?: string;
+  model?: string;
+  serialNumber?: string;
+  description?: string;
+  hoursShowing?: string;
+  odometerShowing?: string;
+};
+
+/** What Auctioneer pushed with a Salvage Appraisal; the Salvage form is prefilled from it. */
+export type AuctioneerSalvageAppraisal = {
+  contractNumber?: string;
+  description?: string;
+  contractDate?: string;
+  notes?: string;
+  /** e.g. "Regina, Saskatchewan, Canada". */
+  taxJurisdiction?: string;
+  currency: "CAD" | "USD";
+  sentAt?: string;
+  sentBy?: string;
+  customer?: { name?: string; company?: string; email?: string; phone?: string; address?: string };
+  event?: { id?: string; title?: string; eventNumber?: string; eventDate?: string };
+  items: AuctioneerSalvageAppraisalItem[];
 };
 
 export type AuctioneerSourceLot = {
@@ -177,6 +228,9 @@ export type AuctioneerWorkItemSetup = {
    * item; lots without a listed key go back as items that were not listed.
    */
   proposalList?: { items: AuctioneerProposalItem[] };
+  /** Present only on a Salvage Appraisal (owner 2026-12-03). */
+  salvageAppraisal?: AuctioneerSalvageAppraisal;
+  salvageReturn?: AuctioneerSalvageReturn;
 };
 
 /** Where one of the user's listed Proposal items stands. */
@@ -343,18 +397,89 @@ export function auctioneerReopenErrorMessage(error: unknown): string {
   return "Re-opening was not confirmed. Refresh Incoming to check this contract before trying again. Your existing reports are unchanged.";
 }
 
-function normalizeKind(value: unknown, record: UnknownRecord): AuctioneerIncomingKind {
+export function normalizeKind(value: unknown, record: UnknownRecord): AuctioneerIncomingKind {
   const kind = textValue(value).toLowerCase();
+  // Checked first: a Salvage Appraisal is never Schedule A or Unknown Lots work.
+  if (kind.replace(/[-_\s]/g, "").includes("salvage")) return "salvageAppraisal";
   if (kind.includes("unknown")) return "unknown";
   if (record.hasUnknownLots && !record.hasScheduleA) return "unknown";
   return "scheduleA";
 }
 
-function normalizeReportType(value: unknown): AuctioneerReportType | undefined {
+export function normalizeReportType(value: unknown): AuctioneerReportType | undefined {
   const normalized = textValue(value).replace(/[-_\s]/g, "").toLowerCase();
   if (normalized === "asset" || normalized === "assetreport") return "asset";
   if (normalized === "lotlisting" || normalized === "lot") return "lotListing";
+  if (normalized === "salvage" || normalized === "salvagereport") return "salvage";
   return undefined;
+}
+
+const SALVAGE_RETURN_STATES: readonly AuctioneerSalvageReturnState[] = ["awaiting_approval", "pending", "sending", "failed", "sent"];
+
+function normalizeSalvageReturn(value: unknown): AuctioneerSalvageReturn | undefined {
+  const raw = asRecord(value);
+  const state = textValue(raw.state) as AuctioneerSalvageReturnState;
+  if (!SALVAGE_RETURN_STATES.includes(state)) return undefined;
+  return {
+    state,
+    ...(textValue(raw.error) ? { error: textValue(raw.error) } : {}),
+    ...(textValue(raw.sentAt) ? { sentAt: textValue(raw.sentAt) } : {}),
+  };
+}
+
+/** A trimmed, non-blank string or number under `key` (A2 may send a year as a number), or nothing. */
+function salvageField<K extends string>(key: K, value: unknown): Partial<Record<K, string>> {
+  const text = typeof value === "string" || (typeof value === "number" && Number.isFinite(value)) ? String(value).trim() : "";
+  return text ? ({ [key]: text } as Record<K, string>) : {};
+}
+
+function normalizeSalvageAppraisal(value: unknown): AuctioneerSalvageAppraisal | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = asRecord(value);
+  const customer = asRecord(raw.customer);
+  const event = asRecord(raw.event);
+  const items = (Array.isArray(raw.items) ? raw.items : [])
+    .map((entry, index): AuctioneerSalvageAppraisalItem => {
+      const item = asRecord(entry);
+      const itemNumber = Number(item.itemNumber);
+      return {
+        id: textValue(item.id) || `item-${index + 1}`,
+        itemNumber: Number.isInteger(itemNumber) && itemNumber > 0 ? itemNumber : index + 1,
+        ...salvageField("year", item.year),
+        ...salvageField("make", item.make),
+        ...salvageField("model", item.model),
+        ...salvageField("serialNumber", item.serialNumber),
+        ...salvageField("description", item.description),
+        ...salvageField("hoursShowing", item.hoursShowing),
+        ...salvageField("odometerShowing", item.odometerShowing),
+      };
+    });
+  const customerFields = {
+    ...salvageField("name", customer.name),
+    ...salvageField("company", customer.company),
+    ...salvageField("email", customer.email),
+    ...salvageField("phone", customer.phone),
+    ...salvageField("address", customer.address),
+  };
+  const eventFields = {
+    ...salvageField("id", event.id),
+    ...salvageField("title", event.title),
+    ...salvageField("eventNumber", event.eventNumber),
+    ...salvageField("eventDate", event.eventDate),
+  };
+  return {
+    ...salvageField("contractNumber", raw.contractNumber),
+    ...salvageField("description", raw.description),
+    ...salvageField("contractDate", raw.contractDate),
+    ...salvageField("notes", raw.notes),
+    ...salvageField("taxJurisdiction", raw.taxJurisdiction),
+    currency: textValue(raw.currency).toUpperCase() === "USD" ? "USD" : "CAD",
+    ...salvageField("sentAt", raw.sentAt),
+    ...salvageField("sentBy", raw.sentBy),
+    ...(Object.keys(customerFields).length ? { customer: customerFields } : {}),
+    ...(Object.keys(eventFields).length ? { event: eventFields } : {}),
+    items,
+  };
 }
 
 function normalizeStatus(value: unknown): AuctioneerIncomingStatus {
@@ -472,6 +597,8 @@ function normalizeIncomingItem(value: unknown): AuctioneerIncomingItem {
         workItem.reportType
     ),
     ...(item.proposalList === true ? { proposalList: true } : {}),
+    ...optionalText("reportId", item.reportId),
+    ...(normalizeSalvageReturn(item.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(item.salvageReturn) } : {}),
   };
 }
 
@@ -621,20 +748,23 @@ function normalizeSetup(value: unknown): AuctioneerWorkItemSetup {
 
   const workItemId = textValue(raw.workItemId, raw.work_item_id, raw.id, raw._id);
   const status = textValue(raw.status, raw.state);
+  const kind = normalizeKind(raw.kind ?? raw.sourceKind ?? raw.source_kind ?? snapshot.kind, {
+    ...contract,
+    ...snapshot,
+  });
+  const salvageAppraisal = kind === "salvageAppraisal" ? normalizeSalvageAppraisal(raw.salvageAppraisal) : undefined;
+  const salvageReturn = kind === "salvageAppraisal" ? normalizeSalvageReturn(raw.salvageReturn) : undefined;
   return {
     workItemId,
     cycleKey: textValue(raw.cycleKey, raw.cycle_key),
-    kind: normalizeKind(raw.kind ?? raw.sourceKind ?? raw.source_kind ?? snapshot.kind, {
-      ...contract,
-      ...snapshot,
-    }),
+    kind,
     reportType:
       normalizeReportType(
         raw.reportType ??
           raw.report_type ??
           raw.selectedReportType ??
           raw.selected_report_type
-      ) || "asset",
+      ) || (kind === "salvageAppraisal" ? "salvage" : "asset"),
     clientSubmissionId:
       textValue(raw.clientSubmissionId, raw.client_submission_id) || undefined,
     status: status ? normalizeStatus(status) : undefined,
@@ -710,6 +840,8 @@ function normalizeSetup(value: unknown): AuctioneerWorkItemSetup {
     ...(raw.proposalList !== undefined && normalizeProposalList(raw.proposalList)
       ? { proposalList: normalizeProposalList(raw.proposalList) }
       : {}),
+    ...(salvageAppraisal ? { salvageAppraisal } : {}),
+    ...(salvageReturn ? { salvageReturn } : {}),
   };
 }
 
@@ -979,6 +1111,30 @@ export const AuctioneerService = {
     await API.delete(
       `/auctioneer/work-items/${encodeURIComponent(workItemId)}/claim`
     );
+  },
+
+  /**
+   * Sends a Salvage Appraisal's approved report PDF to Auctioneer again
+   * (owner 2026-12-03). Auctioneer files the same PDF once, so repeating it
+   * is harmless; the answer is the outcome, failed included.
+   */
+  async retrySalvageReturn(
+    workItemId: string
+  ): Promise<{ workItemId: string; status: AuctioneerIncomingStatus; salvageReturn?: AuctioneerSalvageReturn }> {
+    const response = await API.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/salvage-report/retry`,
+      {},
+      { timeout: 120_000 }
+    );
+    const raw = asRecord(unwrap(response.data));
+    if (asRecord(response.data).success !== true || raw.workItemId !== workItemId) {
+      throw new Error("Auctioneer 2.0 did not confirm the Salvage report. Refresh Incoming before trying again.");
+    }
+    return {
+      workItemId,
+      status: normalizeStatus(raw.status),
+      ...(normalizeSalvageReturn(raw.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(raw.salvageReturn) } : {}),
+    };
   },
 
   async getDeliveries(): Promise<AuctioneerDeliverySummary[]> {

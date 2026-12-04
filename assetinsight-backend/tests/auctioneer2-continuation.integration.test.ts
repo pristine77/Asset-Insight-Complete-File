@@ -16,6 +16,8 @@ vi.mock("../src/service/auctioneer2Client.js", async (original) => ({
   listIncomingContracts: upstream.contracts,
   listIncomingTasks: upstream.tasks,
   getContractScheduleAItems: upstream.scheduleAItems,
+  // Incoming also reads Salvage Appraisals (2026-12-03); none here.
+  listSalvageAppraisals: async () => [],
 }));
 
 let mongo: MongoMemoryServer;

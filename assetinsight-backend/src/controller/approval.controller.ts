@@ -59,6 +59,7 @@ import {
   currentPdfArtifactAggregationStages,
   pdfReportSiblingFilter,
 } from "../service/reportReleaseService.js";
+import { queueSalvageAppraisalReturnForReport } from "../service/auctioneerSalvageAppraisalService.js";
 import { getReportPreviewPayloadById } from "../service/reportPreviewService.js";
 import { preserveAssetProposalValuationPreviewState } from "../utils/assetProposalValuationPreviewState.js";
 import { saveAssetReportWithProtectedPreviewData } from "../service/assetPreviewDataPersistenceService.js";
@@ -1945,6 +1946,8 @@ export const approveReport = async (req: any, res: Response) => {
           },
         }
       );
+      // Approving again re-sends a Salvage Appraisal's PDF whose last send failed.
+      if (salvageParent) await queueSalvageAppraisalReturnForReport(String(salvageParent._id));
       return res.status(200).json({
         message: "All outputs for this report were already approved",
         already_processed: true,
@@ -2005,6 +2008,13 @@ export const approveReport = async (req: any, res: Response) => {
         },
       }
     );
+    /*
+       Owner 2026-12-03: a Salvage report made for an Auctioneer 2.0 Salvage
+       Appraisal "comes back to the contract as others". Salvage releases on
+       approval, so its PDF is queued now and sent in the background; any other
+       Salvage report is left alone. Never fails the approval.
+    */
+    if (salvageParent) await queueSalvageAppraisalReturnForReport(String(salvageParent._id));
     if (!decision.claimed) {
       return res.status(200).json({
         message: "All outputs for this report were already approved",

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import AuctioneerContractClose from "../models/auctioneerContractClose.model.js";
-import AuctioneerWorkItem from "../models/auctioneerWorkItem.model.js";
+import AuctioneerWorkItem, { type AuctioneerLotReportType } from "../models/auctioneerWorkItem.model.js";
 import ReportUploadSession from "../models/reportUploadSession.model.js";
 import { withReportSubmissionAdmission, type ReportSubmissionAdmissionLease } from "./reportSubmissionAdmissionService.js";
 import { Auctioneer2ClientError } from "./auctioneer2Client.js";
@@ -167,7 +167,8 @@ export async function assertNoQueuedContinuationUpload(contractId: string, userI
     const session = await ReportUploadSession.findOne({ _id: parent.queuedContinuation?.sessionId, user: userId, type: parent.selectedReportType })
       .select("status user reportId jobId clientSubmissionId cleanupStartedAt details.auctioneer_work_item_id +finalizationClaimToken").lean();
     if (!session || session.cleanupStartedAt) { blocked = true; break; }
-    const receipt = await uploadSessionRecoveryReceipt({ type: parent.selectedReportType, session });
+    // Only lot captures queue a continuation; a Salvage Appraisal never does.
+    const receipt = await uploadSessionRecoveryReceipt({ type: parent.selectedReportType as AuctioneerLotReportType, session });
     if (!receipt.accepted || receipt.reportAvailable !== true) { blocked = true; break; }
   } } finally { await parents.close(); }
   if (blocked) throw new Auctioneer2ClientError("A capture with a reserved next lot is still uploading or awaiting confirmation. Finish or resume that exact queued capture before closing your part.",

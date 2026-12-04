@@ -496,6 +496,32 @@
   background: var(--app-accent-soft);
 }
 
+/* A Salvage Appraisal shows Asset report and Lot listing, but they cannot be chosen (owner 2026-12-03). */
+.reportType:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.reportType:disabled:hover {
+  border-color: var(--app-border);
+}
+
+/* Where a Salvage Appraisal's approved report stands on its way back to Auctioneer. */
+.salvageReturn {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  font-size: 0.78rem;
+  color: var(--app-text-muted);
+}
+
+.salvageReturn[data-state="failed"] {
+  border-color: var(--app-danger, #dc2626);
+  color: var(--app-danger, #dc2626);
+}
+
 .radio {
   width: 16px;
   height: 16px;

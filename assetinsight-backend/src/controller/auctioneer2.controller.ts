@@ -23,6 +23,7 @@ import {
 } from "../service/auctioneer2IntegrationService.js";
 import { TransferError } from "../service/reportTransferService.js";
 import { getAuctioneerCapturePermission, reopenAuctioneerContractPart } from "../service/auctioneerContractReopenService.js";
+import { retrySalvageAppraisalReturn } from "../service/auctioneerSalvageAppraisalService.js";
 
 /**
  * HTTP adapter for the Auctioneer 2.0 integration workflow.
@@ -185,6 +186,19 @@ export async function markAuctioneerProposalItemsNotFoundController(req: AuthReq
 export async function deleteAuctioneerClaim(req: AuthRequest, res: Response) {
   try {
     const data = await releaseAuctioneerClaim(req.params.id, requireUserId(req));
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendIntegrationError(res, error);
+  }
+}
+
+/**
+ * Retry of a Salvage Appraisal's approved report PDF to Auctioneer (owner
+ * 2026-12-03). Answers with the outcome; a failure stays on the work item.
+ */
+export async function retryAuctioneerSalvageReturnController(req: AuthRequest, res: Response) {
+  try {
+    const data = await retrySalvageAppraisalReturn(String(req.params.id), requireUserId(req));
     return res.json({ success: true, data });
   } catch (error) {
     return sendIntegrationError(res, error);

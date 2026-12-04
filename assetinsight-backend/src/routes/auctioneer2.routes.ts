@@ -15,6 +15,7 @@ import {
   getAuctioneerStatus,
   markAuctioneerProposalItemsNotFoundController,
   reconcileAuctioneerDeliveryController,
+  retryAuctioneerSalvageReturnController,
   sendAuctioneerDelivery,
 } from "../controller/auctioneer2.controller.js";
 import { arrivalPhotoUpload } from "../middleware/arrivalPhotoUpload.js";
@@ -71,6 +72,8 @@ router.post("/work-items/:id/continue-upload", continueQueuedAuctioneerWork);
 router.delete("/work-items/:id/claim", deleteAuctioneerClaim);
 // A Proposal list's items the user could not find go back as not found (owner 2026-10-28).
 router.post("/work-items/:id/proposal-items/not-found", markAuctioneerProposalItemsNotFoundController);
+// A Salvage Appraisal's approved report PDF, sent to Auctioneer again (owner 2026-12-03).
+router.post("/work-items/:id/salvage-report/retry", retryAuctioneerSalvageReturnController);
 router.get("/deliveries", getAuctioneerDeliveries);
 router.get("/deliveries/:id", getAuctioneerDelivery);
 router.post("/deliveries/:id/send", sendAuctioneerDelivery);
