@@ -79,6 +79,10 @@ import {
   findAuctioneerHandOverAwayFrom,
   handOverReassignedAuctioneerLots,
 } from "./auctioneerReassignmentService.js";
+import {
+  clearScheduleADescriptionCacheForTests,
+  withScheduleADescriptions,
+} from "./auctioneerScheduleADescription.js";
 
 export class Auctioneer2ServiceError extends Error {
   readonly statusCode: number;
@@ -1014,6 +1018,7 @@ export function clearAuctioneer2IncomingCacheForTests() {
   proposalListPromises.clear();
   reassignedAwayCheckedAt.clear();
   reassignedAwayUnavailableUntil = 0;
+  clearScheduleADescriptionCacheForTests();
 }
 
 /*
@@ -1423,7 +1428,11 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
   }
 }
 
-export async function listAuctioneerIncoming(force: boolean, userId: string) {
+export async function listAuctioneerIncoming(
+  force: boolean,
+  userId: string,
+  options: { describeScheduleA?: boolean } = {}
+) {
   if (!userId || !Types.ObjectId.isValid(userId)) {
     throw new Auctioneer2ServiceError(
       "The authenticated user is invalid.",
@@ -1700,7 +1709,12 @@ export async function listAuctioneerIncoming(force: boolean, userId: string) {
     source.proposalLists?.has(contract.id) && !stateByContract.has(contract.id) && !completedIds.has(contract.id));
   const proposalListRows = (await availableProposalListCycles(listContracts, source.proposalLists, userId))
     .map(({ row }) => row);
-  return [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows, ...frozenRows, ...completedRows];
+  const listed = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows, ...frozenRows, ...completedRows];
+  // "See Schedule A" shows the contract's Schedule A items (owner 2026-12-03;
+  // auctioneerScheduleADescription.ts). Display only, best effort.
+  return options.describeScheduleA === false
+    ? listed
+    : withScheduleADescriptions(listed, userId, (contractId, scope) => readProposalList(contractId, scope), { fresh: force });
 }
 
 /*
@@ -2075,7 +2089,8 @@ export async function markAuctioneerProposalItemsNotFound(
 }
 
 export async function getAuctioneerIncomingSummary(userId: string) {
-  const incoming = await listAuctioneerIncoming(false, userId);
+  // Counts only: no Schedule A reads for descriptions nobody sees.
+  const incoming = await listAuctioneerIncoming(false, userId, { describeScheduleA: false });
   return {
     availableCount: incoming.reduce(
       (count, item) => count + (item.status === "available" ? 1 : 0),

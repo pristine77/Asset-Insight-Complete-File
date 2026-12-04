@@ -1652,3 +1652,53 @@ describe.sequential("Auctioneer 2.0 incoming claims", () => {
     ).toBeNull();
   });
 });
+
+describe("Incoming 'See Schedule A' descriptions (owner 2026-12-03)", () => {
+  const blazer = {
+    lineId: "line-blazer", title: "2021 Chevy Blazer", severalLots: false, parentLotId: null, lotCount: 0, sortOrder: 1,
+    year: "2021", make: "Chevy", model: "Blazer", serialNumber: "3746827342374",
+  };
+
+  it("shows the Schedule A items in place of 'See Schedule A' before and after claiming, without saving them", async () => {
+    const user = await createUser("schedule-a-description"); const owner = String(user._id);
+    upstream.listIncomingContracts.mockResolvedValue([{ ...proposalContract(owner, "825291"), description: "See Schedule A" }]);
+    upstream.getContractScheduleAItems.mockImplementation(async (contractId: string) => ({
+      contractId, hasScheduleA: true, items: [blazer],
+    }));
+    const [incoming] = await integration.listAuctioneerIncoming(true, owner);
+    expect(incoming.description).toBe("2021 Chevy Blazer (S/N 3746827342374)");
+
+    const claim = await integration.claimAuctioneerIncoming(incoming.cycleKey, owner, "asset");
+    const saved = await AuctioneerWorkItem.findById(claim.workItemId).lean();
+    expect(saved?.contract.description).toBe("See Schedule A");
+    const [claimed] = await integration.listAuctioneerIncoming(false, owner);
+    expect(claimed).toMatchObject({ workItemId: claim.workItemId, description: "2021 Chevy Blazer (S/N 3746827342374)" });
+    expect(await AuctioneerWorkItem.findById(claim.workItemId).lean()).toEqual(saved);
+  });
+
+  it("keeps the office's own description, and the summary reads no Schedule A for it", async () => {
+    const user = await createUser("schedule-a-own-words"); const owner = String(user._id);
+    upstream.listIncomingContracts.mockResolvedValue([{ ...proposalContract(owner, "825291"), description: "Farm equipment" }]);
+    upstream.getContractScheduleAItems.mockImplementation(async (contractId: string) => ({
+      contractId, hasScheduleA: true, items: [blazer],
+    }));
+    const [incoming] = await integration.listAuctioneerIncoming(true, owner);
+    expect(incoming.description).toBe("Farm equipment");
+
+    integration.clearAuctioneer2IncomingCacheForTests();
+    upstream.listIncomingContracts.mockResolvedValue([{ ...proposalContract(owner, "825291"), description: "See Schedule A" }]);
+    const calls = upstream.getContractScheduleAItems.mock.calls.length;
+    await integration.getAuctioneerIncomingSummary(owner);
+    // Only the Proposal-list checks the list itself makes (mine, then whole).
+    expect(upstream.getContractScheduleAItems.mock.calls.length - calls).toBe(2);
+  });
+
+  it("keeps 'See Schedule A' when Auctioneer cannot list the items", async () => {
+    const user = await createUser("schedule-a-down"); const owner = String(user._id);
+    upstream.listIncomingContracts.mockResolvedValue([{ ...proposalContract(owner, "825291"), description: "See Schedule A" }]);
+    upstream.getContractScheduleAItems.mockRejectedValue(
+      new Auctioneer2ClientError("Auctioneer 2.0 did not respond before the timeout.", { statusCode: 504, code: "auctioneer2_timeout" }));
+    const [incoming] = await integration.listAuctioneerIncoming(true, owner);
+    expect(incoming.description).toBe("See Schedule A");
+  });
+});
