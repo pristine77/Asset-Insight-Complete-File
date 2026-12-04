@@ -10,7 +10,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuctioneerIncomingItem, AuctioneerWorkItemSetup } from "@/services/auctioneer";
-import { advanceAuthSession } from "@/lib/auth-storage";
+import { advanceAuthSession, captureAuthSession } from "@/lib/auth-storage";
 import IncomingPage from "./page";
 
 const mocks = vi.hoisted(() => ({
@@ -171,8 +171,21 @@ describe("Incoming Appraisal", () => {
       version: 1,
       kind: "asset",
       returnTo: "/incoming",
+      ownerId: "user-1",
+      sessionRevision: captureAuthSession().revision,
       auctioneer: { workItemId: "work-salvage", kind: "salvageAppraisal", reportType: "asset" },
     });
+  });
+
+  it("uses the Salvage flow when the provider marks an available Appraisal as legacy", async () => {
+    mocks.getIncoming.mockResolvedValue([{ ...appraisalItem, selectedReportType: "salvage" }]);
+    mocks.claim.mockResolvedValue({ ...appraisalSetup, reportType: "salvage" });
+    renderIncoming();
+    const panel = await selectContract("C-77");
+    expect(within(panel).getByRole("radio", { name: /Salvage/ })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(within(panel).getByRole("button", { name: "Claim and create report" }));
+    await waitFor(() => expect(mocks.claim).toHaveBeenCalledWith("cycle-salvage", "salvage"));
+    await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/create/salvage"));
   });
 
   it("does not open a stale claim if the account changes before it returns", async () => {

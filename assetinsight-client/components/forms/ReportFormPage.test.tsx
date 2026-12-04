@@ -1,6 +1,7 @@
 import { StrictMode, useState } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { advanceAuthSession, captureAuthSession } from "@/lib/auth-storage";
 import type { AuctioneerWorkItemSetup } from "@/services/auctioneer";
 import ReportFormPage from "./ReportFormPage";
 
@@ -107,6 +108,14 @@ function seedHandoff(kind: "asset" | "lot-listing" = "asset") {
   return auctioneer;
 }
 
+function seedAppraisalHandoff(ownerId: string) {
+  window.sessionStorage.setItem("cv:report-form-handoff:v1", JSON.stringify({
+    version: 1, kind: "asset", returnTo: "/incoming", ownerId,
+    sessionRevision: captureAuthSession().revision,
+    auctioneer: { ...importedSetup, kind: "salvageAppraisal", salvageAppraisal: { items: [] } },
+  }));
+}
+
 function freshSuccessor(previous = importedSetup): AuctioneerWorkItemSetup {
   return { ...previous, workItemId: "work-101", clientSubmissionId: "submission-101", kind: "unknown", lots: [] };
 }
@@ -199,6 +208,33 @@ describe("ReportFormPage handoff", () => {
     expect(await screen.findByTestId("work-item")).toHaveTextContent("work-100");
     expect(mocks.loadScopedDraft).not.toHaveBeenCalled();
     expect(mocks.getSetup).not.toHaveBeenCalled();
+  });
+
+  it("opens the Appraisal only in the account session that claimed it", async () => {
+    seedAppraisalHandoff("user-1");
+    const { rerender } = render(<ReportFormPage kind="asset" />);
+    expect(await screen.findByTestId("work-item")).toHaveTextContent("work-100");
+    expect(screen.queryByRole("button", { name: "Continue accepted report" })).not.toBeInTheDocument();
+    advanceAuthSession();
+    rerender(<ReportFormPage kind="asset" />);
+    expect(screen.getByRole("alert")).toHaveTextContent("assigned to your current account");
+    expect(screen.queryByTestId("asset-handoff")).not.toBeInTheDocument();
+  });
+
+  it("keeps another account's Appraisal closed after navigation", async () => {
+    seedAppraisalHandoff("other-user");
+    render(<ReportFormPage kind="asset" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("assigned to your current account");
+    expect(screen.queryByTestId("asset-handoff")).not.toBeInTheDocument();
+  });
+
+  it("opens a local Appraisal draft after verifying its Auctioneer work item", async () => {
+    seedLocalDraft("asset", { auctioneerWorkItemId: "work-101", clientSubmissionId: "submission-101", contractNo: "CV-E2E-100" });
+    mocks.getSetup.mockResolvedValueOnce({ ...freshSuccessor(), kind: "salvageAppraisal", salvageAppraisal: { items: [] } });
+    render(<ReportFormPage kind="asset" />);
+    expect(await screen.findByTestId("work-item")).toHaveTextContent("work-101");
+    expect(screen.getByTestId("resume-state")).toHaveTextContent("resume");
+    expect(screen.queryByRole("button", { name: "Continue accepted report" })).not.toBeInTheDocument();
   });
 
   it("preserves a single-use incoming handoff when Strict Mode replays effects", async () => {

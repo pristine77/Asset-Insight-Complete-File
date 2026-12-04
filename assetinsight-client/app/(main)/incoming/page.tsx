@@ -443,19 +443,20 @@ function IncomingContent() {
     // An Appraisal opens the Asset form (owner 2026-12-04); one claimed as
     // Salvage the day before still opens the Salvage form.
     if (appraisal && (setup.kind !== "salvageAppraisal" || (setup.reportType !== "asset" && setup.reportType !== "salvage") ||
+        (item.selectedReportType && setup.reportType !== item.selectedReportType) ||
         setup.cycleKey !== item.cycleKey || setup.contract.id !== item.contractId ||
         !setup.workItemId || (item.workItemId && setup.workItemId !== item.workItemId) ||
         !setup.clientSubmissionId || !setup.salvageAppraisal)) {
       throw new Error("This Appraisal could not be confirmed. Refresh Incoming to try again.");
     }
-    if (!appraisal && setup.reportType === "salvage") {
+    if (!appraisal && (setup.kind === "salvageAppraisal" || setup.reportType === "salvage")) {
       throw new Error("This contract could not be confirmed. Refresh Incoming to try again.");
     }
     navigateToReportForm(router, {
       kind: formKindFor(setup.reportType),
       auctioneer: setup,
       returnTo: "/incoming",
-      ...(setup.reportType === "salvage" ? { ownerId: scope.userId, sessionRevision: scope.sessionRevision } : {}),
+      ...(appraisal ? { ownerId: scope.userId, sessionRevision: scope.sessionRevision } : {}),
     });
   }, [router]);
 
@@ -481,10 +482,10 @@ function IncomingContent() {
     const action = beginSelectedAction(selected, `claim:${selected.cycleKey}`);
     if (!action) return;
     try {
-      // An Appraisal is only ever claimed as an Asset report (owner 2026-12-04).
+      // Follow the provider-compatible type published for Appraisals.
       const nextSetup = await AuctioneerService.claim(
         selected.cycleKey,
-        isSalvageAppraisal(selected) ? "asset" : reportType
+        isSalvageAppraisal(selected) ? defaultIncomingReportType(selected) : reportType
       );
       if (!action.isCurrent()) return;
       openReportForm(selected, nextSetup, action.scope);

@@ -1267,6 +1267,10 @@ export async function listSalvageAppraisals(
     const assignmentIds = [record.assetInsightUserId, record.assignedUserId, record.assigneeId];
     if (assignmentIds.some((id) => id != null && salvageText(id, 100)?.toLowerCase() !== normalizedUserId.toLowerCase())) continue;
     const appraisal = normalizeSalvageAppraisal(record);
+    // A new-provider response must name the caller in the assignment list.
+    if (record.assignedUsers !== undefined && !appraisal?.assignedUsers?.some(
+      ({ userId }) => userId.toLowerCase() === normalizedUserId.toLowerCase()
+    )) continue;
     // One push per contract is current; a repeat row is ignored, not merged.
     if (!appraisal || seen.has(appraisal.contractId)) continue;
     seen.add(appraisal.contractId);

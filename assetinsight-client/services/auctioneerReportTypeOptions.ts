@@ -8,8 +8,8 @@
    2.0 (the stored kind is still "salvageAppraisal") is now worked as an Asset
    report, so several people's reports can be merged into one: Asset report is
    chosen for it and Lot listing is shown but cannot be chosen (an Appraisal
-   never becomes lots). There is no Salvage option any more; only an Appraisal
-   claimed as Salvage the day before keeps that locked type.
+   never becomes lots). Appraisals using the legacy Auctioneer flow retain
+   the Salvage report type supplied by the server.
 
    Every other contract keeps exactly the two options it always had, with
    Asset report first and chosen by default.
@@ -28,7 +28,7 @@ export type IncomingReportTypeOption = {
 
 const ASSET = { value: "asset", title: "Asset report", hint: "Structured valuation report and media." } as const;
 const LOT_LISTING = { value: "lotListing", title: "Lot listing", hint: "Auction-ready lots and descriptions." } as const;
-const SALVAGE = { value: "salvage", title: "Salvage", hint: "Started as a Salvage report before Appraisals became Asset reports." } as const;
+const SALVAGE = { value: "salvage", title: "Salvage", hint: "Salvage appraisal report for the insurer." } as const;
 
 type ReportTypeSubject = Pick<AuctioneerIncomingItem, "kind"> & Partial<Pick<AuctioneerIncomingItem, "selectedReportType">>;
 
@@ -40,7 +40,7 @@ export function isSalvageAppraisal(item: Pick<AuctioneerIncomingItem, "kind"> | 
 /** The radios the claim panel shows for this item, in order. */
 export function incomingReportTypeOptions(item: ReportTypeSubject): IncomingReportTypeOption[] {
   if (isSalvageAppraisal(item)) {
-    // Claimed as Salvage on 2026-12-03: that type is locked and shown as it is.
+    // Appraisals on the legacy flow keep the Salvage report type.
     if (item.selectedReportType === "salvage") return [{ ...SALVAGE, disabled: false }];
     return [
       { ...ASSET, disabled: false },

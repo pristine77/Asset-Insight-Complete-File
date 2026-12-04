@@ -1717,7 +1717,7 @@ export const approveReport = async (req: any, res: Response) => {
       // approval. Never throws; a failure shows in Incoming with Retry.
       if ((assetReport as any).release_status === "released" &&
         ((assetReport as any).auctioneerWorkItem || (assetReport as any).is_merged_report)) {
-        void queueSalvageAppraisalReturnForReport(String(assetReport._id));
+        await queueSalvageAppraisalReturnForReport(String(assetReport._id));
       }
 
       return res.status(200).json({ message: "AssetReport approved successfully" });

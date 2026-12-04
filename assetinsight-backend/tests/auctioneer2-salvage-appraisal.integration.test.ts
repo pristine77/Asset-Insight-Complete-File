@@ -11,7 +11,6 @@
 
    Auctioneer and R2 are mocked; nothing here reaches a real server.
 */
-import { createHash } from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
@@ -142,21 +141,17 @@ async function approvedReport(userId: string, workItemId: string, options: { app
   return String(reportId);
 }
 
-/**
- * Work claimed as a Salvage report on 2026-12-03, before Appraisals became
- * Asset reports. Nothing claims that way any more, so it is made as such
- * work was then (selectedReportType is fixed once a work item exists).
- */
+/** The legacy provider leaves out the assignment group and uses Salvage. */
 async function claimedWork(owner: string) {
   upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
   const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
-  const asset = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "asset");
-  const clientSubmissionId = `auctioneer2-${createHash("sha256").update(`${row.cycleKey}:salvage`).digest("hex").slice(0, 40)}`;
-  await Work.collection.updateOne(
-    { _id: new mongoose.Types.ObjectId(asset.workItemId) },
-    { $set: { selectedReportType: "salvage", clientSubmissionId } }
-  );
-  return { row, claim: { ...asset, reportType: "salvage", clientSubmissionId } };
+  const claim = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "salvage");
+  expect(row.selectedReportType).toBe("salvage");
+  return { row, claim };
+}
+
+function modernAppraisal(assignees: string[], overrides: Record<string, unknown> = {}) {
+  return appraisal({ assignedUsers: assignees.map((userId) => ({ userId, userName: null })), ...overrides });
 }
 
 const oid = (id: string) => new mongoose.Types.ObjectId(id);
@@ -225,6 +220,8 @@ beforeEach(async () => {
   await salvage.waitForSalvageReturnsForTests();
   await mongoose.connection.db!.dropDatabase();
   await Work.createIndexes();
+  const { default: Admission } = await import("../src/models/reportSubmissionAdmission.model.js");
+  await Admission.createIndexes();
   vi.clearAllMocks();
   integration.clearAuctioneer2IncomingCacheForTests();
   upstream.listIncomingContracts.mockResolvedValue([]);
@@ -287,6 +284,7 @@ describe("Salvage Appraisals in Incoming", () => {
       claimedByMe: false,
       assignedUser: { id: owner },
       assignedToCurrentUser: true,
+      selectedReportType: "salvage",
     });
     expect(upstream.listSalvageAppraisals).toHaveBeenCalledWith(owner, { includeCompleted: true });
     expect((await integration.getAuctioneerIncomingSummary(owner, { includeSalvage: true })).availableCount).toBe(2);
@@ -330,7 +328,7 @@ describe("Salvage Appraisals in Incoming", () => {
     // Once claimed the row still reads the items, while the work item and the
     // form keep the office's words.
     const offer = rows.find((row: any) => row.contractNo === "826081")!;
-    const claim = await integration.claimAuctioneerIncoming(offer.cycleKey, owner, "asset");
+    const claim = await integration.claimAuctioneerIncoming(offer.cycleKey, owner, "salvage");
     const listed = (await integration.listAuctioneerIncoming(false, owner, { includeSalvage: true }))
       .find((row: any) => row.workItemId === claim.workItemId);
     expect(listed).toMatchObject({ status: "claimed", description: "2011 Toyota (S/N 111111)" });
@@ -352,7 +350,7 @@ describe("Salvage Appraisals in Incoming", () => {
   /* Owner 2026-12-04: "Just Appraisal, remove salvage." */
   it("is claimed only as an Asset report, once, and opens with the contract's details", async () => {
     const owner = String((await createUser("claim"))._id);
-    upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
     const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
 
     for (const refused of ["salvage", "lotListing"] as const) {
@@ -409,7 +407,7 @@ describe("Salvage Appraisals in Incoming", () => {
 
   it("claims an Appraisal offered longer ago than its list is cached", async () => {
     const owner = String((await createUser("stale-cache"))._id);
-    upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
     const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
     salvage.clearSalvageAppraisalCacheForUser(owner);
     await expect(integration.claimAuctioneerIncoming(row.cycleKey, owner, "asset"))
@@ -418,7 +416,7 @@ describe("Salvage Appraisals in Incoming", () => {
 
   it("keeps Appraisal work out of lot deliveries and continuations", async () => {
     const owner = String((await createUser("deliveries"))._id);
-    upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
     const { claim, reportId } = await appraisalWithReport(owner, { released: false });
     expect(await integration.listAuctioneerDeliveries(owner)).toEqual([]);
     await expect(integration.getAuctioneerDeliverySummary(claim.workItemId, owner))
@@ -435,7 +433,7 @@ describe("Salvage Appraisals in Incoming", () => {
 describe("An Appraisal's Asset report goes back to the contract (owner 2026-12-04)", () => {
   it("opens with Auctioneer's contract number and goes back once, after approval and release", async () => {
     const owner = String((await createUser("asset-send"))._id);
-    upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
     const { claim, details, reportId } = await appraisalWithReport(owner, { released: false });
 
     // The ordinary Incoming Asset path fills the report from the contract.
@@ -538,7 +536,7 @@ describe("An Appraisal's Asset report goes back to the contract (owner 2026-12-0
   it("finishes everyone with the first report that goes back; a later one sends nothing", async () => {
     const first = String((await createUser("first-a"))._id);
     const second = String((await createUser("first-b"))._id);
-    upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([first, second])]);
     const mine = await appraisalWithReport(first);
     const theirs = await appraisalWithReport(second, { released: false });
 
@@ -551,10 +549,112 @@ describe("An Appraisal's Asset report goes back to the contract (owner 2026-12-0
     expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
   });
 
+  it("serializes separately released PDFs from two appraisers and returns only one", async () => {
+    const first = String((await createUser("parallel-a"))._id);
+    const second = String((await createUser("parallel-b"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([first, second])]);
+    const mine = await appraisalWithReport(first);
+    const theirs = await appraisalWithReport(second);
+
+    let complete!: (value: { folderFileId: string; fileUrl: string; alreadyStored: boolean }) => void;
+    const response = new Promise<{ folderFileId: string; fileUrl: string; alreadyStored: boolean }>((resolve) => { complete = resolve; });
+    upstream.uploadSalvageAppraisalReportPdf.mockReturnValueOnce(response);
+    const sendFirst = salvage.queueSalvageAppraisalReturnForReport(mine.reportId, { awaitSend: true });
+    let sendSecond: ReturnType<typeof salvage.queueSalvageAppraisalReturnForReport> | undefined;
+    try {
+      await vi.waitFor(() => expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1));
+      sendSecond = salvage.queueSalvageAppraisalReturnForReport(theirs.reportId, { awaitSend: true });
+      await vi.waitFor(async () => expect(await Work.findById(theirs.claim.workItemId).lean())
+        .toMatchObject({ salvageReturn: { status: "pending" } }));
+      expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    } finally {
+      complete({ folderFileId: "folder-1", fileUrl: "https://files.example/826100.pdf", alreadyStored: false });
+      await Promise.all([sendFirst, sendSecond]);
+    }
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    expect(await Work.findById(theirs.claim.workItemId).lean()).toMatchObject({
+      status: "sent",
+      salvageReturn: { attempts: 0, sentWithWorkItemId: oid(mine.claim.workItemId) },
+    });
+  });
+
+  it("keeps a different PDF out when the first appraiser's upload is ambiguous", async () => {
+    const first = String((await createUser("ambiguous-a"))._id);
+    const second = String((await createUser("ambiguous-b"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([first, second])]);
+    const mine = await appraisalWithReport(first);
+    const theirs = await appraisalWithReport(second);
+    upstream.uploadSalvageAppraisalReportPdf.mockRejectedValueOnce(new Auctioneer2ClientError("Lost upload reply.", {
+      statusCode: 502, code: "auctioneer2_unreachable", ambiguousWrite: true,
+    }));
+    await salvage.queueSalvageAppraisalReturnForReport(mine.reportId, { awaitSend: true });
+    await salvage.queueSalvageAppraisalReturnForReport(theirs.reportId, { awaitSend: true });
+
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    expect(await Work.findById(theirs.claim.workItemId).lean()).toMatchObject({
+      status: "report_created",
+      salvageReturn: { status: "failed" },
+    });
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([first, second], { status: "completed" })]);
+    await salvage.retrySalvageAppraisalReturn(mine.claim.workItemId, first);
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(2);
+    expect(upstream.uploadSalvageAppraisalReportPdf.mock.calls[1][2]).toBe("Salvage ambiguous-a");
+    expect(await Work.findById(theirs.claim.workItemId).lean()).toMatchObject({
+      status: "sent",
+      salvageReturn: { sentWithWorkItemId: oid(mine.claim.workItemId) },
+    });
+  });
+
+  it("does not mark a later push sent from an earlier PDF on the same contract", async () => {
+    const first = String((await createUser("push-a"))._id);
+    const second = String((await createUser("push-b"))._id);
+    upstream.listSalvageAppraisals.mockImplementation(async (userId: string) => [userId === first
+      ? modernAppraisal([first, second])
+      : modernAppraisal([first, second], { sentAt: "2026-12-04T10:00:00.000Z" })]);
+    const older = await appraisalWithReport(first);
+    const newer = await appraisalWithReport(second);
+
+    await salvage.queueSalvageAppraisalReturnForReport(older.reportId, { awaitSend: true });
+    expect(await Work.findById(newer.claim.workItemId).lean()).toMatchObject({ status: "report_created" });
+
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([first, second], {
+      sentAt: "2026-12-04T10:00:00.000Z", status: "completed",
+    })]);
+    const [row] = await integration.listAuctioneerIncoming(true, second, { includeSalvage: true });
+    expect(row).toMatchObject({ status: "report_created", workItemId: newer.claim.workItemId });
+    await salvage.queueSalvageAppraisalReturnForReport(newer.reportId, { awaitSend: true });
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the outermost merged report rather than an intermediate merge", async () => {
+    const first = String((await createUser("nested-a"))._id);
+    const second = String((await createUser("nested-b"))._id);
+    const third = String((await createUser("nested-c"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([first, second, third])]);
+    const mine = await appraisalWithReport(first, { released: false });
+    const next = await appraisalWithReport(second, { released: false });
+    const last = await appraisalWithReport(third, { released: false });
+    const intermediate = await assetReport(first, {
+      is_merged_report: true, merged_from_report_ids: [oid(mine.reportId), oid(next.reportId)],
+    });
+    const final = await assetReport(first, {
+      is_merged_report: true, merged_from_report_ids: [oid(intermediate), oid(last.reportId)],
+    });
+
+    await expect(salvage.queueSalvageAppraisalReturnForReport(intermediate, { awaitSend: true }))
+      .resolves.toMatchObject({ queued: false, reason: expect.stringContaining("merged into") });
+    expect(upstream.uploadSalvageAppraisalReportPdf).not.toHaveBeenCalled();
+    await salvage.queueSalvageAppraisalReturnForReport(final, { awaitSend: true });
+    expect(upstream.readR2ObjectBuffer).toHaveBeenCalledWith(
+      "asset-insight-test", `asset/${final}/files/v1/schedule.pdf`, 25 * 1024 * 1024,
+    );
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+  });
+
   it("sends the merged report on Retry from a person whose report was merged", async () => {
     const first = String((await createUser("retry-merge-a"))._id);
     const second = String((await createUser("retry-merge-b"))._id);
-    upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([first, second])]);
     const mine = await appraisalWithReport(first, { released: false });
     const theirs = await appraisalWithReport(second, { released: false });
     const merged = await assetReport(first, {

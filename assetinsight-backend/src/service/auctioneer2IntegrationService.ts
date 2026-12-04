@@ -3027,11 +3027,12 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
     return rejectMissingOwnedWorkItem(workItemId, userId);
   }
   if (workItem.kind === SALVAGE_APPRAISAL_KIND) {
-    // An Appraisal worked as an Asset report (owner 2026-12-04) resumes an
-    // interrupted upload like any other Incoming Asset report.
+    // Asset appraisals resume interrupted uploads through the Asset workflow.
+    const hasLinkedAsset = workItem.selectedReportType === "asset"
+      && workItem.status === "report_created"
+      && Boolean(workItem.linkedReportId);
     return salvageAppraisalSetup(workItem, {
-      canResumeUpload: workItem.selectedReportType === "asset" && workItem.status === "report_created" && Boolean(workItem.linkedReportId)
-        ? await canResumeAuctioneerUpload(workItem) : false,
+      canResumeUpload: hasLinkedAsset && await canResumeAuctioneerUpload(workItem),
     });
   }
   // Owner 2026-10-28: read afresh on every open, because the office may have

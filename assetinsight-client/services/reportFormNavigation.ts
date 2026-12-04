@@ -43,6 +43,9 @@ export function navigateToReportForm(
   try {
     window.sessionStorage.setItem(HANDOFF_KEY, JSON.stringify(payload));
   } catch {
+    if (handoff.auctioneer?.kind === "salvageAppraisal") {
+      throw new Error("The browser could not open this Appraisal. Return to Incoming and try again.");
+    }
     // Route navigation remains available when browser storage is restricted.
   }
   router.push(getReportFormPath(handoff.kind));

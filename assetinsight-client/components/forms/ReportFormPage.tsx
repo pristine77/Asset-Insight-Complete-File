@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Loading from "@/components/common/Loading";
 import { useAuthContext } from "@/context/AuthContext";
+import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { AuctioneerService, type AuctioneerWorkItemSetup } from "@/services/auctioneer";
 import { auctioneerSuccessorState } from "./auctioneerContinuation";
 import { loadScopedDraft, type ScopedDraftEnvelope } from "./drafts/storage";
@@ -69,8 +70,9 @@ type LocalDraftFields = { auctioneerWorkItemId?: unknown; clientSubmissionId?: u
 
 export default function ReportFormPage({ kind }: Props) {
   const router = useRouter();
-  const { user } = useAuthContext();
+  const { user, loading } = useAuthContext();
   const userId = user?._id || "";
+  const sessionRevision = captureAuthSession().revision;
   const [handoff, setHandoff] = useState<ReportFormHandoff | null | undefined>();
   const [localDraftCheck, setLocalDraftCheck] = useState<LocalDraftCheck | null>(null);
   const [localDraftRetry, setLocalDraftRetry] = useState(0);
@@ -108,6 +110,10 @@ export default function ReportFormPage({ kind }: Props) {
     ? null
     : `${resumeDraftId}:${String(resumeWorkItemId)}`;
   const localDraftScopeId = localDraftCheck?.scopeId;
+  const isAppraisal = handoff?.auctioneer?.kind === "salvageAppraisal";
+  const invalidAppraisalSession = isAppraisal && (
+    !userId || handoff.ownerId !== userId || handoff.sessionRevision !== sessionRevision
+  );
 
   useEffect(() => {
     // Consuming removes the single-use handoff from session storage. React
@@ -159,8 +165,9 @@ export default function ReportFormPage({ kind }: Props) {
   }, [kind, localDraftRetry, localDraftScopeId, userId]);
 
   useEffect(() => {
-    if (draftSetupKey === null) return;
+    if (draftSetupKey === null || !userId) return;
     const controller = new AbortController();
+    const authSession = { revision: sessionRevision };
     setDraftSetup({ key: draftSetupKey, state: "loading" });
     const restoreIntegration = async () => {
       try {
@@ -168,7 +175,7 @@ export default function ReportFormPage({ kind }: Props) {
           throw new Error("This draft's imported contract reference is invalid. Return to Incoming to open its work item.");
         }
         const setup = await AuctioneerService.getSetup(resumeWorkItemId, { signal: controller.signal });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !isAuthSessionCurrent(authSession)) return;
         const expectedType = kind === "asset" ? "asset" : "lotListing";
         // Linking a placeholder precedes upload acceptance. Resume it only
         // with the server capability and the exact saved identity below.
@@ -186,10 +193,14 @@ export default function ReportFormPage({ kind }: Props) {
         ) {
           throw new Error("This imported draft can no longer be opened as a new report. Check Incoming or your reports for its current status.");
         }
-        setHandoff((current) => current ? { ...current, auctioneer: setup } : current);
+        setHandoff((current) => current ? {
+          ...current,
+          auctioneer: setup,
+          ...(setup.kind === "salvageAppraisal" ? { ownerId: userId, sessionRevision } : {}),
+        } : current);
         setDraftSetup({ key: draftSetupKey, state: "ready" });
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !isAuthSessionCurrent(authSession)) return;
         setDraftSetup({
           key: draftSetupKey,
           state: "error",
@@ -199,7 +210,7 @@ export default function ReportFormPage({ kind }: Props) {
     };
     void restoreIntegration();
     return () => controller.abort();
-  }, [draftSetupKey, draftSetupRetry, kind, resumeContractNo, resumeDraftId, resumeDraftType, resumeSubmissionId, resumeWorkItemId]);
+  }, [draftSetupKey, draftSetupRetry, kind, resumeContractNo, resumeDraftId, resumeDraftType, resumeSubmissionId, resumeWorkItemId, sessionRevision, userId]);
 
   useEffect(() => {
     if (continuation) continuationHeadingRef.current?.focus();
@@ -274,7 +285,7 @@ export default function ReportFormPage({ kind }: Props) {
     void openNextLot({ previous: handoff.auctioneer, reportId, details, pending: true });
   };
 
-  if (handoff === undefined) {
+  if (handoff === undefined || (isAppraisal && loading)) {
     return (
       <div className={styles.loading}>
         <Loading message={`Opening ${title.toLowerCase()}…`} />
@@ -320,7 +331,13 @@ export default function ReportFormPage({ kind }: Props) {
       </header>
 
       <section className={styles.body} aria-label={`${title} form`}>
-        {localDraftCheck && localDraftCheck.state !== "ready" ? (
+        {invalidAppraisalSession ? (
+          <div className={styles.continuation}>
+            <h2>Open this Appraisal from Incoming</h2>
+            <p role="alert">Confirm that the Appraisal is assigned to your current account before opening it.</p>
+            <Link className={primaryButtonClass} href="/incoming">Open Incoming</Link>
+          </div>
+        ) : localDraftCheck && localDraftCheck.state !== "ready" ? (
           localDraftCheck.state === "error" ? (
             <div className={styles.continuation}>
               <h2>Saved draft unavailable</h2>
