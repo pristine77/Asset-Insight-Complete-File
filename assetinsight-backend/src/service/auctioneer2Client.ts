@@ -732,7 +732,11 @@ export async function listReassignedAwayTasks(userId: string): Promise<Auctionee
     );
   }
   const query = new URLSearchParams({ userId: normalizedUserId });
-  return requireArray(await auctioneer2Request(`/tasks/reassigned?${query.toString()}`), ["lots", "items"]);
+  return requireArray(await auctioneer2Request(
+    `/tasks/reassigned?${query.toString()}`,
+    {},
+    { deadlineIncludesBody: true }
+  ), ["lots", "items"]);
 }
 
 export async function listCompletedTasks(): Promise<Auctioneer2Record[]> {

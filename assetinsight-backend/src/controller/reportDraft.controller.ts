@@ -263,22 +263,23 @@ export const upsertReportDraft = async (req: AuthRequest, res: Response) => {
     }
     const clientDraftId = normalizeDraftClientId(rawClientDraftId);
     if (!clientDraftId) return res.status(400).json({ message: "clientDraftId is required" });
-    // An Auctioneer lot reassigned to someone else (owner, 2026-12-03): this
-    // draft and its photos were handed to them. Without this, the first
-    // phone's next autosave would find no draft of its own under this id and
-    // quietly make a second one. The app closes its copy on this code.
-    const auctioneerWorkItemId = formData && typeof formData === "object" ? (formData as any).auctioneerWorkItemId : undefined;
-    if (auctioneerWorkItemId) {
-      const handedOver = await findAuctioneerHandOverAwayFrom(String(req.userId), { workItemId: auctioneerWorkItemId });
-      if (handedOver) {
-        return res.status(409).json({
-          code: AUCTIONEER_LOT_REASSIGNED,
-          message: auctioneerLotReassignedMessage(handedOver.toUserName),
-          toUserName: handedOver.toUserName,
-          lotNumber: handedOver.lotNumber,
-        });
-      }
-    }
+    const auctioneerWorkItemId = formData && typeof formData === "object" ? formData.auctioneerWorkItemId : undefined;
+    const rejectReassignedDraft = async (workItemId: unknown) => {
+      const handedOver = await findAuctioneerHandOverAwayFrom(String(req.userId), {
+        workItemId,
+        clientDraftId,
+        draftType: type,
+      });
+      if (!handedOver) return false;
+      res.status(409).json({
+        code: AUCTIONEER_LOT_REASSIGNED,
+        message: auctioneerLotReassignedMessage(handedOver.toUserName),
+        toUserName: handedOver.toUserName,
+        lotNumber: handedOver.lotNumber,
+      });
+      return true;
+    };
+    if (auctioneerWorkItemId && await rejectReassignedDraft(auctioneerWorkItemId)) return;
     const nextRevision = Math.max(0, Number(revision) || 0);
     const identity = { user: req.userId as any, type, clientDraftId };
     let existing: any = await ReportDraft.findOne(identity).select(
@@ -430,6 +431,11 @@ export const upsertReportDraft = async (req: AuthRequest, res: Response) => {
         $setOnInsert: { user: req.userId as any, type, clientDraftId },
       };
 
+      // An old autosave that lost the draft during an ownership change must
+      // not recreate it, including a retry with no work item in its payload.
+      if (!existing && await rejectReassignedDraft(auctioneerWorkItemId)) return;
+      if (existing?.formData?.auctioneerWorkItemId && !auctioneerWorkItemId &&
+        await rejectReassignedDraft(existing.formData.auctioneerWorkItemId)) return;
       try {
         draft = await ReportDraft.findOneAndUpdate(
           existing
@@ -487,6 +493,7 @@ export const upsertReportDraft = async (req: AuthRequest, res: Response) => {
     const conflictWrite = await ReportDraft.updateOne(
       {
         _id: draft._id,
+        user: req.userId,
         revision: nextRevision,
         contentHash,
         promotedAt: null,
@@ -495,6 +502,7 @@ export const upsertReportDraft = async (req: AuthRequest, res: Response) => {
       { $set: { duplicateLotConflicts } }
     );
     if (conflictWrite.matchedCount !== 1) {
+      if (await rejectReassignedDraft(auctioneerWorkItemId)) return;
       const current = await ReportDraft.findOne(identity).select("-__v +mediaRevision");
       return res.status(409).json({
         code: "STALE_DRAFT_REVISION",

@@ -29,8 +29,7 @@
  *      only the owner changes);
  *   3. tells both of them, once each.
  * The first person's phone then finds the draft gone: its next save is refused
- * with "This lot was reassigned to …" (findAuctioneerHandOverAwayFrom), and the
- * app closes its copy.
+ * with "This lot was reassigned to …" (findAuctioneerHandOverAwayFrom).
  *
  * WHAT IT LEAVES ALONE. A claim that has gone further than a draft — a report
  * created or being sent, a "Create Lot & Continue" in flight, a Re-Open
@@ -175,7 +174,9 @@ export function handOverDraftManifest(media: unknown, lots: unknown): {
   const groups = new Map<string, any[]>();
   for (const item of entries) {
     const key = groupKey(item);
-    groups.set(key, [...(groups.get(key) ?? []), item]);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
   }
   const newIndex = new Map<any, number>();
   let changed = false;
@@ -284,14 +285,13 @@ async function moveDraftsForHandOver(record: IAuctioneerReassignment) {
   const movable = {
     user: record.fromUser,
     "formData.auctioneerWorkItemId": String(record.workItem),
-    promotedAt: { $exists: false },
-    promotionToken: { $exists: false },
+    promotedAt: null,
+    promotionToken: null,
+    submissionStatus: { $ne: "processing" },
     storageMode: { $nin: ["smart_upload", "local_media"] },
   };
   const drafts = await ReportDraft.find(movable).select(fields).lean();
-  const moved: Array<{ _id: Types.ObjectId; type: string; clientDraftId: string }> = [];
-  let mediaHandedOver = 0;
-  let mediaLeftOnDevice = 0;
+  let pending = false;
   for (const listed of drafts as any[]) {
     let draft: any = listed;
     for (let attempt = 0; draft && attempt < DRAFT_MOVE_ATTEMPTS; attempt += 1) {
@@ -300,8 +300,8 @@ async function moveDraftsForHandOver(record: IAuctioneerReassignment) {
       try {
         const result = await ReportDraft.updateOne(
           {
+            ...movable,
             _id: draft._id,
-            user: record.fromUser,
             ...sameCounter("revision", draft.revision),
             ...sameCounter("mediaRevision", draft.mediaRevision),
           },
@@ -309,6 +309,11 @@ async function moveDraftsForHandOver(record: IAuctioneerReassignment) {
             $set: {
               user: record.toUser,
               previewStatus: "idle",
+              auctioneerHandOver: {
+                reassignmentId: record._id,
+                mediaHandedOver: handOver.handedOver,
+                mediaLeftOnDevice: handOver.leftOnDevice,
+              },
               ...(handOver.changed ? { media: handOver.media, lots: handOver.lots } : {}),
             },
             $unset: Object.fromEntries(DRAFT_PREVIEW_FIELDS.map((field) => [field, 1])),
@@ -317,54 +322,61 @@ async function moveDraftsForHandOver(record: IAuctioneerReassignment) {
         );
         matched = result.matchedCount === 1;
       } catch (error: any) {
-        // The same phone draft id already belongs to the new holder: practically
-        // impossible (ids are random), and never worth failing the hand-over.
+        // Keep the original and leave this handoff pending if the recipient
+        // already has a draft with the same client identity.
         if (error?.code === 11000) {
           console.warn("[AuctioneerReassignment] draft not moved: the new holder has the same draft id", { draftId: String(draft._id) });
+          pending = true;
           break;
         }
         throw error;
       }
-      if (matched) {
-        moved.push({ _id: draft._id, type: draft.type, clientDraftId: draft.clientDraftId });
-        mediaHandedOver += handOver.handedOver;
-        mediaLeftOnDevice += handOver.leftOnDevice;
-        break;
-      }
+      if (matched) break;
       // Changed under us, already moved, or promoted: read it again (null ends it).
       draft = await ReportDraft.findOne({ ...movable, _id: draft._id }).select(fields).lean();
       if (draft && attempt === DRAFT_MOVE_ATTEMPTS - 1) {
+        pending = true;
         console.warn("[AuctioneerReassignment] draft kept changing; the next Incoming read moves it", { draftId: String(draft._id) });
       }
     }
   }
-  return { moved, mediaHandedOver, mediaLeftOnDevice };
+  return !pending;
 }
 
 /**
  * Steps 2 and 3, for a record whose claim has moved. Repeatable: drafts
  * already moved are not found again, and the notices have fixed ids.
  */
-async function completeHandOver(record: IAuctioneerReassignment) {
-  const { moved, mediaHandedOver, mediaLeftOnDevice } = await moveDraftsForHandOver(record);
-  // Counts accumulate across a resumed run; the draft lists are unions.
-  const draftIds = [...record.draftIds.map(String), ...moved.map((draft) => String(draft._id))];
-  const clientDrafts = [...record.clientDrafts, ...moved.map((draft) => ({ type: draft.type, clientDraftId: draft.clientDraftId }))];
-  const handed = record.mediaHandedOver + mediaHandedOver;
-  const left = record.mediaLeftOnDevice + mediaLeftOnDevice;
-  await AuctioneerReassignment.updateOne(
-    { _id: record._id },
-    { $set: { draftIds: Array.from(new Set(draftIds)), clientDrafts, mediaHandedOver: handed, mediaLeftOnDevice: left } }
+async function completeHandOver(record: IAuctioneerReassignment): Promise<boolean> {
+  if (!await moveDraftsForHandOver(record)) return false;
+  const moved = await ReportDraft.find({ user: record.toUser, "auctioneerHandOver.reassignmentId": record._id })
+    .select("_id type clientDraftId +auctioneerHandOver").lean();
+  // Recover results persisted with the ownership write, including writes
+  // from an interrupted or concurrent request for this same handoff.
+  const audited = await AuctioneerReassignment.findOneAndUpdate(
+    { _id: record._id, status: "moving" },
+    {
+      $addToSet: {
+        draftIds: { $each: moved.map((draft) => draft._id) },
+        clientDrafts: { $each: moved.map(({ type, clientDraftId }) => ({ type, clientDraftId })) },
+      },
+      $max: {
+        mediaHandedOver: moved.reduce((count, draft) => count + (draft.auctioneerHandOver?.mediaHandedOver ?? 0), 0),
+        mediaLeftOnDevice: moved.reduce((count, draft) => count + (draft.auctioneerHandOver?.mediaLeftOnDevice ?? 0), 0),
+      },
+    },
+    { returnDocument: "after" },
   );
+  if (!audited) return true;
 
   const notices = auctioneerHandOverNotices({
     lotNumber: record.lotNumber,
     contractNo: record.contractNo,
     fromName: record.fromUserName || "another user",
     toName: record.toUserName || "another user",
-    draftCount: new Set(draftIds).size,
-    mediaHandedOver: handed,
-    mediaLeftOnDevice: left,
+    draftCount: audited.draftIds.length,
+    mediaHandedOver: audited.mediaHandedOver,
+    mediaLeftOnDevice: audited.mediaLeftOnDevice,
   });
   const data = {
     workItemId: String(record.workItem),
@@ -389,14 +401,24 @@ async function completeHandOver(record: IAuctioneerReassignment) {
     data,
     notificationId: String(record.toNoticeId),
   });
-  await AuctioneerReassignment.updateOne({ _id: record._id }, { $set: { status: "done", completedAt: new Date() } });
+  await AuctioneerReassignment.updateOne({ _id: record._id, status: "moving" }, { $set: { status: "done", completedAt: new Date() } });
+  return true;
 }
 
 /** Finish any hand-over to this holder that a cut-off run left at "moving". */
-async function resumeHandOversTo(workItemId: Types.ObjectId, toUserId: string): Promise<number> {
-  const pending = await AuctioneerReassignment.find({ workItem: workItemId, toUser: toUserId, status: "moving" });
-  for (const record of pending) await completeHandOver(record);
-  return pending.length;
+async function resumeHandOversTo(workItem: { _id: Types.ObjectId; auctioneerReassignedAt?: Date }, toUserId: string) {
+  const pending = await AuctioneerReassignment.find({
+    workItem: workItem._id,
+    toUser: toUserId,
+    status: "moving",
+    reassignedAt: workItem.auctioneerReassignedAt ?? null,
+  });
+  const completed = [];
+  for (const record of pending) {
+    if (!await completeHandOver(record)) return { done: false, completed };
+    completed.push(String(record.fromUser));
+  }
+  return { done: true, completed };
 }
 
 async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<AuctioneerHandOverOutcome> {
@@ -409,12 +431,29 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
     .lean();
   if (!workItem || !sameId(workItem.contract?.id, candidate.contractId)) return { ...base, outcome: "nothing" };
   const holderId = String(workItem.claimedBy);
+  const reassignedAt = candidate.reassignedAt;
+  const eventTime = reassignedAt?.getTime();
+  const previousReassignment = workItem.auctioneerReassignedAt as Date | undefined;
+  const claimIdentity = {
+    _id: workItem._id,
+    claimedBy: holderId,
+    claimedAt: new Date(workItem.claimedAt),
+    auctioneerReassignedAt: previousReassignment ?? null,
+  };
+  const isNewEvent = eventTime !== undefined && Number.isFinite(eventTime) &&
+    (!previousReassignment || eventTime > previousReassignment.getTime());
 
   if (sameId(holderId, candidate.toUserId)) {
-    const resumed = await resumeHandOversTo(workItem._id, holderId);
-    return { ...base, outcome: resumed ? "resumed" : "nothing" };
+    const resumed = await resumeHandOversTo(workItem, holderId);
+    if (resumed.done && isNewEvent) {
+      // A lot can leave this holder and return between reads. Record the
+      // newer authority even if Asset Insight never saw the intermediate owner.
+      await AuctioneerWorkItem.updateOne(claimIdentity, { $set: { auctioneerReassignedAt: reassignedAt } });
+    }
+    return { ...base, outcome: resumed.completed.length ? "resumed" : "nothing", fromUserId: resumed.completed[0] };
   }
   if (candidate.fromUserId && !sameId(holderId, candidate.fromUserId)) return { ...base, outcome: "nothing" };
+  if (!isNewEvent) return { ...base, outcome: "nothing" };
 
   const refusal = auctioneerClaimHandOverRefusal(workItem);
   if (refusal) return { ...base, outcome: "kept", fromUserId: holderId, reason: refusal };
@@ -422,10 +461,15 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
   const assignable = await User.exists({ _id: candidate.toUserId, role: "user", isVerified: true, isBlocked: { $ne: true } });
   if (!assignable) return { ...base, outcome: "unavailable", fromUserId: holderId, reason: "the new holder cannot use Asset Insight" };
 
+  // Finish bringing the draft to the current holder before giving the lot to
+  // a third person; a pending A-to-B draft would otherwise be missed by B-to-C.
+  const prior = await resumeHandOversTo(workItem, holderId);
+  if (!prior.done) return { ...base, outcome: "nothing", fromUserId: holderId, reason: "previous hand-off has a pending draft" };
+
   const names = await userNames([holderId, candidate.toUserId]);
-  const claimedAt = new Date(workItem.claimedAt);
-  const handOverKey = `${String(workItem._id)}:${holderId.toLowerCase()}:${candidate.toUserId.toLowerCase()}:${claimedAt.getTime()}`;
-  const record = await AuctioneerReassignment.findOneAndUpdate(
+  const handOverKey = `${String(workItem._id)}:${holderId.toLowerCase()}:${candidate.toUserId.toLowerCase()}:${claimIdentity.claimedAt.getTime()}:${eventTime}`;
+  await AuctioneerReassignment.init();
+  let record = await AuctioneerReassignment.findOneAndUpdate(
     { handOverKey },
     {
       $setOnInsert: {
@@ -440,7 +484,7 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
         fromUserName: names.get(holderId.toLowerCase()) || undefined,
         toUser: new Types.ObjectId(candidate.toUserId),
         toUserName: candidate.toUserName?.trim() || names.get(candidate.toUserId.toLowerCase()) || undefined,
-        reassignedAt: candidate.reassignedAt,
+        reassignedAt,
         trigger: candidate.trigger,
         status: "moving",
         fromNoticeId: new Types.ObjectId(),
@@ -449,7 +493,18 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
     },
     { upsert: true, returnDocument: "after" }
   );
-  if (!record) return { ...base, outcome: "nothing" };
+  if (!record || record.status === "done") return { ...base, outcome: "nothing" };
+  if (record.status === "raced") {
+    // A temporary active-key conflict can clear without changing the source
+    // claim. Reuse the original receipt and notice IDs on a later attempt.
+    const restarted = await AuctioneerReassignment.findOneAndUpdate(
+      { _id: record._id, status: { $in: ["moving", "raced"] } },
+      { $set: { status: "moving" } },
+      { returnDocument: "after" },
+    );
+    if (!restarted) return { ...base, outcome: "nothing" };
+    record = restarted;
+  }
 
   // Step 1: the claim. Compare-and-set on exactly the state read above, so a
   // report created on the first phone a moment ago is never taken from them.
@@ -458,12 +513,14 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
   try {
     const moved = await AuctioneerWorkItem.updateOne(
       {
-        _id: workItem._id,
-        claimedBy: holderId,
-        claimedAt,
+        ...claimIdentity,
         status: "claimed",
-        linkedReportId: { $exists: false },
-        queuedContinuation: { $exists: false },
+        linkedReportId: null,
+        queuedContinuation: null,
+        contractAccessRevision: null,
+        proposalList: null,
+        activeContractKey: workItem.activeContractKey,
+        "delivery.status": { $in: ["not_ready", null] },
       },
       {
         $set: {
@@ -471,13 +528,14 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
           assignmentUserId: new Types.ObjectId(candidate.toUserId),
           activeContractKey: auctioneer2ActiveContractKey(candidate.contractId, candidate.toUserId, candidate.cycleKey),
           claimedAt: new Date(),
+          auctioneerReassignedAt: reassignedAt,
         },
       },
       { overwriteImmutable: true }
     );
     if (moved.modifiedCount !== 1) {
-      const now: any = await AuctioneerWorkItem.findById(workItem._id).select("claimedBy").lean();
-      if (!now || !sameId(now.claimedBy, candidate.toUserId)) {
+      const now = await AuctioneerWorkItem.findById(workItem._id).select("claimedBy auctioneerReassignedAt").lean();
+      if (!now || !sameId(now.claimedBy, candidate.toUserId) || now.auctioneerReassignedAt?.getTime() !== eventTime) {
         await AuctioneerReassignment.updateOne({ _id: record._id, status: "moving" }, { $set: { status: "raced" } });
         return { ...base, outcome: "nothing", fromUserId: holderId, reason: "the claim changed while it was being handed over" };
       }
@@ -532,29 +590,33 @@ export async function handOverReassignedAuctioneerLots(candidates: AuctioneerHan
  */
 export async function findAuctioneerHandOverAwayFrom(
   userId: string,
-  input: { workItemId?: unknown; clientDraftId?: unknown }
+  input: { workItemId?: unknown; clientDraftId?: unknown; draftType?: unknown }
 ): Promise<{ toUserName: string; lotNumber?: string; workItemId: string } | null> {
   if (!isObjectId(userId)) return null;
   const workItemId = typeof input.workItemId === "string" ? input.workItemId.trim() : "";
   const clientDraftId = typeof input.clientDraftId === "string" ? input.clientDraftId.trim() : "";
-  const filter = isObjectId(workItemId)
-    ? { workItem: new Types.ObjectId(workItemId), fromUser: new Types.ObjectId(userId) }
-    : clientDraftId
-      ? { fromUser: new Types.ObjectId(userId), "clientDrafts.clientDraftId": clientDraftId }
-      : null;
-  if (!filter) return null;
-  const record: any = await AuctioneerReassignment.findOne({ ...filter, status: { $in: ["moving", "done"] } })
+  const identities = [];
+  if (isObjectId(workItemId)) identities.push({ workItem: new Types.ObjectId(workItemId) });
+  if (clientDraftId && (input.draftType === "asset" || input.draftType === "lotListing")) {
+    identities.push({ clientDrafts: { $elemMatch: { clientDraftId, type: input.draftType } } });
+  }
+  if (identities.length === 0) return null;
+  const record = await AuctioneerReassignment.findOne({
+    fromUser: new Types.ObjectId(userId), $or: identities, status: { $in: ["moving", "done"] },
+  })
     .sort({ createdAt: -1 })
-    .select("workItem toUserName lotNumber")
+    .select("workItem toUser toUserName lotNumber")
     .lean();
   if (!record) return null;
   const current: any = await AuctioneerWorkItem.findById(record.workItem).select("claimedBy").lean();
   if (!current || sameId(current.claimedBy, userId)) return null;
-  return { toUserName: record.toUserName || "another user", lotNumber: record.lotNumber, workItemId: String(record.workItem) };
+  const currentHolder = String(current.claimedBy);
+  const name = sameId(record.toUser, currentHolder) ? record.toUserName : (await userNames([currentHolder])).get(currentHolder.toLowerCase());
+  return { toUserName: name || "another user", lotNumber: record.lotNumber, workItemId: String(record.workItem) };
 }
 
 /** The refusal a phone sees for a lot handed on, as a code and the owner's words. */
 export const AUCTIONEER_LOT_REASSIGNED = "AUCTIONEER_LOT_REASSIGNED";
 export function auctioneerLotReassignedMessage(toUserName: string): string {
-  return `This lot was reassigned to ${toUserName}. Your draft and its photos were handed to them, so this copy is closed.`;
+  return `This lot was reassigned to ${toUserName}. Refresh Incoming to see your current assignments.`;
 }

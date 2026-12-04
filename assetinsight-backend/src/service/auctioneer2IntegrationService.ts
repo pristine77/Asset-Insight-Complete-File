@@ -1012,6 +1012,8 @@ export function clearAuctioneer2IncomingCacheForTests() {
   scheduleAChoicePromises.clear();
   proposalListCaches.clear();
   proposalListPromises.clear();
+  reassignedAwayCheckedAt.clear();
+  reassignedAwayUnavailableUntil = 0;
 }
 
 /*
@@ -1328,22 +1330,35 @@ function buildIncomingCycles(source: IncomingSource): IncomingCycle[] {
  *   - the new holder's tasks name who each lot came from (`reassignedFrom`);
  *     whoever still claims it hands it to them. This is the side that matters
  *     when the first person is off sick and their phone is off.
- *   - the first holder's own lots taken away (GET /tasks/reassigned), so their
- *     copy closes and they are told even before the new holder looks.
+ *   - the first holder's own lots taken away (GET /tasks/reassigned), so they
+ *     are told even before the new holder looks.
  * Never fails the read: an Auctioneer 2.0 without the endpoint, or a hand-over
  * error, is logged and the list is built as before.
  */
 const REASSIGNED_AWAY_POLL_MS = 2 * 60 * 1000;
+const REASSIGNED_AWAY_UNAVAILABLE_MS = 5 * 60 * 1000;
 const reassignedAwayCheckedAt = new Map<string, number>();
+let reassignedAwayUnavailableUntil = 0;
+
+function reassignmentDate(value: unknown): Date | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  const at = new Date(value);
+  return Number.isFinite(at.getTime()) ? at : undefined;
+}
 
 async function settleAuctioneerReassignments(userId: string, source: IncomingSource, force: boolean) {
   const candidates: AuctioneerHandOverCandidate[] = [];
+  // Cached tasks can render Incoming, but cannot authorize a hand-over.
+  if (!force && source.tasks.some((task) => nestedRecord(task, ["reassignedFrom"]))) {
+    source.tasks = await loadTasksForUser(userId, true);
+  }
   for (const raw of source.tasks) {
     const from = nestedRecord(raw, ["reassignedFrom"]);
-    if (!from || !textValue(from, ["userId"])) continue;
+    const priorHolder = from && textValue(from, ["userId"]);
+    const at = from && reassignmentDate(firstValue(from, ["at"]));
+    if (!priorHolder || !Types.ObjectId.isValid(priorHolder) || userIdsMatch(priorHolder, userId) || !at) continue;
     const task = normalizeTask(raw);
     if (!task.lotId || !task.contractId || !userIdsMatch(String(task.assignedUserId || ""), userId)) continue;
-    const at = new Date(String(firstValue(from, ["at"]) ?? ""));
     candidates.push({
       cycleKey: taskCycleKeyFor(task.contractId, { lotId: task.lotId, raw }),
       contractId: task.contractId,
@@ -1351,7 +1366,7 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
       lotId: task.lotId,
       lotNumber: textValue(raw, ["lot.lotNumber", "lotNumber"]),
       toUserId: userId,
-      reassignedAt: Number.isNaN(at.getTime()) ? undefined : at,
+      reassignedAt: at,
       trigger: "new_holder",
     });
   }
@@ -1359,8 +1374,12 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
   // Only a user holding a claim that is still a draft has anything to hand
   // over, so nobody else's poll costs Auctioneer 2.0 a request.
   const userKey = userId.trim().toLowerCase();
+  const now = Date.now();
+  for (const [key, checkedAt] of reassignedAwayCheckedAt) {
+    if (now - checkedAt >= REASSIGNED_AWAY_POLL_MS) reassignedAwayCheckedAt.delete(key);
+  }
   const lastAway = reassignedAwayCheckedAt.get(userKey) ?? 0;
-  const due = force || Date.now() - lastAway >= REASSIGNED_AWAY_POLL_MS;
+  const due = now >= reassignedAwayUnavailableUntil && (force || now - lastAway >= REASSIGNED_AWAY_POLL_MS);
   if (due && await AuctioneerWorkItem.exists({ claimedBy: userId, status: "claimed", linkedReportId: { $exists: false } })) {
     reassignedAwayCheckedAt.set(userKey, Date.now());
     try {
@@ -1368,18 +1387,21 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
         const lotId = textValue(lot, ["lotId"]);
         const contractId = textValue(lot, ["contractId"]);
         const holder = textValue(lot, ["currentHolderId"]);
-        if (!lotId || !contractId || !holder || userIdsMatch(holder, userId)) continue;
-        const at = new Date(String(firstValue(lot, ["reassignedAt"]) ?? ""));
+        const eventHolder = textValue(lot, ["toUserId"]);
+        const at = reassignmentDate(firstValue(lot, ["reassignedAt"]));
+        // The event timestamp belongs to the named recipient. A later holder
+        // must be confirmed through their own Incoming task.
+        if (!lotId || !contractId || !holder || !eventHolder || !at ||
+          !userIdsMatch(holder, eventHolder) || userIdsMatch(holder, userId)) continue;
         candidates.push({
           cycleKey: taskCycleKeyFor(contractId, { lotId, raw: lot }),
           contractId,
           lotId,
           lotNumber: textValue(lot, ["lotNumber"]),
           toUserId: holder,
-          // The name Auctioneer gave applies only when the holder is who it named.
-          toUserName: userIdsMatch(String(textValue(lot, ["toUserId"]) || ""), holder) ? textValue(lot, ["toUserName"]) : undefined,
+          toUserName: textValue(lot, ["toUserName"]),
           fromUserId: userId,
-          reassignedAt: Number.isNaN(at.getTime()) ? undefined : at,
+          reassignedAt: at,
           trigger: "first_holder",
         });
       }
@@ -1387,6 +1409,10 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
       // Older Auctioneer 2.0 (no endpoint yet) or a passing outage: the new
       // holder's side still hands the lot over.
       if (!(error instanceof Auctioneer2ClientError)) throw error;
+      if (error.upstreamStatus === 404 || error.upstreamStatus === 405 ||
+        (error.code === "auctioneer2_invalid_response" && error.upstreamStatus === 200)) {
+        reassignedAwayUnavailableUntil = now + REASSIGNED_AWAY_UNAVAILABLE_MS;
+      }
       console.warn("[Auctioneer2] lots reassigned away could not be read", { code: error.code });
     }
   }

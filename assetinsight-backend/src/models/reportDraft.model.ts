@@ -78,6 +78,15 @@ const reportDraftSchema = new mongoose.Schema(
     // Mongo stores the ordered manifest; original bytes live in R2. Smart
     // Upload media continues to live in its durable upload session.
     media: { type: [reportDraftMediaSchema], default: [] },
+    // Written with the ownership change so a resumed handoff can reconcile its notices.
+    auctioneerHandOver: {
+      type: new mongoose.Schema({
+        reassignmentId: { type: mongoose.Schema.Types.ObjectId, required: true },
+        mediaHandedOver: { type: Number, required: true },
+        mediaLeftOnDevice: { type: Number, required: true },
+      }, { _id: false }),
+      select: false,
+    },
     // Draft previews are revision-bound. A stale worker may finish after the
     // user saves a newer revision, so lifecycle writes are revision-guarded.
     previewStatus: {

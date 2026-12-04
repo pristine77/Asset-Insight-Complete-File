@@ -217,6 +217,7 @@ export interface IAuctioneerWorkItem extends Document {
   };
   claimedBy: Types.ObjectId;
   claimedAt: Date;
+  auctioneerReassignedAt?: Date;
   selectedReportType: AuctioneerReportType;
   clientSubmissionId: string;
   continuationOfWorkItemId?: Types.ObjectId;
@@ -445,6 +446,8 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
       default: Date.now,
       immutable: true,
     },
+    // The latest provider reassignment that changed this claim's owner.
+    auctioneerReassignedAt: { type: Date },
     selectedReportType: {
       type: String,
       enum: ["asset", "lotListing"],

@@ -429,6 +429,14 @@ export async function linkAuctioneerReport(input: {
     { returnDocument: "after" }
   );
   if (!updated) {
+    const handedOver = await findAuctioneerHandOverAwayFrom(String(userId), { workItemId: String(workItemId) });
+    if (handedOver) {
+      throw new AuctioneerReportContextError(
+        auctioneerLotReassignedMessage(handedOver.toUserName),
+        409,
+        AUCTIONEER_LOT_REASSIGNED
+      );
+    }
     throw new AuctioneerReportContextError(
       "This Auctioneer contract already has a different report.",
       409,

@@ -79,12 +79,15 @@ const bearer = (id: unknown) => ({
 });
 
 /** Auctioneer 2.0's Incoming task for lot-1, as given to `userId`, optionally from someone. */
-function lotTask(userId: string, reassignedFrom?: string) {
+const firstReassignment = "2026-12-03T15:00:00.000Z";
+const nextReassignment = "2026-12-03T15:01:00.000Z";
+
+function lotTask(userId: string, reassignedFrom?: string, at = firstReassignment) {
   return {
     id: "task-1",
     assignedTo: userId,
     contractNumber: "C-100",
-    ...(reassignedFrom ? { reassignedFrom: { userId: reassignedFrom, at: "2026-12-03T15:00:00.000Z" } } : { reassignedFrom: null }),
+    ...(reassignedFrom ? { reassignedFrom: { userId: reassignedFrom, at } } : { reassignedFrom: null }),
     lot: { id: "lot-1", contractId: "contract-1", eventId: "event-1", lotNumber: "0412", description: "Excavator", status: "OpToDo" },
     submission: { id: "submission-1" },
     services: [],
@@ -266,6 +269,39 @@ describe("a lot reassigned in Auctioneer 2.0", () => {
     expect(upstream.notify).toHaveBeenCalledWith(expect.objectContaining({ userId: ann, body: expect.stringMatching(/^This lot \(contract C-100\) was reassigned to Bob Field\./) }));
   });
 
+  it("refreshes a cached reassignment hint before allowing it to change ownership", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    const bob = String((await createUser("Bob"))._id);
+    const { claim, draft } = await annStartsTheLot(ann);
+    await User.updateOne({ _id: bob }, { $set: { isBlocked: true } });
+    upstream.listIncomingTasks.mockResolvedValue([lotTask(bob, ann)]);
+    await integration.listAuctioneerIncoming(true, bob);
+    await User.updateOne({ _id: bob }, { $set: { isBlocked: false } });
+
+    upstream.listIncomingTasks.mockClear();
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    await integration.listAuctioneerIncoming(false, bob);
+    expect(upstream.listIncomingTasks).toHaveBeenCalledTimes(1);
+    expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean())?.claimedBy)).toBe(ann);
+    expect(String((await ReportDraft.findById(draft._id).lean())?.user)).toBe(ann);
+    expect(await AuctioneerReassignment.countDocuments()).toBe(0);
+  });
+
+  it("does not take a current holder's authority from an older recipient's event", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    const bob = String((await createUser("Bob"))._id);
+    const carol = String((await createUser("Carol"))._id);
+    const { claim } = await annStartsTheLot(ann);
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    upstream.listReassignedAwayTasks.mockResolvedValue([
+      { lotId: "lot-1", contractId: "contract-1", reassignedAt: firstReassignment, toUserId: bob, currentHolderId: carol },
+    ]);
+    await integration.listAuctioneerIncoming(true, ann);
+    expect(upstream.listReassignedAwayTasks).toHaveBeenCalledWith(ann);
+    expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean())?.claimedBy)).toBe(ann);
+    expect(await AuctioneerReassignment.countDocuments()).toBe(0);
+  });
+
   it("does not ask Auctioneer about a user who holds no draft claim, and survives an Auctioneer without the endpoint", async () => {
     const ann = String((await createUser("Ann"))._id);
     upstream.listIncomingTasks.mockResolvedValue([]);
@@ -317,11 +353,95 @@ describe("a lot reassigned in Auctioneer 2.0", () => {
     upstream.listIncomingTasks.mockResolvedValue([lotTask(bob, ann)]);
     await integration.listAuctioneerIncoming(true, bob);
 
-    upstream.listIncomingTasks.mockResolvedValue([lotTask(ann, bob)]);
+    upstream.listIncomingTasks.mockResolvedValue([lotTask(ann, bob, nextReassignment)]);
     await integration.listAuctioneerIncoming(true, ann);
     expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean() as any).claimedBy)).toBe(ann);
     expect(await handOver.findAuctioneerHandOverAwayFrom(ann, { workItemId: claim.workItemId })).toBeNull();
     expect(await handOver.findAuctioneerHandOverAwayFrom(bob, { workItemId: claim.workItemId })).toMatchObject({ toUserName: "Ann" });
+  });
+
+  it("finishes a pending draft before a second handoff and ignores an older provider event", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    const bob = String((await createUser("Bob"))._id);
+    const carol = String((await createUser("Carol"))._id);
+    const { claim, draft, cycleKey } = await annStartsTheLot(ann);
+    const candidate = (toUserId: string, time: string) => ({
+      cycleKey, contractId: "contract-1", lotId: "lot-1", toUserId,
+      reassignedAt: new Date(time), trigger: "new_holder" as const,
+    });
+
+    // Simulate the draft changing on each bounded update attempt after the
+    // work item's claim has already moved.
+    const original = ReportDraft.updateOne.bind(ReportDraft);
+    const conflicts = vi.spyOn(ReportDraft, "updateOne").mockImplementation(((filter: any, update: any, options: any) =>
+      original({ ...filter, revision: -1 }, update, options)
+    ) as any);
+    try {
+      await handOver.handOverReassignedAuctioneerLots([candidate(bob, firstReassignment)]);
+    } finally {
+      conflicts.mockRestore();
+    }
+    expect(await AuctioneerReassignment.findOne().lean()).toMatchObject({ status: "moving" });
+    expect(String((await ReportDraft.findById(draft._id).lean())?.user)).toBe(ann);
+    expect(upstream.notify).not.toHaveBeenCalled();
+
+    await handOver.handOverReassignedAuctioneerLots([candidate(carol, nextReassignment)]);
+    await handOver.handOverReassignedAuctioneerLots([candidate(bob, firstReassignment)]);
+    const work = await AuctioneerWorkItem.findById(claim.workItemId).lean();
+    expect(String(work?.claimedBy)).toBe(carol);
+    expect(work?.auctioneerReassignedAt?.toISOString()).toBe(nextReassignment);
+    const finalDraft = await ReportDraft.findById(draft._id).lean();
+    expect(String(finalDraft?.user)).toBe(carol);
+    expect(finalDraft?.media.map(({ clientFileId }) => clientFileId)).toEqual(["photo-1", "photo-3"]);
+    expect(await AuctioneerReassignment.countDocuments({ status: "done" })).toBe(2);
+    expect(await handOver.findAuctioneerHandOverAwayFrom(ann, { workItemId: claim.workItemId })).toMatchObject({ toUserName: "Carol" });
+  });
+
+  it("retains a promotion acquired between the handoff read and the draft write", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    const bob = String((await createUser("Bob"))._id);
+    const { draft } = await annStartsTheLot(ann);
+    const original = ReportDraft.updateOne.bind(ReportDraft);
+    const promote = vi.spyOn(ReportDraft, "updateOne").mockImplementationOnce((async (...args: any[]) => {
+      await ReportDraft.collection.updateOne({ _id: draft._id }, { $set: { promotionToken: "promotion-in-progress" } });
+      return original(...args as [any, any]);
+    }) as any);
+    try {
+      upstream.listIncomingTasks.mockResolvedValue([lotTask(bob, ann)]);
+      await integration.listAuctioneerIncoming(true, bob);
+    } finally {
+      promote.mockRestore();
+    }
+    const retained = await ReportDraft.findById(draft._id).lean();
+    expect(String(retained?.user)).toBe(ann);
+    expect(retained?.promotionToken).toBe("promotion-in-progress");
+    expect(retained?.media).toHaveLength(3);
+  });
+
+  it("recovers the exact notice counts after the draft moved but recording the result failed", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    const bob = String((await createUser("Bob"))._id);
+    const { draft } = await annStartsTheLot(ann);
+    const original = AuctioneerReassignment.findOneAndUpdate.bind(AuctioneerReassignment);
+    const failedAudit = vi.spyOn(AuctioneerReassignment, "findOneAndUpdate").mockImplementation(((filter: any, update: any, options: any) => {
+      if (filter.status === "moving") throw new Error("Simulated audit interruption");
+      return original(filter, update, options);
+    }) as any);
+    try {
+      upstream.listIncomingTasks.mockResolvedValue([lotTask(bob, ann)]);
+      await integration.listAuctioneerIncoming(true, bob);
+    } finally {
+      failedAudit.mockRestore();
+    }
+    expect(String((await ReportDraft.findById(draft._id).lean())?.user)).toBe(bob);
+    expect(await AuctioneerReassignment.findOne().lean()).toMatchObject({ status: "moving" });
+    expect(upstream.notify).not.toHaveBeenCalled();
+
+    await integration.listAuctioneerIncoming(true, bob);
+    expect(await AuctioneerReassignment.findOne().lean()).toMatchObject({ status: "done", mediaHandedOver: 2, mediaLeftOnDevice: 1 });
+    expect(await handOver.findAuctioneerHandOverAwayFrom(ann, { clientDraftId: "ann-phone-draft-1", draftType: "asset" })).toMatchObject({ toUserName: "Bob" });
+    expect(await handOver.findAuctioneerHandOverAwayFrom(ann, { clientDraftId: "ann-phone-draft-1", draftType: "lotListing" })).toBeNull();
+    expect(upstream.notify).toHaveBeenCalledTimes(2);
   });
 });
 
