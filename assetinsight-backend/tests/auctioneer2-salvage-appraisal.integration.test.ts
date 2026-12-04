@@ -81,6 +81,9 @@ function appraisal(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** What Incoming shows for appraisal()'s three items. */
+const ITEMS_TEXT = "2019 CAT 950M – Wheel loader (S/N CAT0950MXYZ); 2015 Ford F-150 (S/N 1FTFW1EF5FFA00000); Shop tools";
+
 function ordinaryContract(userId: string) {
   return {
     id: "contract-825291",
@@ -209,7 +212,8 @@ describe("Salvage Appraisals in Incoming", () => {
       contractId: "contract-sa-1",
       contractNo: "826100",
       customerName: "Prairie Mutual",
-      description: "Flood damaged loader",
+      // The Schedule A items, not the contract's own description.
+      description: ITEMS_TEXT,
       eventTitle: "Salvage Sale",
       eventDate: "2026-12-10",
       location: "Regina, Saskatchewan, Canada",
@@ -223,6 +227,55 @@ describe("Salvage Appraisals in Incoming", () => {
     });
     expect(upstream.listSalvageAppraisals).toHaveBeenCalledWith(owner, { includeCompleted: true });
     expect((await integration.getAuctioneerIncomingSummary(owner, { includeSalvage: true })).availableCount).toBe(2);
+  });
+
+  /*
+     Owner 2026-12-03, Salvage contract 826081 listed as "Test" although its
+     Schedule A held a 2011 Toyota: "why did the description not flowing to
+     Asset Insight even though i describe in Sch A?" — "Yes, show the items".
+  */
+  it("describes a Salvage row by its Schedule A items, and by the contract only when they say nothing", async () => {
+    const owner = String((await createUser("describe"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([
+      appraisal({
+        contractId: "contract-826081", contractNumber: "826081", description: "Test",
+        items: [{ id: "item-t", itemNumber: 1, year: "2011", make: "Toyota", model: null, serialNumber: "111111", description: null, hoursShowing: null, odometerShowing: null }],
+      }),
+      appraisal({
+        contractId: "contract-blank", contractNumber: "826082", description: "Hail claim",
+        items: [{ id: "item-b", itemNumber: 1, year: null, make: null, model: null, serialNumber: null, description: null, hoursShowing: null, odometerShowing: null }],
+      }),
+      appraisal({ contractId: "contract-none", contractNumber: "826083", description: "Fire claim", items: [] }),
+      appraisal({
+        contractId: "contract-many", contractNumber: "826084",
+        items: ["Loader", "Grader", "Dozer", "Skid steer", "Excavator"].reverse().map((description, index) => ({
+          id: `item-${index}`, itemNumber: 5 - index, year: null, make: null, model: null, serialNumber: null, description, hoursShowing: null, odometerShowing: null,
+        })),
+      }),
+    ]);
+
+    const rows = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
+    const described = Object.fromEntries(rows.map((row: any) => [row.contractNo, row.description]));
+    expect(described).toEqual({
+      "826081": "2011 Toyota (S/N 111111)",
+      "826082": "Hail claim",
+      "826083": "Fire claim",
+      // In Auctioneer's item order, three named and the rest counted.
+      "826084": "Loader; Grader; Dozer (+2 more)",
+    });
+
+    // Once claimed the row still reads the items, while the work item and the
+    // Salvage form keep the office's words.
+    const offer = rows.find((row: any) => row.contractNo === "826081")!;
+    const claim = await integration.claimAuctioneerIncoming(offer.cycleKey, owner, "salvage");
+    const listed = (await integration.listAuctioneerIncoming(false, owner, { includeSalvage: true }))
+      .find((row: any) => row.workItemId === claim.workItemId);
+    expect(listed).toMatchObject({ status: "claimed", description: "2011 Toyota (S/N 111111)" });
+    const saved: any = await Work.findById(claim.workItemId).lean();
+    expect(saved.contract.description).toBe("Test");
+    const setup: any = await integration.getAuctioneerWorkItemSetup(claim.workItemId, owner);
+    expect(setup.contract.description).toBe("Test");
+    expect(setup.salvageAppraisal.description).toBe("Test");
   });
 
   it("still lists ordinary work when Auctioneer cannot list Salvage Appraisals", async () => {

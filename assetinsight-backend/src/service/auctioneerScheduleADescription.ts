@@ -68,7 +68,23 @@ export function isScheduleAReference(description: unknown): boolean {
    from them — then its description when filled in, then the serial / VIN.
        "2021 Chevy Blazer (S/N 3746827342374)"
 */
-function itemLabel(item: Auctioneer2ScheduleAItem): string {
+/**
+ * The fields the item text is built from. A contract's Schedule A item
+ * (Auctioneer2ScheduleAItem) has them all; a Salvage Appraisal's item has no
+ * title and is ordered by its item number, so the caller passes that as
+ * sortOrder (see salvageItemsDescription).
+ */
+export type ScheduleAItemText = {
+  title?: unknown;
+  year?: unknown;
+  make?: unknown;
+  model?: unknown;
+  description?: unknown;
+  serialNumber?: unknown;
+  sortOrder?: number;
+};
+
+function itemLabel(item: ScheduleAItemText): string {
   const description = clean(item.description);
   const base = clean(item.title) || [item.year, item.make, item.model].map(clean).filter(Boolean).join(" ");
   const what = !base
@@ -82,10 +98,10 @@ function itemLabel(item: Auctioneer2ScheduleAItem): string {
 }
 
 /** "" when no item has anything to show. */
-export function scheduleADescriptionFromItems(items: readonly Auctioneer2ScheduleAItem[]): string {
+export function scheduleADescriptionFromItems(items: readonly ScheduleAItemText[]): string {
   const ordered = items
     .map((item, index) => ({ item, index }))
-    .sort((a, b) => (a.item.sortOrder - b.item.sortOrder) || (a.index - b.index))
+    .sort((a, b) => ((a.item.sortOrder ?? 0) - (b.item.sortOrder ?? 0)) || (a.index - b.index))
     .map(({ item }) => item);
   const labels = ordered.map(itemLabel).filter(Boolean);
   if (!labels.length) return "";

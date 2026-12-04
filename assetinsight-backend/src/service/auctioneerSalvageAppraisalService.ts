@@ -47,6 +47,7 @@ import {
   uploadSalvageAppraisalReportPdf,
   type Auctioneer2SalvageAppraisal,
 } from "./auctioneer2Client.js";
+import { scheduleADescriptionFromItems } from "./auctioneerScheduleADescription.js";
 import { auctioneer2ActiveContractKey } from "../utils/auctioneer2WorkItemKeys.js";
 import { readR2ObjectBuffer, resolveR2ObjectLocationFromUrl } from "../utils/r2Storage/r2Upload.js";
 
@@ -185,6 +186,37 @@ function appraisalCustomerName(appraisal: { customer?: { name?: string | null; c
   return appraisal.customer?.company || appraisal.customer?.name || undefined;
 }
 
+/*
+   DESCRIPTION IN INCOMING (owner 2026-12-03, Salvage contract 826081: "why
+   did the description not flowing to Asset Insight even though i describe in
+   Sch A?", then "Yes, show the items"). A Salvage row's Description is the
+   appraisal's Schedule A items, written as for a "See Schedule A" contract
+   (auctioneerScheduleADescription.ts): year, make and model, the item's own
+   description when filled in, then the serial —
+       "2011 Toyota (S/N 111111)"
+       "2019 CAT 950M – Wheel loader (S/N CAT0950MXYZ); Shop tools"
+   and past three items "A; B; C (+2 more)". The contract's own description shows only when no item has anything to
+   show. Display only: the claimed work item, the Salvage form and what goes
+   back to Auctioneer keep the office's words.
+*/
+export function salvageItemsDescription(items: unknown): string {
+  if (!Array.isArray(items)) return "";
+  return scheduleADescriptionFromItems(items.map((item: any, index) => ({
+    year: item?.year,
+    make: item?.make,
+    model: item?.model,
+    description: item?.description,
+    serialNumber: item?.serialNumber,
+    // Auctioneer numbers the items in Schedule A order.
+    sortOrder: typeof item?.itemNumber === "number" && Number.isFinite(item.itemNumber) ? item.itemNumber : index + 1,
+  })));
+}
+
+function salvageRowDescription(items: unknown, contractDescription: unknown): { description?: string } {
+  const fromItems = salvageItemsDescription(items);
+  return fromItems ? { description: fromItems } : present("description", contractDescription);
+}
+
 function isOpenSalvageWork(work: any): boolean {
   return ["claimed", "report_created"].includes(String(work?.status)) &&
     work?.delivery?.status !== "sent" && Boolean(work?.activeContractKey);
@@ -238,7 +270,7 @@ function rowFromWork(work: any, userId: string) {
     // The phone app refuses a whole list with an empty contract number.
     contractNo: String(contract.contractNo || contract.id),
     ...present("customerName", contract.customerName),
-    ...present("description", contract.description),
+    ...salvageRowDescription(work.salvageAppraisal?.items, contract.description),
     ...present("eventTitle", contract.eventTitle),
     ...present("eventDate", contract.eventDate),
     ...present("location", contract.location),
@@ -263,7 +295,7 @@ function offerRow(appraisal: Auctioneer2SalvageAppraisal, cycleKey: string, user
     contractId: appraisal.contractId,
     contractNo: appraisal.contractNumber || appraisal.contractId,
     ...present("customerName", appraisalCustomerName(appraisal)),
-    ...present("description", appraisal.description),
+    ...salvageRowDescription(appraisal.items, appraisal.description),
     ...present("eventTitle", appraisal.event?.title),
     ...present("eventDate", appraisal.event?.eventDate),
     ...present("location", appraisal.taxJurisdiction),

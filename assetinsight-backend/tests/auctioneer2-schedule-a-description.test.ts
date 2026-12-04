@@ -87,6 +87,16 @@ describe("scheduleADescriptionFromItems", () => {
     expect(text.startsWith("First x")).toBe(true);
     expect(text.endsWith("(+1 more)")).toBe(true);
   });
+
+  // A Salvage Appraisal's items (owner 2026-12-03, contract 826081): no title,
+  // empty fields as null, ordered by item number (passed as sortOrder).
+  it("reads a Salvage Appraisal's items the same way", () => {
+    expect(scheduleADescriptionFromItems([
+      { year: null, make: null, model: null, description: "Shop tools", serialNumber: null, sortOrder: 2 },
+      { year: "2011", make: "Toyota", model: null, description: null, serialNumber: "111111", sortOrder: 1 },
+    ])).toBe("2011 Toyota (S/N 111111); Shop tools");
+    expect(scheduleADescriptionFromItems([{ year: 2019, make: "CAT", model: "950M" }])).toBe("2019 CAT 950M");
+  });
 });
 
 describe("withScheduleADescriptions", () => {
