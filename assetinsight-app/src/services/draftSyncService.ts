@@ -4,6 +4,7 @@ import OfflineQueueService from './offlineQueueService';
 import reportDraftService, { ReportDraft } from './reportDraftService';
 import OfflineCaptureStore from './offlineCaptureStore';
 import { getAuthOperationEpoch } from './authSessionOperation';
+import { auctioneerLotReassigned } from './auctioneerErrors';
 import {
   canAttemptDraftCloudSync,
   classifyDraftCloudSyncError,
@@ -33,6 +34,12 @@ export async function withDraftDiscard<T>(ownerId: string, draftId: string, disc
 export type DraftCloudSyncResult =
   | { status: 'synced'; cloud: ReportDraft }
   | { status: 'failed'; failure: DraftCloudSyncFailure }
+  /**
+   * The draft's Auctioneer lot was reassigned and handed to someone else; this
+   * copy is now closed (AutoSaveService.closeReassignedDraft). `message` is
+   * the server's "This lot was reassigned to …" for the person.
+   */
+  | { status: 'reassigned'; message: string }
   | { status: 'skipped' };
 
 const isCloudClean = (draft: OfflineReportDraft) => {
@@ -78,6 +85,20 @@ async function syncDraft(
       return { status: 'synced', cloud };
     } catch (error: any) {
       if (!isCurrent()) return { status: 'skipped' };
+      // Reassigned in Auctioneer 2.0 (owner, 2026-12-03): not an error to
+      // retry or fix. The lot, its cloud draft and its photos are the new
+      // holder's, so this copy is closed rather than left in Drafts with a
+      // message it can never get past.
+      const reassigned = auctioneerLotReassigned(error);
+      if (reassigned) {
+        const closed = await AutoSaveService.closeReassignedDraft(draft.id, { ownerId, message: reassigned.message })
+          .catch(() => false);
+        if (!isCurrent()) return { status: 'skipped' };
+        if (closed) return { status: 'reassigned', message: reassigned.message };
+        // Not closed (accepted, submitted or gone meanwhile, or the local
+        // store failed): record it like any other refusal, so the copy at
+        // least shows the server's message instead of retrying.
+      }
       const failure = classifyDraftCloudSyncError(error, draft.cloudSyncAttempts || 0);
       await AutoSaveService.markDraftCloudSyncError(draft.id, failure.message, {
         kind: failure.kind,

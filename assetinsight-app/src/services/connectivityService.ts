@@ -1,6 +1,7 @@
 import NetInfo from '@react-native-community/netinfo';
 import axios from 'axios';
 import { API_BASE_URL } from '../config/api';
+import { auctioneerLotReassigned } from './auctioneerErrors';
 
 export type ConnectivityStatus = 'online' | 'offline' | 'server_unreachable' | 'unknown';
 
@@ -137,6 +138,11 @@ export function getSubmissionError(error: any, retryAction = 'Resume upload'): {
     title: 'Draft needs checking',
     message: 'The saved draft changed while this request was running. Keep this form and its originals. Reopen the latest saved draft before trying again; do not clear the draft or start another upload.',
   };
+  // Reassigned in Auctioneer 2.0 and handed to someone else (owner,
+  // 2026-12-03): the server's "This lot was reassigned to …", not advice to
+  // resume an upload that can never be accepted.
+  const reassigned = auctioneerLotReassigned(error);
+  if (reassigned) return { title: 'Lot reassigned', message: reassigned.message };
   if (code === 'DRAFT_ALREADY_PROMOTED') return {
     title: 'Earlier submission found',
     message: 'This draft was already submitted. Keep your current work and check Reports or Previews. If the report is missing, contact support before submitting it again.',

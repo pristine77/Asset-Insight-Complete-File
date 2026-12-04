@@ -52,6 +52,8 @@ import assetService, { AssetCreateDetails, MixedLot as ServiceMixedLot, Progress
 import AutoSaveService, { AutoSaveData, AutoSaveFormData } from '../../services/autoSaveService';
 import OfflineQueueService from '../../services/offlineQueueService';
 import { getSubmissionError } from '../../services/connectivityService';
+import { auctioneerLotReassigned } from '../../services/auctioneerErrors';
+import { closeFormForReassignedLot } from './reassignedLotSubmit';
 import type { DirectUploadProgress } from '../../services/directR2UploadService';
 import { getPhotoUploadUri, normalizePhotoFile } from '../../utils/photoFileUtils';
 import { DEFAULT_IMAGE_WATERMARK, restoreImageWatermarkPreference } from '../../utils/watermarkPreference';
@@ -1533,6 +1535,21 @@ const AssetFormSheet = ({
       }
       const conflictedSubmissionId = submissionIdRef.current;
       const canAct = () => operation.isActive() && recoveryScopeRef.current === attemptRecoveryScope && OfflineCaptureStore.getOwnerId() === attemptOwner && submissionIdRef.current === conflictedSubmissionId;
+
+      // Reassigned in Auctioneer 2.0 and handed to someone else (owner,
+      // 2026-12-03): close this copy and the form; nothing to resume.
+      const reassigned = auctioneerLotReassigned(e);
+      if (reassigned) {
+        setProgressPhase('idle');
+        setSubmitting(false);
+        await closeFormForReassignedLot(reassigned, {
+          draftId: attemptDraftId,
+          ownerId: attemptOwner,
+          stillCurrent: canAct,
+          close: () => { resetForm(); onClose(); },
+        });
+        return;
+      }
 
       if (!auctioneer && !supersedesSubmissionIdRef.current && e?.response?.status === 409 && e?.response?.data?.code === 'ACTIVE_REPORT_EXISTS') {
         setProgressPhase('error');

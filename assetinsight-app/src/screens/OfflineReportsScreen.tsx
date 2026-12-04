@@ -391,6 +391,14 @@ const OfflineReportsScreen = ({
       const result = await DraftSyncService.syncDraft(draft, { force });
       if (!isCurrent()) return;
       if (result.status === 'skipped') return;
+      if (result.status === 'reassigned') {
+        // Its Auctioneer lot went to someone else and this copy is closed
+        // (owner, 2026-12-03). It leaves the list now, as it would on the next
+        // refresh, and the person is told why it went.
+        setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
+        Alert.alert('Lot reassigned', result.message);
+        return;
+      }
       if (result.status === 'failed') {
         const latest = await AutoSaveService.getDraft(draft.id);
         if (latest && isCurrent()) {

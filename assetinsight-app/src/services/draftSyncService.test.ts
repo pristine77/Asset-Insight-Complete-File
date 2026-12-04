@@ -6,7 +6,7 @@ import reportDraftService, { type ReportDraft } from './reportDraftService';
 import DraftSyncService, { withDraftDiscard } from './draftSyncService';
 
 jest.mock('./autoSaveService', () => ({ __esModule: true, default: {
-  markDraftCloudSynced: jest.fn(), markDraftCloudSyncError: jest.fn(), getDraft: jest.fn(),
+  markDraftCloudSynced: jest.fn(), markDraftCloudSyncError: jest.fn(), getDraft: jest.fn(), closeReassignedDraft: jest.fn(),
 } }));
 jest.mock('./offlineCaptureStore', () => ({ __esModule: true, default: { getOwnerId: jest.fn(), listSummaries: jest.fn(), getDraft: jest.fn(), reconcileDraftUploads: jest.fn(async () => undefined) } }));
 jest.mock('./reportDraftService', () => ({ __esModule: true, default: { upsertFromLocalDraft: jest.fn() } }));
@@ -118,6 +118,43 @@ it('protects in-flight cloud copies, and skips old snapshots after a confirmed d
   });
   expect(await DraftSyncService.syncDraft(draft)).toEqual({ status: 'skipped' });
   expect(reportDraftService.upsertFromLocalDraft).toHaveBeenCalledTimes(1);
+});
+
+// Owner, 2026-12-03: the lot was reassigned in Auctioneer 2.0 and its draft
+// handed to someone else; the server refuses this copy's save.
+describe('a save refused because the Auctioneer lot was reassigned', () => {
+  const message = 'This lot was reassigned to Bob. Your draft and its photos were handed to them, so this copy is closed.';
+  const refusal = { response: { status: 409, data: { code: 'AUCTIONEER_LOT_REASSIGNED', message, toUserName: 'Bob' } } };
+
+  it('closes this copy instead of recording an error to retry', async () => {
+    jest.mocked(reportDraftService.upsertFromLocalDraft).mockRejectedValue(refusal);
+    jest.mocked(AutoSaveService.closeReassignedDraft).mockResolvedValue(true);
+    expect(await DraftSyncService.syncDraft(draftFor())).toEqual({ status: 'reassigned', message });
+    expect(AutoSaveService.closeReassignedDraft).toHaveBeenCalledWith('same-local-id', { ownerId: 'owner-a', message });
+    expect(AutoSaveService.markDraftCloudSyncError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cannot be closed', () => jest.mocked(AutoSaveService.closeReassignedDraft).mockResolvedValue(false)],
+    ['fails to close', () => jest.mocked(AutoSaveService.closeReassignedDraft).mockRejectedValue(new Error('Storage full'))],
+  ])('records the refusal with its message when the copy %s', async (_label, arrange) => {
+    jest.mocked(reportDraftService.upsertFromLocalDraft).mockRejectedValue(refusal);
+    arrange();
+    const result = await DraftSyncService.syncDraft(draftFor());
+    expect(result).toMatchObject({ status: 'failed', failure: { kind: 'validation', retryable: false, message } });
+    expect(AutoSaveService.markDraftCloudSyncError).toHaveBeenCalledWith('same-local-id', message, expect.objectContaining({ kind: 'validation' }));
+  });
+
+  it("does not close a copy after the account changed", async () => {
+    const wait = deferred<ReportDraft>();
+    jest.mocked(reportDraftService.upsertFromLocalDraft).mockReturnValue(wait.promise);
+    const syncing = DraftSyncService.syncDraft(draftFor());
+    await Promise.resolve();
+    jest.mocked(OfflineCaptureStore.getOwnerId).mockReturnValue('owner-b');
+    wait.reject(refusal);
+    expect(await syncing).toEqual({ status: 'skipped' });
+    expect(AutoSaveService.closeReassignedDraft).not.toHaveBeenCalled();
+  });
 });
 
 it('never syncs offline/manual captures even with Force sync', async () => {

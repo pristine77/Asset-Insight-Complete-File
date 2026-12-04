@@ -68,7 +68,8 @@ import AuctioneerFormBoundary, { type AuctioneerFormControl } from './Auctioneer
 import AuctioneerFormHeader from './AuctioneerFormHeader';
 import { confirmCloseLotting } from './confirmCloseLotting';
 import auctioneerService, { type ArrivalPhotoRequest, type AuctioneerWorkItemSetup } from '../../services/auctioneerService';
-import { auctioneerErrorMessage } from '../../services/auctioneerErrors';
+import { auctioneerErrorMessage, auctioneerLotReassigned } from '../../services/auctioneerErrors';
+import { closeFormForReassignedLot } from './reassignedLotSubmit';
 import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
 import ProposalListPanel, { useProposalList } from './ProposalListPanel';
@@ -1483,6 +1484,20 @@ const LotListingFormSheet = ({
       }
       const conflictedSubmissionId = submissionIdRef.current;
       const canAct = () => operation.isActive() && recoveryScopeRef.current === attemptRecoveryScope && OfflineCaptureStore.getOwnerId() === attemptOwner && submissionIdRef.current === conflictedSubmissionId;
+
+      // Reassigned in Auctioneer 2.0 and handed to someone else (owner,
+      // 2026-12-03): close this copy and the form; nothing to resume.
+      const reassigned = auctioneerLotReassigned(e);
+      if (reassigned) {
+        setSubmitting(false);
+        await closeFormForReassignedLot(reassigned, {
+          draftId: attemptDraftId,
+          ownerId: attemptOwner,
+          stillCurrent: canAct,
+          close: async () => { await resetForm(); onClose(); },
+        });
+        return;
+      }
 
       if (!auctioneer && !supersedesSubmissionIdRef.current && e?.response?.status === 409 && e?.response?.data?.code === 'ACTIVE_REPORT_EXISTS') {
         setSubmitting(false);

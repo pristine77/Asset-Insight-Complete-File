@@ -1,4 +1,10 @@
-import { auctioneerErrorMessage, auctioneerReopenErrorMessage, auctioneerReopenReason, auctioneerReopenReasons } from './auctioneerErrors';
+import {
+  auctioneerErrorMessage,
+  auctioneerLotReassigned,
+  auctioneerReopenErrorMessage,
+  auctioneerReopenReason,
+  auctioneerReopenReasons,
+} from './auctioneerErrors';
 
 const fallback = 'Could not load assigned contracts. Check your connection and retry.';
 
@@ -60,3 +66,36 @@ it.each([null, undefined, {}, { message: {} }])(
     expect(auctioneerErrorMessage(error, fallback)).toBe(fallback);
   }
 );
+
+// Owner, 2026-12-03: the server's refusal for a lot reassigned in Auctioneer 2.0.
+describe('auctioneerLotReassigned', () => {
+  const sent = 'This lot was reassigned to Bob. Your draft and its photos were handed to them, so this copy is closed.';
+
+  it("reads the server's code, message and new holder", () => {
+    expect(auctioneerLotReassigned({ response: { status: 409, data: { code: 'AUCTIONEER_LOT_REASSIGNED', message: sent, toUserName: ' Bob ', lotNumber: '157' } } }))
+      .toEqual({ message: sent, toUserName: 'Bob' });
+  });
+
+  it('accepts the code copied onto the error by a wrapper', () => {
+    expect(auctioneerLotReassigned(Object.assign(new Error(sent), { code: 'AUCTIONEER_LOT_REASSIGNED' }))?.message)
+      .toBe('This lot was reassigned to another user. Your draft and its photos were handed to them, so this copy is closed.');
+  });
+
+  it.each([undefined, '', 'Request failed with status code 409', 'http://127.0.0.1:3000/api'])(
+    'never falls back to the generic "Refresh Incoming" wording (message %p)',
+    (message) => {
+      const result = auctioneerLotReassigned({ response: { status: 409, data: { code: 'AUCTIONEER_LOT_REASSIGNED', message, toUserName: 'Bob' } } });
+      expect(result?.message).toBe('This lot was reassigned to Bob. Your draft and its photos were handed to them, so this copy is closed.');
+    }
+  );
+
+  it.each([
+    null,
+    undefined,
+    new Error('Network Error'),
+    { response: { status: 409, data: { code: 'AUCTIONEER_WORK_ITEM_NOT_OWNER', message: 'claimed by another user' } } },
+    { response: { status: 409, data: { code: 'DRAFT_ALREADY_PROMOTED' } } },
+  ])('is null for any other error %#', (error) => {
+    expect(auctioneerLotReassigned(error)).toBeNull();
+  });
+});

@@ -371,3 +371,50 @@ describe('confirmed discard snapshot', () => {
     expect(saved.get(draft.id)?.lots).toEqual(draft.lots);
   });
 });
+
+// Owner, 2026-12-03: Auctioneer 2.0 gave the lot to someone else and the
+// server handed them this draft and its photos; this phone's copy is closed.
+describe('closeReassignedDraft', () => {
+  const message = 'This lot was reassigned to Bob. Your draft and its photos were handed to them, so this copy is closed.';
+  const auctioneerDraft = (changes: Partial<OfflineReportDraft> = {}): OfflineReportDraft => ({
+    id: 'auctioneer-draft', ownerId: 'owner', type: 'lotListing', title: 'Lot 157', captureMode: 'online', localRevision: 3,
+    formData: { contractNo: '93530', auctioneerWorkItemId: 'work-1', clientSubmissionId: 'submit-1' },
+    lots: [{ id: 'lot', mode: 'single_lot', mainImages: [photo(1)], extraImages: [], videoFiles: [], coverIndex: 0 }] as any,
+    activeLotIdx: 0, createdAt: '2026-12-03T10:00:00Z', updatedAt: '2026-12-03T10:05:00Z',
+    ...changes,
+  });
+
+  it('closes the copy like a Delete in Drafts, keeping every photo it holds', async () => {
+    const draft = auctioneerDraft();
+    saved.set(draft.id, draft);
+    expect(await AutoSaveService.closeReassignedDraft(draft.id, { ownerId: 'owner', message })).toBe(true);
+    expect(saved.get(draft.id)).toMatchObject({ submissionState: 'discarded', submissionError: message });
+    // Nothing removed: the photos stay referenced, so storage cleanup keeps them.
+    expect(saved.get(draft.id)?.lots).toEqual(draft.lots);
+  });
+
+  it.each(['accepted', 'submitted', 'discarded'] as const)('leaves a %s draft as it is', async (state) => {
+    const draft = auctioneerDraft({ submissionState: state });
+    saved.set(draft.id, draft);
+    expect(await AutoSaveService.closeReassignedDraft(draft.id, { ownerId: 'owner', message })).toBe(false);
+    expect(saved.get(draft.id)).toEqual(draft);
+  });
+
+  // The server also matches a handed-over draft by its client id when an old
+  // autosave lost the work item (assetinsight-backend 69f95e4): its code decides.
+  it('closes a copy the server refused even when it carries no work item', async () => {
+    const draft = auctioneerDraft({ formData: { contractNo: '93530', clientSubmissionId: 'submit-1' } });
+    saved.set(draft.id, draft);
+    expect(await AutoSaveService.closeReassignedDraft(draft.id, { ownerId: 'owner', message })).toBe(true);
+    expect(saved.get(draft.id)?.submissionState).toBe('discarded');
+  });
+
+  it("does nothing for another account's draft or one already gone", async () => {
+    const draft = auctioneerDraft();
+    saved.set(draft.id, draft);
+    expect(await AutoSaveService.closeReassignedDraft(draft.id, { ownerId: 'someone-else', message })).toBe(false);
+    expect(await AutoSaveService.closeReassignedDraft('missing', { ownerId: 'owner', message })).toBe(false);
+    expect(saved.get(draft.id)?.submissionState).toBeUndefined();
+    expect(OfflineCaptureStore.updateDraft).not.toHaveBeenCalled();
+  });
+});

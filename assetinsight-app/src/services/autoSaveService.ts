@@ -1072,6 +1072,44 @@ export const AutoSaveService = {
     expected.assertCurrent();
   },
 
+  /**
+   * Closes this phone's copy of a draft whose Auctioneer lot was reassigned in
+   * Auctioneer 2.0 (owner, 2026-12-03: Asset Insight "closes their draft for
+   * that lot"). The server has already handed the lot, its cloud draft and its
+   * confirmed photos to the new holder and refuses this copy with
+   * AUCTIONEER_LOT_REASSIGNED (services/auctioneerErrors.ts).
+   *
+   * Closing is the same step as Delete in Drafts: the draft is marked
+   * `discarded`, which hides it, stops its cloud sync and tells the native
+   * backup to stop (offlineCaptureStore's backup outbox). Nothing is deleted on
+   * the server, and no file is deleted on this phone: the camera saved every
+   * shot to the gallery, and a discarded draft's own copies stay protected from
+   * storage cleanup. That keeps the server's notice true: photos that never
+   * uploaded "stayed on" the phone.
+   *
+   * Unlike a Delete, no revision is compared: a later edit to this copy would
+   * be refused just the same. The server's code is the authority, so the copy
+   * need not carry its work item: the server also matches a handed-over draft
+   * by its client id and type, as an old autosave or a retry may have lost the
+   * work item (assetinsight-backend 69f95e4). Never closes a draft already
+   * accepted, submitted or discarded. Returns whether it closed.
+   */
+  async closeReassignedDraft(id: string, expected: { ownerId: string; message: string }): Promise<boolean> {
+    if (OfflineCaptureStore.getOwnerId() !== expected.ownerId) return false;
+    const saved = await OfflineCaptureStore.getDraft(id);
+    if (!saved) return false;
+    let closed = false;
+    await OfflineCaptureStore.updateDraft(id, (current) => {
+      if (current.ownerId !== expected.ownerId ||
+        ['accepted', 'submitted', 'discarded'].includes(current.submissionState || '')) {
+        return current;
+      }
+      closed = true;
+      return { ...current, submissionState: 'discarded', submissionError: expected.message };
+    });
+    return closed;
+  },
+
   async removeDraftRecordOnly(id: string): Promise<void> {
     const draft = await OfflineCaptureStore.getDraft(id);
     if (!draft) return;

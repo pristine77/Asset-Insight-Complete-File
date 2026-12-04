@@ -29,6 +29,14 @@ it('shows the server reason when a report is refused for a missing Schedule A it
   expect(feedback.message).toBe(message);
 });
 
+// Owner, 2026-12-03: the lot was reassigned in Auctioneer 2.0 and handed to
+// someone else; the person reads who has it, not advice to resume.
+it('names a lot reassigned in Auctioneer 2.0 instead of offering to resume', () => {
+  const message = 'This lot was reassigned to Bob. Your draft and its photos were handed to them, so this copy is closed.';
+  expect(getSubmissionError({ response: { status: 409, data: { code: 'AUCTIONEER_LOT_REASSIGNED', message, toUserName: 'Bob' } }, message: 'Request failed with status code 409' }))
+    .toEqual({ title: 'Lot reassigned', message });
+});
+
 it('retains an actual lot number that happens to equal an HTTP status', () => {
   const message = 'Lot number 409 is already assigned within this event.';
   expect(getSubmissionError({ response: { status: 409, data: { message } } }).message).toBe(message);

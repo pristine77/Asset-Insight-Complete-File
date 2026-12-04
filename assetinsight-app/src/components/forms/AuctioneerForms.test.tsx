@@ -102,6 +102,7 @@ jest.mock('../../services/offlineQueueService', () => ({ __esModule: true, defau
 jest.mock('../../services/autoSaveService', () => ({ __esModule: true, default: {
   getDraft: jest.fn(), saveDraft: jest.fn(), removeDraftRecordOnly: jest.fn(), deleteDraft: jest.fn(),
   deleteAutoSave: jest.fn(), cleanupOrphanedMedia: jest.fn(), migrateLegacyAutoSaveIfNeeded: jest.fn(),
+  closeReassignedDraft: jest.fn(),
 } }));
 jest.mock('../../utils/mobileLocation', () => ({
   normalizeHiddenLocation: (location?: string) => ({ location: location || 'Not provided' }),
@@ -860,6 +861,58 @@ describe.each(['asset', 'lotListing'] as const)('%s changed upload recovery', ty
     expect(jest.mocked(upload).mock.calls[1][0].client_submission_id).not.toBe(jest.mocked(upload).mock.calls[0][0].client_submission_id);
     expect(jest.mocked(upload).mock.calls[1][1]).toEqual(jest.mocked(upload).mock.calls[0][1]);
     expect(AutoSaveService.removeDraftRecordOnly).not.toHaveBeenCalled();
+  });
+});
+
+// Owner, 2026-12-03: Auctioneer 2.0 gave the lot to someone else and the
+// server handed them its draft and photos, so this phone's submit is refused
+// with AUCTIONEER_LOT_REASSIGNED. The copy and the form close, and the person
+// is told who has the lot, instead of being offered Resume for ever.
+describe.each(['asset', 'lotListing'] as const)('%s submit refused because the lot was reassigned', type => {
+  const Form = type === 'asset' ? AssetFormSheet : LotListingFormSheet;
+  const upload = type === 'asset' ? assetService.createAssetReport : lotListingService.createLotListing;
+  const message = 'This lot was reassigned to Bob. Your draft and its photos were handed to them, so this copy is closed.';
+  const reassigned = { response: { status: 409, data: { code: 'AUCTIONEER_LOT_REASSIGNED', message, toUserName: 'Bob', lotNumber: '157' } } };
+  async function mount() {
+    const saved = draft(type);
+    delete (saved.formData as any).auctioneerWorkItemId;
+    jest.mocked(AutoSaveService.getDraft).mockResolvedValue({ ...saved, submissionState: 'paused' } as any);
+    const closed = jest.fn();
+    await render(<Form visible draftIdToLoad="local-parent" onClose={closed} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Resume upload' })).toBeTruthy());
+    return closed;
+  }
+
+  it('closes the local copy and the form and says who has the lot', async () => {
+    jest.mocked(AutoSaveService.closeReassignedDraft).mockResolvedValue(true);
+    jest.mocked(upload).mockRejectedValueOnce(reassigned);
+    const closed = await mount();
+    await fireEvent.press(screen.getByRole('button', { name: 'Resume upload' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Lot reassigned', message));
+    expect(AutoSaveService.closeReassignedDraft).toHaveBeenCalledWith('local-parent', { ownerId: 'owner', message });
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+    // Not left paused with Resume on offer, and never retried.
+    expect(jest.mocked(OfflineCaptureStore.setSubmissionState).mock.calls.filter(call => call[1] === 'paused')).toEqual([]);
+    expect(Alert.alert).not.toHaveBeenCalledWith('Upload failed', expect.anything());
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('still closes the form when the local copy cannot be closed', async () => {
+    jest.mocked(AutoSaveService.closeReassignedDraft).mockRejectedValue(new Error('Storage full'));
+    jest.mocked(upload).mockRejectedValueOnce(reassigned);
+    const closed = await mount();
+    await fireEvent.press(screen.getByRole('button', { name: 'Resume upload' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Lot reassigned', message));
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+  });
+
+  it('leaves any other 409 to the existing recovery', async () => {
+    jest.mocked(upload).mockRejectedValueOnce({ response: { status: 409, data: { code: 'AUCTIONEER_WORK_ITEM_NOT_OWNER', message: 'This Auctioneer contract is claimed by another user.' } } });
+    const closed = await mount();
+    await fireEvent.press(screen.getByRole('button', { name: 'Resume upload' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Upload failed', expect.any(String)));
+    expect(AutoSaveService.closeReassignedDraft).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
   });
 });
 
