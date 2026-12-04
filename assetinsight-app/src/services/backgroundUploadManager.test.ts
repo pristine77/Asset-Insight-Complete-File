@@ -44,7 +44,9 @@ jest.mock('./offlineQueueService', () => ({ __esModule: true, default: {
   // The real wording, so a notice reads as the form's alert would.
   getSubmissionError: jest.fn((error: unknown) => jest.requireActual('./connectivityService').getSubmissionError(error)),
 } }));
-jest.mock('./autoSaveService', () => ({ __esModule: true, default: { cleanupOrphanedMedia: jest.fn(async () => 0) } }));
+jest.mock('./autoSaveService', () => ({ __esModule: true, default: {
+  cleanupOrphanedMedia: jest.fn(async () => 0), closeReassignedDraft: jest.fn(async () => true),
+} }));
 // The wait for a steady signal is the test's to end (signalWaits below).
 jest.mock('./uploadAutoResume', () => ({
   ...jest.requireActual('./uploadAutoResume'),
@@ -360,6 +362,24 @@ describe('Pause and Resume in the bar', () => {
 });
 
 describe('outcomes that need the person', () => {
+  it('closes a reassigned draft rejected at the setup check and starts the next upload', async () => {
+    const message = 'This lot was reassigned to Bob. Refresh Incoming to see your current assignments.';
+    jest.mocked(prepareOfflineSubmission).mockRejectedValueOnce({
+      response: { status: 409, data: { code: 'AUCTIONEER_LOT_REASSIGNED', message } },
+    });
+    const [a, b] = ['a', 'b'].map(job);
+    manager.enqueue(a.request);
+    manager.enqueue(b.request);
+    await flush();
+    expect(AutoSaveService.closeReassignedDraft).toHaveBeenCalledWith(a.draftId, { ownerId: 'owner', message });
+    expect(AutoSaveService.cleanupOrphanedMedia).not.toHaveBeenCalled();
+    expect(a.upload).not.toHaveBeenCalled();
+    expect(setSubmissionState).not.toHaveBeenCalledWith(a.draftId, 'paused', undefined, expect.anything());
+    expect(snapshot().held).toEqual([]);
+    expect(snapshot().notices).toEqual([expect.objectContaining({ draftId: a.draftId, heading: 'Lot reassigned', message, canOpen: false })]);
+    expect(b.upload).toHaveBeenCalledTimes(1);
+  });
+
   it('holds an earlier acceptance for review and sends the next Submit to the form', async () => {
     const accepted = jest.fn();
     manager.onAccepted(accepted);

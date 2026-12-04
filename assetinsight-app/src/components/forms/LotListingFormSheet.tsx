@@ -1489,6 +1489,7 @@ const LotListingFormSheet = ({
       // 2026-12-03): close this copy and the form; nothing to resume.
       const reassigned = auctioneerLotReassigned(e);
       if (reassigned) {
+        if (!canAct()) return;
         setSubmitting(false);
         await closeFormForReassignedLot(reassigned, {
           draftId: attemptDraftId,

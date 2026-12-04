@@ -870,11 +870,15 @@ async function readProposalList(
   }
   const promise: Promise<ProposalListRead> = read
     .then((value) => {
-      proposalListCaches.set(key, { value, expiresAt: Date.now() + PROPOSAL_LIST_CACHE_MS });
+      if (proposalListPromises.get(key) === promise) {
+        proposalListCaches.set(key, { value, expiresAt: Date.now() + PROPOSAL_LIST_CACHE_MS });
+      }
       return value;
     })
     .catch((error) => {
-      proposalListCaches.set(key, { value: undefined, expiresAt: Date.now() + PROPOSAL_LIST_CACHE_MS });
+      if (proposalListPromises.get(key) === promise) {
+        proposalListCaches.set(key, { value: undefined, expiresAt: Date.now() + PROPOSAL_LIST_CACHE_MS });
+      }
       console.warn("[Auctioneer2] A Proposal's list could not be read", {
         contractId,
         perUser: Boolean(userId),
@@ -1728,12 +1732,21 @@ export async function listAuctioneerIncoming(
   const proposalListRows = (await availableProposalListCycles(listContracts, source.proposalLists, userId))
     .map(({ row }) => row);
   const salvageRows = await salvageRowsRead;
-  const listed = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows, ...frozenRows, ...completedRows, ...salvageRows];
-  // "See Schedule A" shows the contract's Schedule A items (owner 2026-12-03;
-  // auctioneerScheduleADescription.ts). Display only, best effort.
-  return options.describeScheduleA === false
-    ? listed
-    : withScheduleADescriptions(listed, userId, (contractId, scope) => readProposalList(contractId, scope), { fresh: force });
+  const activeRows = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows];
+  if (options.describeScheduleA === false) return [...activeRows, ...frozenRows, ...completedRows, ...salvageRows];
+
+  // A historical work item or an individual incoming task does not authorize
+  // reading the contract's current inventory. Require the scoped contract feed.
+  const admittedContractIds = new Set(contracts.map((contract) => contract.id));
+  const eligible = activeRows.filter((row) => admittedContractIds.has(row.contractId) && row.assignedToCurrentUser &&
+    (row.status === "available" || ("claimedByMe" in row && row.claimedByMe)));
+  const described = await withScheduleADescriptions(eligible, userId, (contractId, scope) => {
+    // Proposal list admission already refreshed the scoped read, but the
+    // description may be the first whole-contract read on this refresh.
+    return readProposalList(contractId, scope, { fresh: force && !scope });
+  }, { fresh: force });
+  const replacement = new Map(eligible.map((row, index) => [row, described[index]]));
+  return [...activeRows.map((row) => replacement.get(row) ?? row), ...frozenRows, ...completedRows, ...salvageRows];
 }
 
 /*
@@ -2919,6 +2932,14 @@ export async function continueQueuedAuctioneerUpload(workItemId: string, req: Au
   });
 }
 
+async function rejectMissingOwnedWorkItem(workItemId: string, userId: string): Promise<never> {
+  const handedOver = await findAuctioneerHandOverAwayFrom(userId, { workItemId });
+  if (handedOver) {
+    throw new Auctioneer2ServiceError(auctioneerLotReassignedMessage(handedOver.toUserName), 409, AUCTIONEER_LOT_REASSIGNED);
+  }
+  throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
+}
+
 export async function getAuctioneerWorkItemSetup(workItemId: string, userId: string) {
   if (!Types.ObjectId.isValid(workItemId)) {
     throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
@@ -2928,7 +2949,7 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
     claimedBy: userId,
   }).lean();
   if (!workItem) {
-    throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
+    return rejectMissingOwnedWorkItem(workItemId, userId);
   }
   // Owner 2026-12-03: a Salvage Appraisal opens the Salvage form, with the
   // contract's customer and Schedule A items; it has no lots or choices.
@@ -3071,13 +3092,7 @@ export async function resolveAuctioneerWorkItemForSubmission(input: {
     claimedBy: input.userId,
   });
   if (!workItem) {
-    // Reassigned in Auctioneer 2.0 and handed to someone else (owner,
-    // 2026-12-03): say so, in the owner's words, rather than "not found".
-    const handedOver = await findAuctioneerHandOverAwayFrom(input.userId, { workItemId: input.workItemId });
-    if (handedOver) {
-      throw new Auctioneer2ServiceError(auctioneerLotReassignedMessage(handedOver.toUserName), 409, AUCTIONEER_LOT_REASSIGNED);
-    }
-    throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
+    return rejectMissingOwnedWorkItem(input.workItemId, input.userId);
   }
   if (workItem.selectedReportType !== input.reportType) {
     throw new Auctioneer2ServiceError(

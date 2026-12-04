@@ -906,6 +906,20 @@ describe.each(['asset', 'lotListing'] as const)('%s submit refused because the l
     await waitFor(() => expect(closed).toHaveBeenCalled());
   });
 
+  it('suppresses a delayed notice after an account change', async () => {
+    let finish!: (closed: boolean) => void;
+    jest.mocked(AutoSaveService.closeReassignedDraft).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    jest.mocked(upload).mockRejectedValueOnce(reassigned);
+    const closed = await mount();
+    await fireEvent.press(screen.getByRole('button', { name: 'Resume upload' }));
+    await waitFor(() => expect(AutoSaveService.closeReassignedDraft).toHaveBeenCalled());
+    mockOwner = 'different-owner';
+    setUploadOwner(mockOwner);
+    await act(async () => { finish(true); });
+    expect(Alert.alert).not.toHaveBeenCalledWith('Lot reassigned', expect.anything());
+    expect(closed).not.toHaveBeenCalled();
+  });
+
   it('leaves any other 409 to the existing recovery', async () => {
     jest.mocked(upload).mockRejectedValueOnce({ response: { status: 409, data: { code: 'AUCTIONEER_WORK_ITEM_NOT_OWNER', message: 'This Auctioneer contract is claimed by another user.' } } });
     const closed = await mount();

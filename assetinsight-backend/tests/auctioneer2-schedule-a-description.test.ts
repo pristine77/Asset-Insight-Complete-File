@@ -111,10 +111,11 @@ describe("withScheduleADescriptions", () => {
   });
 
   it("reads a Proposal list row's items for this user only", async () => {
-    const read = vi.fn(async () => ({ items: [blazer] }));
-    await withScheduleADescriptions(
+    const read = vi.fn(async () => ({ items: [blazer, { ...blazer, assetInsightUserId: user, sentToAssetInsight: true, title: "My mower", serialNumber: undefined }] }));
+    const [row] = await withScheduleADescriptions(
       [{ contractId: "826044", description: "Sch A", kind: "unknown", proposalList: true }], user, read);
     expect(read).toHaveBeenCalledWith("826044", user);
+    expect(row.description).toBe("My mower");
   });
 
   it("never shows another user's Proposal items from a whole-contract read", async () => {
@@ -154,6 +155,22 @@ describe("withScheduleADescriptions", () => {
     const [row] = await withScheduleADescriptions(rows, user, read, { fresh: true });
     expect(row.description).toBe("2022 Chevy Blazer (S/N 3746827342374)");
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not reuse stale text when Refresh fails or an earlier read finishes late", async () => {
+    let finish!: (value: { items: Auctioneer2ScheduleAItem[] }) => void;
+    const rows = [{ contractId: "1", description: "See Schedule A", kind: "scheduleA" }];
+    const slow = () => new Promise<{ items: Auctioneer2ScheduleAItem[] }>((resolve) => { finish = resolve; });
+    expect(await withScheduleADescriptions(rows, user, slow, { waitMs: 5 })).toEqual(rows);
+    const updated = async () => ({ items: [{ ...blazer, title: "Updated truck", serialNumber: undefined }] });
+    const [refreshed] = await withScheduleADescriptions(rows, user, updated, { fresh: true });
+    expect(refreshed.description).toBe("Updated truck");
+
+    finish({ items: [blazer] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const [cached] = await withScheduleADescriptions(rows, user, slow);
+    expect(cached.description).toBe("Updated truck");
+    expect(await withScheduleADescriptions(rows, user, async () => undefined, { fresh: true })).toEqual(rows);
   });
 
   it("leaves Salvage Appraisal rows alone", async () => {

@@ -112,6 +112,23 @@ async function openDrafts(onContinueDraft = jest.fn()) {
   return onContinueDraft;
 }
 
+it('removes the reassigned row and its cached cloud copy while retaining unrelated drafts', async () => {
+  const message = 'This lot was reassigned to Bob. Refresh Incoming to see your current assignments.';
+  showDrafts(localDraft('draft-a', { cloudId: 'cloud-draft-a' }), localDraft('draft-b'));
+  jest.mocked(reportDraftService.list).mockResolvedValue([
+    { ...cloudCopy('draft-a'), media: [] }, cloudCopy('unrelated'),
+  ] as any);
+  jest.mocked(DraftSyncService.syncDraft).mockImplementation(async (draft) => draft.id === 'draft-a'
+    ? { status: 'reassigned', message }
+    : { status: 'skipped' });
+  await openDrafts();
+  await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Lot reassigned', message));
+  expect(screen.queryByText('Report draft-a')).toBeNull();
+  expect(screen.getByText('Report unrelated')).toBeTruthy();
+  expect(reportDraftService.delete).not.toHaveBeenCalled();
+  expect(AutoSaveService.deleteDraftMedia).not.toHaveBeenCalled();
+});
+
 it('does not cloud-sync, replace or delete the photos of a draft the line holds', async () => {
   showDrafts(localDraft('draft-a'), localDraft('draft-b'), localDraft('draft-c'));
   jest.mocked(DraftSyncService.syncDraft).mockImplementation(async (draft: any) => {

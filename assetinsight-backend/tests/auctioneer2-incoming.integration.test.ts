@@ -1703,4 +1703,51 @@ describe("Incoming 'See Schedule A' descriptions (owner 2026-12-03)", () => {
     const [incoming] = await integration.listAuctioneerIncoming(true, owner);
     expect(incoming.description).toBe("See Schedule A");
   });
+
+  it("reads fresh Schedule A items on Refresh for a regular incoming contract", async () => {
+    const owner = String((await createUser("schedule-a-refresh"))._id);
+    const contract = { ...proposalContract(owner, "825291"), status: "OpToDo", description: "See Schedule A" };
+    upstream.listIncomingContracts.mockResolvedValue([contract]);
+    upstream.listIncomingTasks.mockResolvedValue([assignedTask(owner, "1", contract.id)]);
+    upstream.getContractScheduleAItems.mockResolvedValue({ contractId: contract.id, hasScheduleA: true, items: [blazer] });
+    expect((await integration.listAuctioneerIncoming(true, owner))[0].description).toContain("2021 Chevy Blazer");
+
+    upstream.getContractScheduleAItems.mockResolvedValue({
+      contractId: contract.id, hasScheduleA: true, items: [{ ...blazer, title: "Replacement truck" }],
+    });
+    expect((await integration.listAuctioneerIncoming(false, owner))[0].description).toContain("2021 Chevy Blazer");
+    expect((await integration.listAuctioneerIncoming(true, owner))[0].description).toContain("Replacement truck");
+    expect(upstream.getContractScheduleAItems).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a task-only assignment's original text without reading the whole contract", async () => {
+    const owner = String((await createUser("schedule-a-task-only"))._id);
+    upstream.listIncomingContracts.mockResolvedValue([]);
+    upstream.listIncomingTasks.mockResolvedValue([{
+      ...assignedTask(owner), contract: { id: "contract-1", eventId: "event-1", description: "See Schedule A" },
+    }]);
+    const [row] = await integration.listAuctioneerIncoming(true, owner);
+    expect(row.description).toBe("See Schedule A");
+    expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
+  });
+
+  it("does not enrich saved or completed rows with live contract inventory", async () => {
+    const owner = String((await createUser("schedule-a-historical"))._id);
+    const contract = { ...proposalContract(owner, "825291"), description: "See Schedule A" };
+    upstream.listIncomingContracts.mockResolvedValue([contract]);
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    upstream.getContractScheduleAItems.mockResolvedValue({ contractId: contract.id, hasScheduleA: true, items: [blazer] });
+    const [incoming] = await integration.listAuctioneerIncoming(true, owner);
+    const claim = await integration.claimAuctioneerIncoming(incoming.cycleKey, owner, "asset");
+
+    upstream.getContractScheduleAItems.mockClear();
+    upstream.listIncomingContracts.mockResolvedValue([]);
+    const [saved] = await integration.listAuctioneerIncoming(true, owner);
+    expect(saved).toMatchObject({ workItemId: claim.workItemId, description: "See Schedule A" });
+
+    upstream.listIncomingContracts.mockResolvedValue([{ ...contract, status: "Closed", assetInsightTaskCompleted: true }]);
+    const completed = (await integration.listAuctioneerIncoming(true, owner)).find((row) => row.status === "sent");
+    expect(completed?.description).toBe("See Schedule A");
+    expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
+  });
 });

@@ -19,6 +19,7 @@ import type { AuctionManagementTaskPayload } from './auctionManagementService';
 import { setUploadOwner } from './uploadCancellation';
 import durableReportTransfer from './durableReportTransfer';
 import { flushBackupHandoff } from './captureBackupHandoff';
+import { getAuthOperationEpoch } from './authSessionOperation';
 
 const AUTO_SAVE_KEY = '@clearvalue_auto_save';
 const getAutoSaveImagesDir = (): string => `${FileSystem.documentDirectory || ''}auto_save_images/`;
@@ -1095,18 +1096,25 @@ export const AutoSaveService = {
    * accepted, submitted or discarded. Returns whether it closed.
    */
   async closeReassignedDraft(id: string, expected: { ownerId: string; message: string }): Promise<boolean> {
-    if (OfflineCaptureStore.getOwnerId() !== expected.ownerId) return false;
-    const saved = await OfflineCaptureStore.getDraft(id);
-    if (!saved) return false;
-    let closed = false;
-    await OfflineCaptureStore.updateDraft(id, (current) => {
-      if (current.ownerId !== expected.ownerId ||
-        ['accepted', 'submitted', 'discarded'].includes(current.submissionState || '')) {
-        return current;
-      }
-      closed = true;
-      return { ...current, submissionState: 'discarded', submissionError: expected.message };
+    const epoch = getAuthOperationEpoch();
+    const isCurrent = () => OfflineCaptureStore.getOwnerId() === expected.ownerId && getAuthOperationEpoch() === epoch;
+    if (!isCurrent()) return false;
+    const closed = await serializeDraftSave(`${expected.ownerId}:${id}`, async () => {
+      // Let an already-started autosave persist its photos before hiding the
+      // draft, so that save cannot overwrite the closed state with its snapshot.
+      if (!isCurrent() || !await OfflineCaptureStore.getDraft(id) || !isCurrent()) return false;
+      let changed = false;
+      await OfflineCaptureStore.updateDraft(id, (current) => {
+        if (!isCurrent() || current.ownerId !== expected.ownerId ||
+          ['accepted', 'submitted', 'discarded'].includes(current.submissionState || '')) {
+          return current;
+        }
+        changed = true;
+        return { ...current, submissionState: 'discarded', submissionError: expected.message };
+      });
+      return changed;
     });
+    if (closed && isCurrent()) void flushBackupHandoff();
     return closed;
   },
 

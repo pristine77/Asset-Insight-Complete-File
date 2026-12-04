@@ -78,14 +78,14 @@ describe('auctioneerLotReassigned', () => {
 
   it('accepts the code copied onto the error by a wrapper', () => {
     expect(auctioneerLotReassigned(Object.assign(new Error(sent), { code: 'AUCTIONEER_LOT_REASSIGNED' }))?.message)
-      .toBe('This lot was reassigned to another user. Your draft and its photos were handed to them, so this copy is closed.');
+      .toBe('This lot was reassigned to another user. Refresh Incoming to see your current assignments.');
   });
 
   it.each([undefined, '', 'Request failed with status code 409', 'http://127.0.0.1:3000/api'])(
-    'never falls back to the generic "Refresh Incoming" wording (message %p)',
+    'keeps the assignee in a safe fallback (message %p)',
     (message) => {
       const result = auctioneerLotReassigned({ response: { status: 409, data: { code: 'AUCTIONEER_LOT_REASSIGNED', message, toUserName: 'Bob' } } });
-      expect(result?.message).toBe('This lot was reassigned to Bob. Your draft and its photos were handed to them, so this copy is closed.');
+      expect(result?.message).toBe('This lot was reassigned to Bob. Refresh Incoming to see your current assignments.');
     }
   );
 
@@ -93,6 +93,7 @@ describe('auctioneerLotReassigned', () => {
     null,
     undefined,
     new Error('Network Error'),
+    { response: { status: 500, data: { code: 'AUCTIONEER_LOT_REASSIGNED' } } },
     { response: { status: 409, data: { code: 'AUCTIONEER_WORK_ITEM_NOT_OWNER', message: 'claimed by another user' } } },
     { response: { status: 409, data: { code: 'DRAFT_ALREADY_PROMOTED' } } },
   ])('is null for any other error %#', (error) => {

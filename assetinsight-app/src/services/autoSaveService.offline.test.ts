@@ -393,6 +393,29 @@ describe('closeReassignedDraft', () => {
     expect(saved.get(draft.id)?.lots).toEqual(draft.lots);
   });
 
+  it('lets an in-progress autosave finish before closing its draft', async () => {
+    const input = form('auctioneer-draft');
+    const draft = await AutoSaveService.saveDraft(input);
+    let started!: () => void;
+    const writing = new Promise<void>(resolve => { started = resolve; });
+    let ready!: () => void;
+    const waiting = new Promise<void>(resolve => { ready = resolve; });
+    jest.mocked(LocalMediaStore.importMedia).mockImplementationOnce(async args => {
+      started();
+      await waiting;
+      return { mediaId: 'new-photo', uri: args.sourceUri, ownership: 'camera', name: args.name!, type: args.type!, sourceUri: args.sourceUri, createdAt: '2026-12-03T10:10:00Z' };
+    });
+    input.lots[0].files.push(photo(3));
+    const saving = AutoSaveService.saveDraft(input);
+    await writing;
+    const closing = AutoSaveService.closeReassignedDraft(draft.id, { ownerId: 'owner', message });
+    ready();
+    await saving;
+    expect(await closing).toBe(true);
+    expect(saved.get(draft.id)?.submissionState).toBe('discarded');
+    expect(saved.get(draft.id)?.lots[0].mainImages).toHaveLength(3);
+  });
+
   it.each(['accepted', 'submitted', 'discarded'] as const)('leaves a %s draft as it is', async (state) => {
     const draft = auctioneerDraft({ submissionState: state });
     saved.set(draft.id, draft);

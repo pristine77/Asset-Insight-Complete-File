@@ -26,6 +26,7 @@ export async function closeFormForReassignedLot(
     close: () => void | Promise<void>;
   }
 ): Promise<void> {
+  if (!input.stillCurrent()) return;
   if (input.ownerId) {
     // A local store failure must not keep the form open on a lot that is gone:
     // the next cloud sync meets the same refusal and closes the copy then.
@@ -34,6 +35,7 @@ export async function closeFormForReassignedLot(
       message: reassigned.message,
     }).catch(() => false);
   }
+  if (!input.stillCurrent()) return;
   Alert.alert('Lot reassigned', reassigned.message);
-  if (input.stillCurrent()) await input.close();
+  await input.close();
 }

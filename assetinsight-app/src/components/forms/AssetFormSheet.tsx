@@ -1540,6 +1540,7 @@ const AssetFormSheet = ({
       // 2026-12-03): close this copy and the form; nothing to resume.
       const reassigned = auctioneerLotReassigned(e);
       if (reassigned) {
+        if (!canAct()) return;
         setProgressPhase('idle');
         setSubmitting(false);
         await closeFormForReassignedLot(reassigned, {

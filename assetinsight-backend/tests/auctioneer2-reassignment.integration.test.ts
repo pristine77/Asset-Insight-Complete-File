@@ -235,6 +235,17 @@ describe("a lot reassigned in Auctioneer 2.0", () => {
     // No second draft was quietly made for Ann.
     expect(await ReportDraft.countDocuments({ user: ann })).toBe(0);
 
+    const setupUrl = `/api/auctioneer/work-items/${claim.workItemId}/setup`;
+    const formerSetup = await request(app).get(setupUrl).set(bearer(ann));
+    expect(formerSetup.status).toBe(409);
+    expect(formerSetup.body).toMatchObject({ code: "AUCTIONEER_LOT_REASSIGNED" });
+    expect(formerSetup.body.message).toMatch(/^This lot was reassigned to Bob\./);
+
+    const unrelated = await createUser("Unrelated");
+    const unrelatedSetup = await request(app).get(setupUrl).set(bearer(unrelated._id));
+    expect(unrelatedSetup.status).toBe(404);
+    expect(unrelatedSetup.body).toMatchObject({ code: "work_item_not_found" });
+
     await expect(reportLink.resolveAuctioneerReportContext({
       details: { auctioneer_work_item_id: claim.workItemId },
       userId: ann,

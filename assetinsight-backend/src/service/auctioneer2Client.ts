@@ -858,7 +858,7 @@ export async function getContractScheduleAItems(
   const raw = await auctioneer2Request<unknown>(
     `/contracts/${encodeURIComponent(normalizedContractId)}/schedule-a-items${query}`,
     {},
-    { expectedStatuses: [200] }
+    { expectedStatuses: [200], deadlineIncludesBody: true }
   );
   // Documented shape is flat; a { success, data: {...} } envelope is accepted
   // like the other reads accept it.

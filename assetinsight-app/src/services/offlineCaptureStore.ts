@@ -663,7 +663,7 @@ export function createOfflineCaptureStore(openDatabase: DatabaseFactory, legacyS
         expected, id, revision, safeMessage.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500), expected, id, revision);
     },
     async setSubmissionState(id: string, state: OfflineSubmissionState, reportId?: string, error?: string) {
-      return store.updateDraft(id, (draft) => ['accepted', 'submitted'].includes(draft.submissionState || '') && !['accepted', 'submitted', 'discarded'].includes(state) ? draft : ({ ...draft, submissionState: state, reportId: reportId || draft.reportId,
+      return store.updateDraft(id, (draft) => hidden(draft) && !['accepted', 'submitted', 'discarded'].includes(state) ? draft : ({ ...draft, submissionState: state, reportId: reportId || draft.reportId,
         submissionError: error, ...(state === 'ready' ? { submissionRequestedAt: draft.submissionRequestedAt || new Date().toISOString() } : {}),
         ...(['submitted', 'accepted'].includes(state) ? { submittedAt: new Date().toISOString() } : {}) }));
     },

@@ -396,6 +396,9 @@ const OfflineReportsScreen = ({
         // (owner, 2026-12-03). It leaves the list now, as it would on the next
         // refresh, and the person is told why it went.
         setDrafts((prev) => prev.filter((item) => item.id !== draft.id));
+        setCloudDrafts((prev) => prev.filter((item) => item.type !== draft.type || (
+          item.clientDraftId !== draft.id && (!draft.cloudId || (item.id || item._id) !== draft.cloudId)
+        )));
         Alert.alert('Lot reassigned', result.message);
         return;
       }

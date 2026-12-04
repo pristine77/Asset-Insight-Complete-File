@@ -112,26 +112,27 @@ function readDescription(
   contractId: string,
   userId: string,
   proposalList: boolean,
-  read: ScheduleAItemsReader
+  read: ScheduleAItemsReader,
+  fresh: boolean
 ): Promise<void> {
   const inFlight = descriptionReads.get(key);
-  if (inFlight) return inFlight;
+  if (!fresh && inFlight) return inFlight;
+  if (fresh) descriptionCache.delete(key);
   const promise = Promise.resolve()
     .then(() => read(contractId, proposalList ? userId : ""))
     .then((result) => {
-      if (!result) return; // Not read: the reader logged it; try again next time.
-      // A whole-contract read that turns out to be a Proposal list: only the
-      // items pushed to this user, never anyone else's.
-      const items = !proposalList && isProposalListResponse(result.items)
+      if (!result || descriptionReads.get(key) !== promise) return;
+      // Treat any per-item assignment metadata as scoped, even if the
+      // provider omitted other Proposal markers or ignored the user filter.
+      const scoped = proposalList || isProposalListResponse(result.items) ||
+        result.items.some((item) => Boolean(item.assetInsightUserId));
+      const items = scoped
         ? proposalItemsPushedTo(result.items, userId)
         : result.items;
       descriptionCache.set(key, { text: scheduleADescriptionFromItems(items), expiresAt: Date.now() + CACHE_MS });
     })
-    .catch((error) => {
-      console.warn("[Auctioneer2] Schedule A items for an Incoming description could not be read", {
-        contractId,
-        message: error instanceof Error ? error.message : String(error),
-      });
+    .catch(() => {
+      console.warn("[Auctioneer2] Schedule A items for an Incoming description could not be read", { contractId });
     })
     .finally(() => {
       if (descriptionReads.get(key) === promise) descriptionReads.delete(key);
@@ -164,7 +165,7 @@ export async function withScheduleADescriptions<T extends IncomingRowLike>(
       const key = readKey(contractId, userId, proposalList);
       keys.set(row, key);
       if (reads.has(key) || (!options.fresh && descriptionCache.has(key))) continue;
-      reads.set(key, readDescription(key, contractId, userId, proposalList, read));
+      reads.set(key, readDescription(key, contractId, userId, proposalList, read, options.fresh === true));
     }
     if (!keys.size) return rows;
     if (reads.size) {

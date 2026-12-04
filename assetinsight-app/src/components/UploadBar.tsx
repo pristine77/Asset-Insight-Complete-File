@@ -115,7 +115,7 @@ export default function UploadBar({ onOpenDraft }: Props) {
           </TouchableOpacity>
         </View>
         {/* Own row: beside the text, Open and Resume squeezed it to a few letters a line. */}
-        {!sent ? (
+        {!sent && notice.canOpen !== false ? (
           <View style={styles.actionsRow}>
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Open ${notice.title}`} style={styles.button}
               onPress={() => openDraft(notice.draftId, notice.type, notice.id.startsWith('durable:'), notice.id)}>

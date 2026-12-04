@@ -26,7 +26,7 @@ export async function prepareOfflineSubmission(draft: OfflineReportDraft) {
     throw Object.assign(new Error('Saved on this device. Connect to the internet, then tap Resume upload.'), { code: UPLOAD_WAITING_FOR_CONNECTION });
   }
   const current = await AutoSaveService.getDraft(draft.id);
-  if (!current) throw new Error('This draft is unavailable. Reopen Drafts before submitting.');
+  if (!current || current.submissionState === 'discarded') throw new Error('This draft is unavailable. Reopen Drafts before submitting.');
   assertOrdinaryReport(current.formData);
   if (current.formData.legacyRequiresIncomingReview) throw new Error('This recovered draft needs its original Incoming assignment verified. Reopen Incoming before submitting; the local photos remain safe.');
   if (current.submissionState === 'accepted' || current.submissionState === 'submitted') {

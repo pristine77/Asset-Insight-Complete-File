@@ -202,6 +202,19 @@ describe('owner-scoped offline capture metadata', () => {
     store.setOwner('owner-one');
     expect((await store.getDraft(saved.id))?.submissionState).toBe('accepted');
   });
+  test('a late upload state cannot reopen a discarded draft or release its photos', async () => {
+    const { store } = fixtureStore();
+    const saved = await store.saveDraft(draft('reassigned'));
+    await store.acknowledgeBackupQueue(saved.id, saved.localRevision!, 'owner-one');
+    await store.setSubmissionState(saved.id, 'discarded', undefined, 'This lot was reassigned to Bob.');
+    const closed = await store.getDraft(saved.id);
+    await store.setSubmissionState(saved.id, 'ready');
+    await store.setSubmissionState(saved.id, 'paused');
+    expect(await store.getDraft(saved.id)).toEqual(closed);
+    expect(await store.listSummaries()).toEqual([]);
+    expect(await store.getProtectedMediaUris()).toHaveLength(2);
+    expect(await store.pendingBackups()).toEqual([expect.objectContaining({ id: saved.id, submissionState: 'discarded' })]);
+  });
   test('a no-op stale cloud acknowledgement does not increment the local revision', async () => {
     const { store } = fixtureStore();
     const saved = await store.saveDraft(draft());

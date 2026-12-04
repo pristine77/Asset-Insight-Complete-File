@@ -38,6 +38,7 @@ import {
 } from './uploadCancellation';
 import { isUploadManifestConflict } from '../components/forms/uploadManifestRecovery';
 import durableReportTransfer from './durableReportTransfer';
+import { auctioneerLotReassigned } from './auctioneerErrors';
 
 /*
  * The upload stack is required when it is first used, not imported at the top.
@@ -131,6 +132,7 @@ export type BackgroundUploadNotice = {
   heading: string;
   message: string;
   reportId?: string;
+  canOpen?: boolean;
   /** False when there is nothing left to send (the server accepted it); Resume is then not offered. */
   canResume?: boolean;
   /**
@@ -243,11 +245,12 @@ export function createBackgroundUploadManager() {
     kind: BackgroundUploadNotice['kind'],
     heading: string,
     message: string,
-    extra: { reportId?: string; autoDismiss?: boolean } = {},
+    extra: { reportId?: string; autoDismiss?: boolean; canOpen?: boolean } = {},
   ) {
     const notice: BackgroundUploadNotice = {
       id: `notice-${++sequence}`, kind, jobId: job.id, draftId: job.draftId, type: job.type,
       title: job.title, heading, message, reportId: extra.reportId, autoDismiss: extra.autoDismiss === true,
+      ...(extra.canOpen === false ? { canOpen: false } : {}),
     };
     // One attention notice per draft: the newest replaces the older one.
     notices = [...notices.filter((item) => !(item.kind === 'attention' && item.draftId === job.draftId)), notice]
@@ -489,14 +492,27 @@ export function createBackgroundUploadManager() {
         if (current()) finishSent(job, false, acceptedReportId);
         return;
       }
-      await handleFailure(job, error, current);
+      await handleFailure(job, error, current, operation);
     }
   }
 
-  async function handleFailure(job: Job, error: unknown, current: () => boolean) {
+  async function handleFailure(job: Job, error: unknown, current: () => boolean, operation: UploadOperation) {
     if (!current()) return;
     // The account changed: nothing is written for the old account.
     if (captureStore().getOwnerId() !== job.ownerId) { drop(job); return; }
+
+    const reassigned = auctioneerLotReassigned(error);
+    if (reassigned) {
+      await cancellableUploadTask(operation, () => autoSave().closeReassignedDraft(job.draftId, {
+        ownerId: job.ownerId,
+        message: reassigned.message,
+      }), () => undefined, { idleTimeoutMs: LOCAL_STATE_TIMEOUT_MS }).catch(() => false);
+      if (!current() || captureStore().getOwnerId() !== job.ownerId) return;
+      foreground.delete(job.draftId);
+      addNotice(job, 'attention', 'Lot reassigned', reassigned.message, { canOpen: false });
+      drop(job);
+      return;
+    }
 
     // The attempt settles as soon as Pause cancels its operation (step() in
     // runAttempt), so a requested pause is what ended it.
