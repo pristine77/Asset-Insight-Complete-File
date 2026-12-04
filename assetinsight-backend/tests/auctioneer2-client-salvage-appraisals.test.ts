@@ -67,6 +67,7 @@ describe("Auctioneer 2.0 Salvage Appraisals (owner 2026-12-03)", () => {
         appraisal({ contractId: "", description: "No contract" }),
         appraisal({ contractId: "contract-other", contractType: "Standard", kind: undefined }),
         appraisal({ contractId: "contract-odd", status: "cancelled" }),
+        appraisal({ contractId: "contract-foreign", assetInsightUserId: "another-user" }),
         appraisal({ contractId: "contract-usd", status: "completed", currency: "USD", customer: null, event: null, items: [] }),
         "not a row",
       ],
@@ -131,6 +132,12 @@ describe("Auctioneer 2.0 Salvage Appraisals (owner 2026-12-03)", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ success: true, folderFileId: "folder-1", fileUrl: "https://files.example/1.pdf", alreadyStored: true })));
     await expect(uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }))
       .resolves.toMatchObject({ alreadyStored: true });
+  });
+
+  it("does not treat a response without a file receipt as confirmed storage", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ success: true })));
+    await expect(uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }))
+      .rejects.toMatchObject({ code: "auctioneer2_invalid_response", ambiguousWrite: true });
   });
 
   it("explains Auctioneer's own refusals and keeps other wording private", async () => {

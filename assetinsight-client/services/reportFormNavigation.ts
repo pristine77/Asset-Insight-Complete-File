@@ -20,6 +20,8 @@ export type ReportFormHandoff = {
   resumeDraft?: ReportDraftRecord;
   resumeLocalDraftScopeId?: string;
   auctioneer?: AuctioneerWorkItemSetup;
+  ownerId?: string;
+  sessionRevision?: number;
 };
 
 type RouterLike = {

@@ -924,7 +924,7 @@ export const AuctioneerService = {
 
   async getIncoming(forceRefresh = false): Promise<AuctioneerIncomingItem[]> {
     const response = await API.get("/auctioneer/incoming", {
-      ...(forceRefresh ? { params: { refresh: true } } : {}),
+      params: { includeSalvage: "1", ...(forceRefresh ? { refresh: true } : {}) },
     });
     const payload = unwrap(response.data);
     const record = asRecord(payload);
@@ -992,7 +992,7 @@ export const AuctioneerService = {
   },
 
   async getIncomingSummary(): Promise<{ availableCount: number }> {
-    const response = await API.get("/auctioneer/incoming/summary");
+    const response = await API.get("/auctioneer/incoming/summary", { params: { includeSalvage: "1" } });
     const payload = asRecord(unwrap(response.data));
     return {
       availableCount: Math.max(0, Number(payload.availableCount) || 0),
@@ -1038,10 +1038,10 @@ export const AuctioneerService = {
   },
 
   async claim(cycleKey: string, reportType: AuctioneerReportType) {
-    const response = await API.post(
-      `/auctioneer/incoming/${encodeURIComponent(cycleKey)}/claim`,
-      { reportType }
-    );
+    const url = `/auctioneer/incoming/${encodeURIComponent(cycleKey)}/claim`;
+    const response = reportType === "salvage"
+      ? await API.post(url, { reportType }, { _retry: true } as RetriableAxiosConfig)
+      : await API.post(url, { reportType });
     const claimed = normalizeSetup(response.data);
     if (
       claimed.workItemId &&
@@ -1120,21 +1120,20 @@ export const AuctioneerService = {
    */
   async retrySalvageReturn(
     workItemId: string
-  ): Promise<{ workItemId: string; status: AuctioneerIncomingStatus; salvageReturn?: AuctioneerSalvageReturn }> {
+  ): Promise<{ workItemId: string; status: AuctioneerIncomingStatus; salvageReturn: AuctioneerSalvageReturn }> {
     const response = await API.post(
       `/auctioneer/work-items/${encodeURIComponent(workItemId)}/salvage-report/retry`,
       {},
-      { timeout: 120_000 }
+      { _retry: true, timeout: 120_000 } as RetriableAxiosConfig,
     );
     const raw = asRecord(unwrap(response.data));
-    if (asRecord(response.data).success !== true || raw.workItemId !== workItemId) {
+    const salvageReturn = normalizeSalvageReturn(raw.salvageReturn);
+    const status = normalizeStatus(raw.status);
+    if (asRecord(response.data).success !== true || raw.workItemId !== workItemId || !salvageReturn ||
+        (salvageReturn.state === "sent" ? status !== "sent" : status !== "report_created")) {
       throw new Error("Auctioneer 2.0 did not confirm the Salvage report. Refresh Incoming before trying again.");
     }
-    return {
-      workItemId,
-      status: normalizeStatus(raw.status),
-      ...(normalizeSalvageReturn(raw.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(raw.salvageReturn) } : {}),
-    };
+    return { workItemId, status, salvageReturn };
   },
 
   async getDeliveries(): Promise<AuctioneerDeliverySummary[]> {

@@ -73,6 +73,7 @@ export interface ISalvageReport extends Document {
   parts_subtotal?: number;
   labour_total?: number;
   workflow_version?: number;
+  client_submission_id?: string;
   status?: string;
   revision?: number;
   preview_data?: Record<string, any>;

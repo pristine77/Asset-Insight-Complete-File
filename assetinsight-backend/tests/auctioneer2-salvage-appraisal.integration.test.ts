@@ -99,20 +99,24 @@ function ordinaryContract(userId: string) {
 }
 
 /** A Salvage report for the work item, approved and released, as the files job and approval leave it. */
-async function approvedReport(userId: string, workItemId: string, options: { approved?: boolean; generation?: string } = {}) {
-  const reportId = new mongoose.Types.ObjectId();
+async function approvedReport(userId: string, workItemId: string, options: { approved?: boolean; generation?: string; reportId?: string } = {}) {
+  const reportId = new mongoose.Types.ObjectId(options.reportId);
   const generation = options.generation || "gen-1:token-1";
+  const work = await Work.findById(workItemId).lean();
   const base = `https://assetinsight.test/salvage/${reportId}/files/${generation.replace(":", "/")}`;
   const files = { pdf: `${base}/report.pdf`, docx: `${base}/report.docx`, xlsx: `${base}/report.xlsx`, images: `${base}/photos.zip` };
   const ids = Object.fromEntries((["pdf", "docx", "xlsx", "images"] as const).map((key) => [key, String(new mongoose.Types.ObjectId())]));
-  await SalvageReport.collection.insertOne({
-    _id: reportId, user: new mongoose.Types.ObjectId(userId), report_date: new Date(), file_number: "826100",
+  const parent = {
+    user: new mongoose.Types.ObjectId(userId), report_date: new Date(), file_number: "826100",
     date_received: new Date(), claim_number: "CL-1", policy_number: "PO-1", appraiser_name: "A", appraiser_phone: "1",
     appraiser_email: "a@example.test", adjuster_name: "Adj", insured_name: "Ins", company_name: "Prairie Mutual",
     company_address: "1 Main St", appraiser_comments: "ok", next_report_due: new Date(), workflow_version: 1,
     status: "pending_approval", files, artifact_ids: ids, artifact_generation: generation, files_stale: false,
     files_generating: false, job_status: "done", auctioneerWorkItem: new mongoose.Types.ObjectId(workItemId),
-  });
+    client_submission_id: work?.clientSubmissionId,
+  };
+  if (options.reportId) await SalvageReport.collection.updateOne({ _id: reportId }, { $set: parent });
+  else await SalvageReport.collection.insertOne({ _id: reportId, ...parent });
   for (const key of ["pdf", "docx", "xlsx", "images"] as const) {
     await PdfReport.create({
       _id: ids[key], report: reportId, reportType: "Salvage", reportModel: "SalvageReport", user: userId,
@@ -127,7 +131,7 @@ async function approvedReport(userId: string, workItemId: string, options: { app
 
 async function claimedWork(owner: string) {
   upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
-  const [row] = await integration.listAuctioneerIncoming(true, owner);
+  const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
   const claim = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "salvage");
   return { row, claim };
 }
@@ -177,12 +181,26 @@ afterAll(async () => {
 });
 
 describe("Salvage Appraisals in Incoming", () => {
+  it("offers Salvage over HTTP only after the updated web client opts in", async () => {
+    const owner = String((await createUser("web-opt-in"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
+    const token = jwt.sign({ id: owner, role: "user" }, process.env.JWT_SECRET!, { expiresIn: "30m" });
+    const authorization = `Bearer ${token}`;
+    const legacy = await request(app).get("/api/auctioneer/incoming").set("Authorization", authorization);
+    expect(legacy.status).toBe(200);
+    expect(legacy.body.data).toEqual([]);
+    expect(upstream.listSalvageAppraisals).not.toHaveBeenCalled();
+    const web = await request(app).get("/api/auctioneer/incoming?includeSalvage=1").set("Authorization", authorization);
+    expect(web.status).toBe(200);
+    expect(web.body.data).toEqual([expect.objectContaining({ kind: "salvageAppraisal" })]);
+  });
+
   it("offers the user's Salvage Appraisal beside ordinary work, which is unchanged", async () => {
     const owner = String((await createUser("list"))._id);
     upstream.listIncomingContracts.mockResolvedValue([ordinaryContract(owner)]);
     upstream.listSalvageAppraisals.mockResolvedValue([appraisal(), appraisal({ contractId: "contract-done", status: "completed" })]);
 
-    const rows = await integration.listAuctioneerIncoming(true, owner);
+    const rows = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
 
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ contractId: "contract-825291", kind: "scheduleA", status: "available" });
@@ -204,21 +222,21 @@ describe("Salvage Appraisals in Incoming", () => {
       assignedToCurrentUser: true,
     });
     expect(upstream.listSalvageAppraisals).toHaveBeenCalledWith(owner, { includeCompleted: true });
-    expect((await integration.getAuctioneerIncomingSummary(owner)).availableCount).toBe(2);
+    expect((await integration.getAuctioneerIncomingSummary(owner, { includeSalvage: true })).availableCount).toBe(2);
   });
 
   it("still lists ordinary work when Auctioneer cannot list Salvage Appraisals", async () => {
     const owner = String((await createUser("outage"))._id);
     upstream.listIncomingContracts.mockResolvedValue([ordinaryContract(owner)]);
     upstream.listSalvageAppraisals.mockRejectedValue(new Auctioneer2ClientError("down", { statusCode: 502, code: "auctioneer2_upstream_error", upstreamStatus: 404 }));
-    const rows = await integration.listAuctioneerIncoming(true, owner);
+    const rows = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
     expect(rows.map((row: any) => row.contractId)).toEqual(["contract-825291"]);
   });
 
   it("is claimed only as a Salvage report, once, and opens with the contract's details", async () => {
     const owner = String((await createUser("claim"))._id);
     upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
-    const [row] = await integration.listAuctioneerIncoming(true, owner);
+    const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
 
     await expect(integration.claimAuctioneerIncoming(row.cycleKey, owner, "asset"))
       .rejects.toMatchObject({ statusCode: 409, code: "auctioneer_salvage_report_required" });
@@ -237,7 +255,7 @@ describe("Salvage Appraisals in Incoming", () => {
     expect(saved.salvageAppraisal.items).toHaveLength(3);
     expect(saved.activeContractKey).toEqual(expect.any(String));
 
-    const [listed] = await integration.listAuctioneerIncoming(false, owner);
+    const [listed] = await integration.listAuctioneerIncoming(false, owner, { includeSalvage: true });
     expect(listed).toMatchObject({ status: "claimed", claimedByMe: true, workItemId: claim.workItemId, selectedReportType: "salvage", kind: "salvageAppraisal" });
 
     const setup: any = await integration.getAuctioneerWorkItemSetup(claim.workItemId, owner);
@@ -256,12 +274,12 @@ describe("Salvage Appraisals in Incoming", () => {
   it("refuses a Salvage claim of ordinary work and an appraisal no longer assigned", async () => {
     const owner = String((await createUser("refuse"))._id);
     upstream.listIncomingContracts.mockResolvedValue([ordinaryContract(owner)]);
-    const [ordinary] = await integration.listAuctioneerIncoming(true, owner);
+    const [ordinary] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
     await expect(integration.claimAuctioneerIncoming(ordinary.cycleKey, owner, "salvage"))
       .rejects.toMatchObject({ statusCode: 404, code: "auctioneer_incoming_not_found" });
 
     upstream.listSalvageAppraisals.mockResolvedValue([appraisal()]);
-    const rows = await integration.listAuctioneerIncoming(true, owner);
+    const rows = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
     const offer = rows.find((row: any) => row.kind === "salvageAppraisal")!;
     upstream.listSalvageAppraisals.mockResolvedValue([]);
     await expect(integration.claimAuctioneerIncoming(offer.cycleKey, owner, "salvage"))
@@ -297,7 +315,7 @@ describe("The Salvage report goes back to the contract", () => {
       .rejects.toMatchObject({ code: "auctioneer_report_already_linked" });
     expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ status: "report_created", linkedReportModel: "SalvageReport" });
 
-    const [row] = await integration.listAuctioneerIncoming(false, owner);
+    const [row] = await integration.listAuctioneerIncoming(false, owner, { includeSalvage: true });
     expect(row).toMatchObject({ status: "report_created", reportId, salvageReturn: { state: "awaiting_approval" } });
   });
 
@@ -332,8 +350,62 @@ describe("The Salvage report goes back to the contract", () => {
 
     upstream.listSalvageAppraisals.mockResolvedValue([appraisal({ status: "completed" })]);
     integration.clearAuctioneer2IncomingCacheForUser(owner);
-    const [row] = await integration.listAuctioneerIncoming(true, owner);
+    const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
     expect(row).toMatchObject({ status: "sent", workItemId: claim.workItemId, salvageReturn: { state: "sent" } });
+  });
+
+  it("refuses an old push even when the same contract appears in the current assignment feed", async () => {
+    const owner = String((await createUser("newer-push"))._id);
+    const { claim } = await claimedWork(owner);
+    const reportId = await approvedReport(owner, claim.workItemId);
+    await salvage.linkSalvageReportToWorkItem(claim.workItemId, owner, reportId);
+    upstream.listSalvageAppraisals.mockResolvedValue([appraisal({ sentAt: "2026-12-03T18:00:00.000Z" })]);
+    await expect(salvage.assertSalvageAppraisalWorkForReport(claim.workItemId, owner, claim.clientSubmissionId))
+      .rejects.toMatchObject({ code: "salvage_assignment_changed" });
+    await salvage.queueSalvageAppraisalReturnForReport(reportId, { awaitSend: true });
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ salvageReturn: { status: "failed" } });
+    expect(upstream.uploadSalvageAppraisalReportPdf).not.toHaveBeenCalled();
+  });
+
+  it("refuses a different artifact kind even if it is selected as the current PDF", async () => {
+    const owner = String((await createUser("wrong-pdf-kind"))._id);
+    const { claim } = await claimedWork(owner);
+    const reportId = await approvedReport(owner, claim.workItemId);
+    await salvage.linkSalvageReportToWorkItem(claim.workItemId, owner, reportId);
+    const pdf = await PdfReport.findOne({ report: reportId, fileType: "pdf" }).lean();
+    await PdfReport.collection.updateOne({ _id: pdf!._id }, { $set: { reportModel: "AssetReport", reportType: "Asset" } });
+    await expect(salvage.queueSalvageAppraisalReturnForReport(reportId, { awaitSend: true })).resolves.toMatchObject({ queued: false });
+    expect(upstream.readR2ObjectBuffer).not.toHaveBeenCalled();
+    expect(upstream.uploadSalvageAppraisalReportPdf).not.toHaveBeenCalled();
+  });
+
+  it("keeps a live lease when a newer generation is queued and skips the superseded PDF", async () => {
+    const owner = String((await createUser("new-generation"))._id);
+    const { claim } = await claimedWork(owner);
+    const reportId = await approvedReport(owner, claim.workItemId);
+    await salvage.linkSalvageReportToWorkItem(claim.workItemId, owner, reportId);
+    let finishRead!: (buffer: Buffer) => void;
+    const holdRead = new Promise<Buffer>((resolve) => { finishRead = resolve; });
+    const next = Buffer.from("%PDF-1.7\nNew generation\n%%EOF");
+    upstream.readR2ObjectBuffer.mockReturnValueOnce(holdRead).mockResolvedValueOnce(next);
+    const initialSend = salvage.queueSalvageAppraisalReturnForReport(reportId, { awaitSend: true });
+    try {
+      await vi.waitFor(() => expect(upstream.readR2ObjectBuffer).toHaveBeenCalledTimes(1));
+      const prior = await Work.findById(claim.workItemId).lean();
+      await approvedReport(owner, claim.workItemId, { reportId, generation: "gen-2:token-2" });
+      await salvage.queueSalvageAppraisalReturnForReport(reportId, { awaitSend: true });
+      expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ salvageReturn: {
+        status: "sending", artifactGeneration: "gen-2:token-2", leaseToken: prior?.salvageReturn?.leaseToken,
+      } });
+      expect(upstream.uploadSalvageAppraisalReportPdf).not.toHaveBeenCalled();
+    } finally {
+      finishRead(PDF);
+      await initialSend;
+      await salvage.waitForSalvageReturnsForTests();
+    }
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadSalvageAppraisalReportPdf.mock.calls[0][1].bytes).toEqual(next);
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ salvageReturn: { status: "sent", artifactGeneration: "gen-2:token-2" } });
   });
 
   it("keeps a failed send visible and sends it again on Retry", async () => {
@@ -351,7 +423,7 @@ describe("The Salvage report goes back to the contract", () => {
     const failed: any = await Work.findById(claim.workItemId).lean();
     expect(failed).toMatchObject({ status: "report_created", salvageReturn: { status: "failed" } });
     expect(failed.salvageReturn.lastError).toContain("SALVAGE_APPRAISAL_NOT_PUSHED");
-    const [row] = await integration.listAuctioneerIncoming(false, owner);
+    const [row] = await integration.listAuctioneerIncoming(false, owner, { includeSalvage: true });
     expect(row.salvageReturn).toMatchObject({ state: "failed", error: expect.stringContaining("no push") });
 
     const token = jwt.sign({ id: owner, role: "user" }, process.env.JWT_SECRET!, { expiresIn: "30m" });

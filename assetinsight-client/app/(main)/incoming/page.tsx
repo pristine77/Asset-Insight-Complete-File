@@ -18,7 +18,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import Loading from "@/components/common/Loading";
 import { useAuthContext } from "@/context/AuthContext";
@@ -26,6 +26,7 @@ import AuctioneerService, {
   type AuctioneerContractReopen,
   type AuctioneerIncomingItem,
   type AuctioneerReportType,
+  type AuctioneerWorkItemSetup,
 } from "@/services/auctioneer";
 import { navigateToReportForm, type ReportFormHandoffKind } from "@/services/reportFormNavigation";
 import {
@@ -37,7 +38,7 @@ import {
 import { salvageStatusPath } from "@/services/salvage";
 import AuctioneerReopenAction from "@/components/reports/AuctioneerReopenAction";
 import ArrivalPhotoRequests, { CompletedArrivalPhotos } from "./ArrivalPhotoRequests";
-import { assertAuthSessionCurrent, captureAuthSession } from "@/lib/auth-storage";
+import { assertAuthSessionCurrent, captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { arrivalPhotoListKey } from "@/services/arrivalPhotoCache";
 import { formatCalendarDate } from "@/lib/calendarDate";
 import styles from "./Incoming.module.css";
@@ -182,7 +183,33 @@ function IncomingContent() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const reopenBusy = useRef<symbol | null>(null);
+  const selectedAction = useRef<symbol | null>(null);
+  const actionScope = useRef<{ userId: string; selectedKey: string | null; sessionRevision: number } | null>(null);
   const sessionRevision = captureAuthSession().revision;
+
+  useLayoutEffect(() => {
+    actionScope.current = userId ? { userId, selectedKey, sessionRevision } : null;
+    return () => { actionScope.current = null; };
+  }, [userId, selectedKey, sessionRevision]);
+
+  const beginSelectedAction = useCallback((item: AuctioneerIncomingItem, label: string) => {
+    const scope = actionScope.current;
+    if (!scope || scope.selectedKey !== item.cycleKey || selectedAction.current || reopenBusy.current) return null;
+    const operation = Symbol(label);
+    selectedAction.current = operation;
+    setBusyAction(label);
+    setActionError(null);
+    const session = { revision: scope.sessionRevision };
+    return {
+      scope,
+      isCurrent: () => actionScope.current === scope && isAuthSessionCurrent(session),
+      finish: () => {
+        if (selectedAction.current !== operation) return;
+        selectedAction.current = null;
+        if (actionScope.current && !reopenBusy.current) setBusyAction(null);
+      },
+    };
+  }, []);
   const onReopenBusyChange = useCallback((busy: boolean, operation: symbol) => {
     if (busy) {
       reopenBusy.current = operation;
@@ -200,7 +227,7 @@ function IncomingContent() {
     isValidating,
     mutate,
   } = useSWR<IncomingData>(
-    requestOwner ? ["auctioneer/incoming", requestOwner] : null,
+    requestOwner ? ["auctioneer/incoming", requestOwner, sessionRevision] : null,
     incomingFetcher,
     {
       keepPreviousData: false,
@@ -399,75 +426,89 @@ function IncomingContent() {
     return true;
   }, [mutate, mutateGlobal, userId]);
 
+  const openReportForm = useCallback((item: AuctioneerIncomingItem, setup: AuctioneerWorkItemSetup, scope: { userId: string; sessionRevision: number }) => {
+    const salvage = isSalvageAppraisal(item);
+    if (salvage && (setup.kind !== "salvageAppraisal" || setup.reportType !== "salvage" ||
+        setup.cycleKey !== item.cycleKey || setup.contract.id !== item.contractId ||
+        !setup.workItemId || (item.workItemId && setup.workItemId !== item.workItemId) ||
+        !setup.clientSubmissionId || !setup.salvageAppraisal)) {
+      throw new Error("This Salvage Appraisal could not be confirmed. Refresh Incoming to try again.");
+    }
+    if (!salvage && setup.reportType === "salvage") {
+      throw new Error("This contract could not be confirmed. Refresh Incoming to try again.");
+    }
+    navigateToReportForm(router, {
+      kind: formKindFor(setup.reportType),
+      auctioneer: setup,
+      returnTo: "/incoming",
+      ...(salvage ? { ownerId: scope.userId, sessionRevision: scope.sessionRevision } : {}),
+    });
+  }, [router]);
+
   const openSetup = useCallback(
     async (item: AuctioneerIncomingItem) => {
-      if (!item.workItemId || reopenBusy.current) return;
-      setBusyAction(`open:${item.workItemId}`);
-      setActionError(null);
+      if (!item.workItemId) return;
+      const action = beginSelectedAction(item, `open:${item.workItemId}`);
+      if (!action) return;
       try {
         const nextSetup = await AuctioneerService.getSetup(item.workItemId);
-        navigateToReportForm(router, {
-          kind: formKindFor(nextSetup.reportType),
-          auctioneer: nextSetup,
-          returnTo: "/incoming",
-        });
+        if (action.isCurrent()) openReportForm(item, nextSetup, action.scope);
       } catch (error) {
-        setActionError(messageFor(error, "Unable to resume this contract."));
+        if (action.isCurrent()) setActionError(messageFor(error, "Unable to resume this contract."));
       } finally {
-        setBusyAction(null);
+        action.finish();
       }
     },
-    [router]
+    [beginSelectedAction, openReportForm]
   );
 
   const claim = useCallback(async () => {
-    if (!selected || selected.status !== "available" || busyAction || reopenBusy.current) return;
-    setBusyAction(`claim:${selected.cycleKey}`);
-    setActionError(null);
+    if (!selected || selected.status !== "available") return;
+    const action = beginSelectedAction(selected, `claim:${selected.cycleKey}`);
+    if (!action) return;
     try {
       // A Salvage Appraisal is only ever claimed as Salvage, whatever is selected.
       const nextSetup = await AuctioneerService.claim(
         selected.cycleKey,
         isSalvageAppraisal(selected) ? "salvage" : reportType
       );
+      if (!action.isCurrent()) return;
+      openReportForm(selected, nextSetup, action.scope);
       setSelectedKey(null);
-      await refresh();
-      navigateToReportForm(router, {
-        kind: formKindFor(nextSetup.reportType),
-        auctioneer: nextSetup,
-        returnTo: "/incoming",
-      });
+      void refresh().catch(() => undefined);
     } catch (error) {
       const claimError = messageFor(
         error,
         "This contract could not be claimed. Try again."
       );
-      await refresh();
-      setActionError(claimError);
+      if (!action.isCurrent()) return;
+      await refresh().catch(() => undefined);
+      if (action.isCurrent()) setActionError(claimError);
     } finally {
-      setBusyAction(null);
+      action.finish();
     }
-  }, [busyAction, refresh, reportType, router, selected]);
+  }, [beginSelectedAction, openReportForm, refresh, reportType, selected]);
 
   const release = useCallback(async () => {
-    if (!selected?.workItemId || busyAction || reopenBusy.current) return;
-    setBusyAction(`release:${selected.workItemId}`);
-    setActionError(null);
+    if (!selected?.workItemId) return;
+    const action = beginSelectedAction(selected, `release:${selected.workItemId}`);
+    if (!action) return;
     try {
       await AuctioneerService.releaseClaim(selected.workItemId);
+      if (!action.isCurrent()) return;
       setSelectedKey(null);
       await refresh();
     } catch (error) {
-      setActionError(
+      if (action.isCurrent()) setActionError(
         messageFor(
           error,
           "The claim could not be released. It may already have a report."
         )
       );
     } finally {
-      setBusyAction(null);
+      action.finish();
     }
-  }, [busyAction, refresh, selected]);
+  }, [beginSelectedAction, refresh, selected]);
 
   /*
      Owner 2026-12-03: the approved Salvage report "comes back to the contract
@@ -475,22 +516,29 @@ function IncomingContent() {
      files the same PDF once, so retrying is always safe.
   */
   const retrySalvageReturn = useCallback(async () => {
-    if (!selected?.workItemId || busyAction || reopenBusy.current) return;
-    setBusyAction(`salvage-retry:${selected.workItemId}`);
-    setActionError(null);
+    if (!selected?.workItemId || !isSalvageAppraisal(selected) || selected.salvageReturn?.state !== "failed" || !isMine(selected)) return;
+    const action = beginSelectedAction(selected, `salvage-retry:${selected.workItemId}`);
+    if (!action) return;
     try {
       const result = await AuctioneerService.retrySalvageReturn(selected.workItemId);
-      await refresh();
+      if (!action.isCurrent()) return;
+      await mutate((previous) => previous ? {
+        ...previous,
+        items: previous.items.map((item) => item.workItemId === result.workItemId && item.cycleKey === selected.cycleKey
+          ? { ...item, status: result.status, salvageReturn: result.salvageReturn }
+          : item),
+      } : previous, { revalidate: false });
+      if (!action.isCurrent()) return;
       if (result.salvageReturn?.state === "failed") {
         setActionError(result.salvageReturn.error || "The Salvage report could not be sent to Auctioneer 2.0. Try again.");
       }
     } catch (error) {
       const candidate = error as { response?: { data?: { message?: string } }; message?: string };
-      setActionError(candidate.response?.data?.message || candidate.message || "The Salvage report could not be sent to Auctioneer 2.0. Try again.");
+      if (action.isCurrent()) setActionError(candidate.response?.data?.message || candidate.message || "The Salvage report could not be sent to Auctioneer 2.0. Try again.");
     } finally {
-      setBusyAction(null);
+      action.finish();
     }
-  }, [busyAction, refresh, selected]);
+  }, [beginSelectedAction, isMine, mutate, selected]);
 
   const primaryAction = useCallback(() => {
     if (!selected || reopenBusy.current) return;

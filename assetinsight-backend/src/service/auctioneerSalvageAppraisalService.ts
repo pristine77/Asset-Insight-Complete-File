@@ -98,10 +98,13 @@ function salvageClientSubmissionId(cycleKey: string): string {
 // ── Auctioneer's list, cached per user like the other Incoming reads ──────
 
 const SALVAGE_CACHE_TTL_MS = 15_000;
+const SALVAGE_INCOMING_WAIT_MS = 1_500;
+const SALVAGE_ROUTE_COOLDOWN_MS = 5 * 60_000;
 type SalvageRead = { ok: boolean; appraisals: Auctioneer2SalvageAppraisal[] };
 const salvageCaches = new Map<string, { at: number; appraisals: Auctioneer2SalvageAppraisal[] }>();
 const salvagePromises = new Map<string, Promise<Auctioneer2SalvageAppraisal[]>>();
 const salvageGenerations = new Map<string, number>();
+let salvageRouteUnavailableUntil = 0;
 
 export function clearSalvageAppraisalCacheForUser(userId: string) {
   const key = userKey(userId);
@@ -114,6 +117,7 @@ export function clearSalvageAppraisalCacheForTests() {
   salvageCaches.clear();
   salvagePromises.clear();
   salvageGenerations.clear();
+  salvageRouteUnavailableUntil = 0;
 }
 
 function fetchSalvageAppraisals(userId: string): Promise<Auctioneer2SalvageAppraisal[]> {
@@ -122,7 +126,7 @@ function fetchSalvageAppraisals(userId: string): Promise<Auctioneer2SalvageAppra
   const promise = listSalvageAppraisals(userId, { includeCompleted: true })
     .then((appraisals) => {
       // A claim or a returned report since this read started wins over it.
-      if ((salvageGenerations.get(key) || 0) === generation) {
+      if ((salvageGenerations.get(key) || 0) === generation && salvagePromises.get(key) === promise) {
         salvageCaches.set(key, { at: Date.now(), appraisals });
       }
       return appraisals;
@@ -141,20 +145,32 @@ function fetchSalvageAppraisals(userId: string): Promise<Auctioneer2SalvageAppra
  */
 async function readSalvageAppraisals(userId: string, force: boolean): Promise<SalvageRead> {
   const key = userKey(userId);
+  if (Date.now() < salvageRouteUnavailableUntil) return { ok: false, appraisals: [] };
   const cached = salvageCaches.get(key);
   if (!force && cached && Date.now() - cached.at < SALVAGE_CACHE_TTL_MS) {
     return { ok: true, appraisals: cached.appraisals };
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const inFlight = !force ? salvagePromises.get(key) : undefined;
-    return { ok: true, appraisals: await (inFlight || fetchSalvageAppraisals(userId)) };
+    const appraisals = await Promise.race([
+      inFlight || fetchSalvageAppraisals(userId),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), SALVAGE_INCOMING_WAIT_MS); }),
+    ]);
+    return appraisals ? { ok: true, appraisals } : { ok: false, appraisals: [] };
   } catch (error) {
     if (error instanceof Auctioneer2ClientError) {
+      if (error.upstreamStatus === 404 || error.upstreamStatus === 405 ||
+        (error.code === "auctioneer2_invalid_response" && error.upstreamStatus === 200)) {
+        salvageRouteUnavailableUntil = Date.now() + SALVAGE_ROUTE_COOLDOWN_MS;
+      }
       console.warn("[Auctioneer2] Salvage Appraisals could not be read", { code: error.code, upstreamStatus: error.upstreamStatus });
     } else {
       console.error("[Auctioneer2] Salvage Appraisal read failed", { name: error instanceof Error ? error.name : "UnknownError" });
     }
     return { ok: false, appraisals: [] };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -356,6 +372,18 @@ function domainError(message: string, statusCode: number, code: string) {
   return new Auctioneer2ClientError(message, { statusCode, code });
 }
 
+async function requireCurrentSalvageAssignment(work: any, userId: string, includeCompleted = false) {
+  const sentAt = work.salvageAppraisal?.sentAt;
+  if (!work.assignmentUserId || !sameUser(work.assignmentUserId, userId) || !sentAt || !Number.isFinite(Date.parse(sentAt))) {
+    throw domainError("This Salvage Appraisal's assignment could not be verified. Reopen it from Incoming.", 409, "salvage_assignment_changed");
+  }
+  const appraisals = await listSalvageAppraisals(userId, { includeCompleted });
+  if (!appraisals.some((appraisal) => appraisal.contractId === String(work.contract?.id) &&
+    appraisal.sentAt === sentAt && (appraisal.status === "assigned" || (includeCompleted && appraisal.status === "completed")))) {
+    throw domainError("Auctioneer 2.0 no longer assigns this Salvage Appraisal to this user. Refresh Incoming or ask the office to verify the assignment.", 409, "salvage_assignment_changed");
+  }
+}
+
 function appraisalSnapshot(appraisal: Auctioneer2SalvageAppraisal) {
   return {
     contractNumber: appraisal.contractNumber,
@@ -402,7 +430,7 @@ export async function claimSalvageAppraisal(cycleKey: string, userId: string) {
   const appraisal = appraisals.find((candidate) =>
     candidate.status === "assigned" &&
     salvageAppraisalCycleKey(candidate.contractId, userId, candidate.sentAt) === cycleKey);
-  if (!appraisal) {
+  if (!appraisal?.sentAt || !Number.isFinite(Date.parse(appraisal.sentAt))) {
     throw domainError("This Salvage Appraisal is no longer assigned to you. Refresh Incoming.", 404, "auctioneer_incoming_not_found");
   }
   const open = await AuctioneerWorkItem.exists({
@@ -416,7 +444,7 @@ export async function claimSalvageAppraisal(cycleKey: string, userId: string) {
     throw domainError("You already have this Salvage Appraisal open. Refresh Incoming to continue it.", 409, "auctioneer_already_claimed");
   }
 
-  const activeContractKey = auctioneer2ActiveContractKey(appraisal.contractId, userId, cycleKey);
+  const activeContractKey = auctioneer2ActiveContractKey(appraisal.contractId, userId, SALVAGE_APPRAISAL_KIND);
   const customerName = appraisalCustomerName(appraisal);
   try {
     const created = await AuctioneerWorkItem.create({
@@ -530,6 +558,7 @@ export async function assertSalvageAppraisalWorkForReport(workItemId: string, us
   if (clientSubmissionId !== work.clientSubmissionId) {
     throw domainError("This report does not belong to that Salvage Appraisal. Reopen it from Incoming.", 409, "auctioneer_report_type_mismatch");
   }
+  await requireCurrentSalvageAssignment(work, userId);
   return work;
 }
 
@@ -538,12 +567,17 @@ export async function linkSalvageReportToWorkItem(workItemId: string, userId: st
   if (!Types.ObjectId.isValid(workItemId) || !Types.ObjectId.isValid(reportId)) {
     throw domainError("The linked report is invalid.", 400, "invalid_report_id");
   }
+  const parent = await SalvageReport.findById(reportId).select("user auctioneerWorkItem client_submission_id").lean();
+  if (!parent?.client_submission_id || !sameUser(parent.user, userId) || String(parent.auctioneerWorkItem) !== workItemId) {
+    throw domainError("This Salvage report does not belong to that work item.", 409, "auctioneer_report_already_linked");
+  }
   const linked = await AuctioneerWorkItem.findOneAndUpdate(
     {
       _id: workItemId,
       claimedBy: userId,
       kind: SALVAGE_APPRAISAL_KIND,
       selectedReportType: SALVAGE_REPORT_TYPE,
+      clientSubmissionId: parent.client_submission_id,
       linkedReportId: { $exists: false },
       status: "claimed",
     },
@@ -555,7 +589,7 @@ export async function linkSalvageReportToWorkItem(workItemId: string, userId: st
     return linked;
   }
   const current = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId });
-  if (current?.linkedReportId && String(current.linkedReportId) === reportId) return current;
+  if (current?.linkedReportId && String(current.linkedReportId) === reportId && current.clientSubmissionId === parent.client_submission_id) return current;
   throw domainError("This Salvage Appraisal already has a report.", 409, "auctioneer_report_already_linked");
 }
 
@@ -567,7 +601,7 @@ type CurrentPdf = { parent: any; pdfRow: any; generation: string };
 
 /** The report's current, approved and released PDF, or the reason there is none. */
 async function currentApprovedSalvagePdf(reportId: unknown): Promise<CurrentPdf | { reason: string }> {
-  const parent: any = await SalvageReport.findById(reportId).lean();
+  const parent: any = await SalvageReport.findById(reportId).select("+client_submission_id").lean();
   if (!parent) return { reason: "The Salvage report no longer exists." };
   const pdfId = parent.artifact_ids?.pdf;
   if (!parent.workflow_version || !parent.files?.pdf || !pdfId) {
@@ -575,10 +609,11 @@ async function currentApprovedSalvagePdf(reportId: unknown): Promise<CurrentPdf 
   }
   const pdfRow: any = await PdfReport.findById(pdfId).lean();
   const { getReportDownloadAccess, isCurrentSalvagePdfArtifact } = await releaseChecks();
-  if (!pdfRow || !isCurrentSalvagePdfArtifact(pdfRow, parent)) {
+  if (!pdfRow || pdfRow.reportModel !== "SalvageReport" || pdfRow.reportType !== "Salvage" || pdfRow.fileType !== "pdf" ||
+    String(pdfRow.report) !== String(parent._id) || !isCurrentSalvagePdfArtifact(pdfRow, parent)) {
     return { reason: "The Salvage report was changed after approval. It is sent again once the new version is approved." };
   }
-  if (!getReportDownloadAccess(pdfRow).allowed) {
+  if (pdfRow.approvalStatus !== "approved" || !getReportDownloadAccess(pdfRow).allowed) {
     return { reason: "The Salvage report is not approved yet. It is sent to Auctioneer 2.0 once an admin approves it." };
   }
   return { parent, pdfRow, generation: String(pdfRow.artifact_generation || parent.artifact_generation || "") };
@@ -612,29 +647,40 @@ export async function queueSalvageAppraisalReturnForReport(reportId: string, opt
     if (!work) return { queued: false as const };
     const current = await currentApprovedSalvagePdf(reportId);
     if (!("pdfRow" in current)) return { queued: false as const, reason: current.reason };
+    if (!sameUser(current.parent.user, String(work.claimedBy)) || String(current.parent.auctioneerWorkItem) !== String(work._id) ||
+      current.parent.client_submission_id !== work.clientSubmissionId) return { queued: false as const };
     // A newer approved generation is sent again; the same one only when its
     // last attempt failed (approving again acts as a retry).
     await AuctioneerWorkItem.updateOne(
       {
         _id: work._id,
         kind: SALVAGE_APPRAISAL_KIND,
+        selectedReportType: SALVAGE_REPORT_TYPE,
+        linkedReportId: current.parent._id,
         $or: [
           { salvageReturn: { $exists: false } },
           { "salvageReturn.artifactGeneration": { $ne: current.generation } },
           { "salvageReturn.status": "failed" },
         ],
       },
-      {
+      [{
         $set: {
-          salvageReturn: {
-            status: "pending",
+          salvageReturn: { $mergeObjects: ["$salvageReturn", {
+            // Leave an in-flight sender's lease in place when approval
+            // queues a new generation. That sender will release the lease
+            // before the new generation can go to Auctioneer.
+            status: { $cond: [{ $and: [
+              { $eq: ["$salvageReturn.status", "sending"] },
+              { $gt: ["$salvageReturn.leaseUntil", new Date()] },
+            ] }, "sending", "pending"] },
             reportId: new Types.ObjectId(reportId),
-            artifactGeneration: current.generation,
-            attempts: 0,
+            artifactGeneration: { $literal: current.generation },
+            attempts: { $ifNull: ["$salvageReturn.attempts", 0] },
             queuedAt: new Date(),
-          },
+          }] },
         },
-      }
+      }],
+      { updatePipeline: true }
     );
     clearSalvageAppraisalCacheForUser(String(work.claimedBy));
     if (options.awaitSend) await sendSalvageAppraisalReturn(String(work._id));
@@ -646,9 +692,8 @@ export async function queueSalvageAppraisalReturnForReport(reportId: string, opt
   }
 }
 
-function completedByFor(user: any, userId: string): string {
-  const name = [user?.username, user?.email].find((value) => typeof value === "string" && value.trim());
-  return typeof name === "string" ? name.trim() : `Asset Insight user ${userId}`;
+function completedByFor(user: { username?: string | null }): string {
+  return user.username?.trim().slice(0, 200) || "Asset Insight";
 }
 
 function returnErrorMessage(error: unknown): string {
@@ -685,33 +730,72 @@ export async function sendSalvageAppraisalReturn(workItemId: string, options: { 
   ).lean();
   if (!work) return null;
   const userId = String(work.claimedBy);
-  const fence = { _id: work._id, "salvageReturn.leaseToken": leaseToken };
-  const fail = async (message: string) => {
-    await AuctioneerWorkItem.updateOne(fence, {
-      $set: { "salvageReturn.status": "failed", "salvageReturn.lastError": message, "salvageReturn.failedAt": new Date() },
+  const generation = String(work.salvageReturn?.artifactGeneration || "");
+  const lease = { _id: work._id, claimedBy: work.claimedBy, linkedReportId: work.linkedReportId, "salvageReturn.leaseToken": leaseToken };
+  const fence = { ...lease, "salvageReturn.artifactGeneration": generation };
+  const nextGeneration = async () => {
+    const next = await AuctioneerWorkItem.updateOne({ ...lease, "salvageReturn.artifactGeneration": { $ne: generation } }, {
+      $set: { "salvageReturn.status": "pending" },
       $unset: { "salvageReturn.leaseToken": 1, "salvageReturn.leaseUntil": 1 },
     });
+    if (next.modifiedCount === 1) sendInBackground(workItemId);
+    return null;
+  };
+  const fail = async (message: string, ambiguous = false) => {
+    const failed = await AuctioneerWorkItem.updateOne(ambiguous ? lease : fence, {
+      $set: {
+        "salvageReturn.status": "failed",
+        "salvageReturn.lastError": message,
+        "salvageReturn.failedAt": new Date(),
+        ...(ambiguous ? { "salvageReturn.ambiguousArtifactGeneration": generation } : {}),
+      },
+      $unset: { "salvageReturn.leaseToken": 1, "salvageReturn.leaseUntil": 1 },
+    });
+    if (failed.modifiedCount !== 1) return nextGeneration();
     clearSalvageAppraisalCacheForUser(userId);
     return { status: "failed" as const, error: message };
   };
 
+  let posting = false;
   try {
     const reportId = String(work.salvageReturn?.reportId || work.linkedReportId || "");
-    if (!work.linkedReportId || String(work.linkedReportId) !== reportId) {
+    if (!generation || work.selectedReportType !== SALVAGE_REPORT_TYPE || !work.linkedReportId || String(work.linkedReportId) !== reportId) {
       return await fail("This Salvage report is no longer the one linked to the Salvage Appraisal. Reopen it from Incoming.");
+    }
+    if (work.salvageReturn.ambiguousArtifactGeneration && work.salvageReturn.ambiguousArtifactGeneration !== generation) {
+      return await fail("Auctioneer did not confirm an earlier PDF upload. Ask the office to verify the existing file before sending a newer version.");
     }
     const current = await currentApprovedSalvagePdf(reportId);
     if (!("pdfRow" in current)) return await fail(current.reason);
+    if (current.generation !== generation || !sameUser(current.parent.user, userId) ||
+      String(current.parent.auctioneerWorkItem) !== workItemId || current.parent.client_submission_id !== work.clientSubmissionId) {
+      return await fail("This PDF no longer matches the approved Salvage report for this work item. Refresh and try again.");
+    }
     const location = resolveR2ObjectLocationFromUrl(String(current.parent.files.pdf));
     if (!location) return await fail("The Salvage report PDF's storage location is not recognised. Regenerate the report's files and approve it again.");
     const bytes = await readR2ObjectBuffer(location.bucketName, location.key, SALVAGE_REPORT_PDF_MAX_BYTES);
     if (!isPdf(bytes)) return await fail("The stored Salvage report file is not a PDF. Regenerate the report's files and approve it again.");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const user = await User.findById(userId).select("username email").lean();
+    const user = await User.findOne({ _id: userId, role: "user", isVerified: true, isBlocked: { $ne: true } }).select("username").lean();
+    if (!user) return await fail("This Salvage Appraisal's user is no longer available. Ask the office to check the assignment.");
+    await requireCurrentSalvageAssignment(work, userId, true);
+    const latest = await currentApprovedSalvagePdf(reportId);
+    if (!("pdfRow" in latest)) return await fail(latest.reason);
+    if (latest.generation !== generation || String(latest.pdfRow._id) !== String(current.pdfRow._id) || latest.parent.files.pdf !== current.parent.files.pdf ||
+      !sameUser(latest.parent.user, userId) || String(latest.parent.auctioneerWorkItem) !== workItemId || latest.parent.client_submission_id !== work.clientSubmissionId) {
+      return await fail("The approved PDF changed before it could be sent. Refresh and try again.");
+    }
+    const readyAt = new Date();
+    const ready = await AuctioneerWorkItem.updateOne({ ...fence, "salvageReturn.leaseUntil": { $gt: readyAt } }, {
+      $set: { "salvageReturn.leaseUntil": new Date(readyAt.getTime() + SEND_LEASE_MS) },
+    });
+    if (ready.matchedCount !== 1) return nextGeneration();
     const filename = String(current.pdfRow.filename || `salvage-appraisal-${work.contract?.contractNo || work.contract?.id}.pdf`);
-    const stored = await uploadSalvageAppraisalReportPdf(String(work.contract.id), { bytes, filename }, completedByFor(user, userId));
+    posting = true;
+    const stored = await uploadSalvageAppraisalReportPdf(String(work.contract.id), { bytes, filename }, completedByFor(user));
+    posting = false;
     const sentAt = new Date();
-    await AuctioneerWorkItem.updateOne(fence, {
+    const recorded = await AuctioneerWorkItem.updateOne(fence, {
       $set: {
         "salvageReturn.status": "sent",
         "salvageReturn.artifactGeneration": current.generation,
@@ -733,16 +817,19 @@ export async function sendSalvageAppraisalReturn(workItemId: string, options: { 
         "salvageReturn.leaseUntil": 1,
         "salvageReturn.lastError": 1,
         "salvageReturn.failedAt": 1,
+        "salvageReturn.ambiguousArtifactGeneration": 1,
         "delivery.lastError": 1,
       },
     });
+    if (recorded.modifiedCount !== 1) return nextGeneration();
     clearSalvageAppraisalCacheForUser(userId);
     return { status: "sent" as const, alreadyStored: stored.alreadyStored };
   } catch (error) {
     if (!(error instanceof Auctioneer2ClientError)) {
       console.error("[Auctioneer2] Salvage report PDF could not be prepared", { workItemId, name: error instanceof Error ? error.name : "UnknownError" });
     }
-    return await fail(returnErrorMessage(error));
+    const ambiguous = posting && (!(error instanceof Auctioneer2ClientError) || error.ambiguousWrite || error.code === "auctioneer2_invalid_response");
+    return await fail(returnErrorMessage(error), ambiguous);
   }
 }
 

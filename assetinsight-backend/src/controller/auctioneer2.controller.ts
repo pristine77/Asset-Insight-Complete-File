@@ -107,7 +107,7 @@ export async function getAuctioneerIncoming(req: AuthRequest, res: Response) {
     const force = String(req.query.refresh || "").toLowerCase() === "true";
     return res.json({
       success: true,
-      data: await listAuctioneerIncoming(force, requireUserId(req)),
+      data: await listAuctioneerIncoming(force, requireUserId(req), { includeSalvage: req.query.includeSalvage === "1" }),
     });
   } catch (error) {
     return sendIntegrationError(res, error);
@@ -119,7 +119,7 @@ export async function getAuctioneerIncomingSummaryController(
   res: Response
 ) {
   try {
-    return res.json(await getAuctioneerIncomingSummary(requireUserId(req)));
+    return res.json(await getAuctioneerIncomingSummary(requireUserId(req), { includeSalvage: req.query.includeSalvage === "1" }));
   } catch (error) {
     return sendIntegrationError(res, error);
   }

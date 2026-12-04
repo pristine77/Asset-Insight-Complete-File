@@ -251,8 +251,10 @@ export async function acceptSalvageReport(userId: string, raw: any, images: Expr
   // Reports without extra units keep the same fingerprint as before units existed.
   const fingerprint = createHash("sha256").update(JSON.stringify(unitHashes.length ? { details, images: contentHashes, unitImages: unitHashes } : { details, images: contentHashes })).digest("hex");
   const existing: any = await SalvageReport.findById(id).select("+submission_fingerprint").lean();
+  const matchesSubmission = (report: any) => report?.submission_fingerprint === fingerprint &&
+    String(report.auctioneerWorkItem || "") === (options.auctioneerWorkItem || "");
   if (existing) {
-    if (existing.submission_fingerprint !== fingerprint) throw new SalvageWorkflowError(409, "This submission ID was already used for different report details. Start a new report.");
+    if (!matchesSubmission(existing)) throw new SalvageWorkflowError(409, "This submission ID was already used for different report details. Start a new report.");
     await dispatchSalvage(id);
     return { report: existing, reused: true };
   }
@@ -267,7 +269,7 @@ export async function acceptSalvageReport(userId: string, raw: any, images: Expr
   try { await report.save(); } catch (error: any) {
     if (error?.code === 11000) {
       const winner: any = await SalvageReport.findById(id).select("+submission_fingerprint").lean();
-      if (winner?.submission_fingerprint === fingerprint) return { report: winner, reused: true };
+      if (matchesSubmission(winner)) return { report: winner, reused: true };
       throw new SalvageWorkflowError(409, "Submission details conflict with an existing request.");
     }
     if (error?.name === "ValidationError") throw new SalvageWorkflowError(400, "Required report details are missing or invalid.");

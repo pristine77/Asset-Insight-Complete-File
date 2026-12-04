@@ -19,6 +19,8 @@ import { ArrowLeft } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Loading from "@/components/common/Loading";
+import { useAuthContext } from "@/context/AuthContext";
+import { captureAuthSession } from "@/lib/auth-storage";
 import { consumeReportFormHandoff, type ReportFormHandoff } from "@/services/reportFormNavigation";
 import { salvageStatusPath } from "@/services/salvage";
 import { primaryButtonClass } from "./ui/FormUI";
@@ -31,20 +33,31 @@ const SalvageForm = dynamic(() => import("@/components/forms/SalvageForm"), {
 
 export default function SalvageFormPage() {
   const router = useRouter();
+  const { user, loading } = useAuthContext();
+  const ownerId = user?._id || user?.id;
+  const sessionRevision = captureAuthSession().revision;
   const [handoff, setHandoff] = useState<ReportFormHandoff | null | undefined>();
+  const [submitting, setSubmitting] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const consumedRef = useRef(false);
 
   useEffect(() => {
     // Consuming removes the handoff; Strict Mode replays effects in development.
-    if (consumedRef.current) return;
+    if (consumedRef.current || loading) return;
     consumedRef.current = true;
     setHandoff(consumeReportFormHandoff("salvage"));
-  }, []);
+  }, [loading]);
 
-  const setup = handoff?.auctioneer;
-  const salvageAppraisal = setup && setup.kind === "salvageAppraisal" && setup.reportType === "salvage" ? setup : null;
-  const returnTo = handoff?.returnTo || "/incoming";
+  const setup = ownerId && handoff?.ownerId === ownerId && handoff.sessionRevision === sessionRevision
+    ? handoff.auctioneer : null;
+  const salvageAppraisal = setup?.kind === "salvageAppraisal" && setup.reportType === "salvage" &&
+    setup.workItemId && setup.clientSubmissionId && setup.salvageAppraisal ? setup : null;
   const contractNo = salvageAppraisal?.salvageAppraisal?.contractNumber || salvageAppraisal?.contract.contractNo;
+  const leaveForm = () => {
+    if (salvageAppraisal && submitting) return;
+    if (salvageAppraisal && dirty && !window.confirm("Leave this report and discard your unsaved changes and photos?")) return;
+    router.push("/incoming");
+  };
 
   if (handoff === undefined) {
     return (
@@ -70,7 +83,8 @@ export default function SalvageFormPage() {
           <button
             type="button"
             className={styles.backButton}
-            onClick={() => router.push(returnTo)}
+            onClick={leaveForm}
+            disabled={Boolean(salvageAppraisal) && submitting}
             aria-label="Back to Incoming"
           >
             <ArrowLeft size={17} aria-hidden />
@@ -102,8 +116,9 @@ export default function SalvageFormPage() {
           <SalvageForm
             key={salvageAppraisal.workItemId}
             auctioneer={salvageAppraisal}
-            onCancel={() => router.push(returnTo)}
-            onSuccess={() => router.push(returnTo)}
+            onCancel={leaveForm}
+            onDirtyChange={setDirty}
+            onSubmittingChange={setSubmitting}
             onReportAccepted={(reportId) => router.push(salvageStatusPath(reportId))}
           />
         )}

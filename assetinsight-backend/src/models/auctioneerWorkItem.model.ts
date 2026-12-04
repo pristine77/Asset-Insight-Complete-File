@@ -228,6 +228,7 @@ export interface IAuctioneerSalvageReturn {
   status: AuctioneerSalvageReturnStatus;
   reportId: Types.ObjectId;
   artifactGeneration?: string;
+  ambiguousArtifactGeneration?: string;
   attempts: number;
   queuedAt?: Date;
   lastAttemptAt?: Date;
@@ -454,6 +455,7 @@ const SalvageReturnSchema = new Schema<IAuctioneerSalvageReturn>(
     status: { type: String, enum: ["pending", "sending", "failed", "sent"], required: true },
     reportId: { type: Schema.Types.ObjectId, required: true },
     artifactGeneration: { type: String },
+    ambiguousArtifactGeneration: { type: String },
     attempts: { type: Number, default: 0 },
     queuedAt: { type: Date },
     lastAttemptAt: { type: Date },
@@ -552,7 +554,6 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
     proposalList: { type: ProposalListSchema, default: undefined },
     proposalCapturedLineIds: { type: [String], default: undefined },
     proposalNotFound: { type: [ProposalNotFoundSchema], default: undefined },
-    // Salvage Appraisal only (owner 2026-12-03); absent on every other work item.
     salvageAppraisal: { type: Schema.Types.Mixed, default: undefined, immutable: true },
     salvageReturn: { type: SalvageReturnSchema, default: undefined },
     status: {

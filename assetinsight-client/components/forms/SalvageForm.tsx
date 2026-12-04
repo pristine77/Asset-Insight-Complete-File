@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAuthContext } from "@/context/AuthContext";
+import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { SalvageService, SALVAGE_MAX_IMAGES, type SalvageDetails, type SalvageAssessmentInputs } from "@/services/salvage";
 import { X, Upload, Camera, Download, LoaderCircle, CheckCircle2, Check, FileText, MapPin, MessageSquare, Users } from "lucide-react";
 import { toast } from "@/components/ui/toast";
@@ -37,6 +38,7 @@ type Props = {
   onSuccess?: (message?: string) => void;
   onCancel?: () => void;
   onSubmittingChange?: (submitting: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onReportAccepted?: (reportId: string) => void;
   /**
    * The Incoming work item of a Salvage Appraisal pushed from Auctioneer 2.0
@@ -80,8 +82,16 @@ function SalvageField({ id, label, span, children }: { id: string; label: string
   );
 }
 
-export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, onReportAccepted, auctioneer }: Props) {
+export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, onDirtyChange, onReportAccepted, auctioneer }: Props) {
   const { user } = useAuthContext();
+  const ownerId = user?._id || user?.id;
+  const [owner] = useState(() => ({ id: ownerId, session: captureAuthSession() }));
+  const currentOwner = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    currentOwner.current = ownerId;
+    return () => { currentOwner.current = undefined; };
+  }, [ownerId]);
+  const stillCurrent = () => !auctioneer || Boolean(owner.id && owner.id === currentOwner.current && isAuthSessionCurrent(owner.session));
   // Read once: the form owns its values after it opens.
   const [prefill] = useState(() => auctioneerSalvagePrefill(auctioneer));
 
@@ -121,6 +131,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
     const draft = newSalvageUnitDraft();
     return { ...draft, fields: { ...draft.fields, ...fields } };
   }));
+  const [initialValues] = useState(() => ({ details, units }));
   const unitOneFields: readonly UnitOneField[] = prefill ? [...UNIT_ONE_IDENTITY_FIELDS, ...UNIT_ONE_FIELDS] : UNIT_ONE_FIELDS;
 
   const [images, setImages] = useState<File[]>([]);
@@ -142,18 +153,22 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
     still editable, instead of drawing over marks already flattened into it.
   */
   const [photoEdits, setPhotoEdits] = useState<(PhotoEdit | undefined)[]>([]);
+  const dirty = Boolean(auctioneer && !acceptedMessage &&
+    (details !== initialValues.details || units !== initialValues.units || images.length));
+
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   // Upload acceptance is not report completion. Generation continues in the
   // backend after HTTP 202, with the existing email/approval workflow.
   useEffect(() => {
-    if (!submitting) return;
+    if (!submitting && !dirty) return;
     const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warnBeforeLeaving);
     return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
-  }, [submitting]);
+  }, [dirty, submitting]);
 
   function handleChange<K extends keyof SalvageDetails>(key: K, value: string) {
     if (submissionInFlightRef.current) return;
@@ -248,6 +263,10 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
     // React state updates are not synchronous; the ref also blocks a second
     // submit dispatched before the disabled/loading render commits.
     if (submissionInFlightRef.current) return;
+    if (auctioneer && (!stillCurrent() || !prefill || !auctioneer.workItemId || !auctioneer.clientSubmissionId)) {
+      setError("Reopen this Salvage Appraisal from Incoming to confirm your assignment.");
+      return;
+    }
 
     // Basic required field checks mirroring backend required fields
     const required: (keyof SalvageDetails)[] = [
@@ -304,8 +323,15 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       };
 
       const res = await SalvageService.create(payload, images, {
-        onUploadProgress: (fraction) => setUploadProgress(Math.round(fraction * 100)),
+        ...(auctioneer ? { authSession: owner.session } : {}),
+        onUploadProgress: (fraction) => {
+          if (stillCurrent()) setUploadProgress(Math.round(fraction * 100));
+        },
       }, units.map((unit) => unit.images));
+      if (!stillCurrent()) return;
+      if (auctioneer && (res?.phase !== "processing" || typeof res.reportId !== "string" || !/^[a-f\d]{24}$/i.test(res.reportId))) {
+        throw new Error("The upload receipt could not be confirmed. Your entries and photos are still here. Check Incoming before retrying.");
+      }
       accepted = true;
       const msg = res.jobId
         ? "Upload accepted. Your salvage report is processing in the background. Review the preview when it is ready, then submit to generate the report files."
@@ -330,6 +356,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
         console.warn("Salvage upload was accepted but the form could not close", callbackError);
       }
     } catch (err: any) {
+      if (!stillCurrent()) return;
       const msg = salvageSystemText(
         err?.response?.data?.message ||
         err?.message ||
@@ -340,8 +367,10 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       // Accepted work remains locked until this form unmounts. Do not turn a
       // still-mounted success screen into another create of the same report.
       if (!accepted) submissionInFlightRef.current = false;
-      setSubmitting(false);
-      onSubmittingChange?.(false);
+      if (stillCurrent()) {
+        setSubmitting(false);
+        onSubmittingChange?.(false);
+      }
     }
   }
 

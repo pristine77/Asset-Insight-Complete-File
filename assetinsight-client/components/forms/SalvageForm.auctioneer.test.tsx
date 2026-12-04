@@ -12,6 +12,7 @@ import SalvageForm from "./SalvageForm";
 
 const mocks = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn() }));
 vi.mock("@/context/AuthContext", () => ({ useAuthContext: () => ({ user: {
+  _id: "user-1",
   username: "Test Appraiser", email: "test@example.test", contactPhone: "1234567890",
   companyName: "Appraiser Company", companyAddress: "Appraiser address",
 } }) }));
@@ -43,6 +44,8 @@ const setup = {
     ],
   },
 } as AuctioneerWorkItemSetup;
+
+const linkedReportId = "64b7f0c2a1b2c3d4e5f60719";
 
 function value(label: string): string {
   const field = screen.getByText(label, { selector: "label" }).parentElement?.querySelector("input, textarea") as HTMLInputElement | null;
@@ -91,7 +94,7 @@ describe("Salvage form for an Auctioneer 2.0 Salvage Appraisal", () => {
   });
 
   it("submits as the work item's report and names the work item", async () => {
-    vi.mocked(SalvageService.create).mockResolvedValue({ reportId: "salvage-77", jobId: "job-77", message: "Accepted" });
+    vi.mocked(SalvageService.create).mockResolvedValue({ reportId: linkedReportId, jobId: "job-77", phase: "processing", message: "Accepted" });
     const onReportAccepted = vi.fn();
     render(<SalvageForm auctioneer={setup} onReportAccepted={onReportAccepted} />);
     for (const [label, text] of [["Claim Number", "CLAIM-9"], ["Policy Number", "POL-9"], ["Adjuster Name", "Adjuster"], ["Insured Name", "Insured Person"], ["Appraiser Comments", "Notes"]]) {
@@ -120,7 +123,23 @@ describe("Salvage form for an Auctioneer 2.0 Salvage Appraisal", () => {
     ]);
     expect(images).toEqual([]);
     expect(unitImages).toEqual([[]]);
-    expect(onReportAccepted).toHaveBeenCalledWith("salvage-77");
+    expect(onReportAccepted).toHaveBeenCalledWith(linkedReportId);
+  });
+
+  it("keeps entered data when the server gives no confirmed report receipt", async () => {
+    vi.mocked(SalvageService.create).mockResolvedValue({ message: "Unconfirmed upload" });
+    const onReportAccepted = vi.fn();
+    render(<SalvageForm auctioneer={setup} onReportAccepted={onReportAccepted} />);
+    for (const [label, text] of [["Claim Number", "CLAIM-9"], ["Policy Number", "POL-9"], ["Adjuster Name", "Adjuster"], ["Insured Name", "Insured Person"], ["Appraiser Comments", "Notes"]]) {
+      fill(label, text);
+    }
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create Report" })));
+
+    expect(onReportAccepted).not.toHaveBeenCalled();
+    expect(value("Appraiser Comments")).toBe("Notes");
+    expect(value("Claim Number")).toBe("CLAIM-9");
+    expect(screen.getByText(/upload receipt could not be confirmed/)).toBeVisible();
   });
 
   it("keeps an ordinary Salvage report unchanged: no contract note, no identity fields, a fresh submission id", async () => {

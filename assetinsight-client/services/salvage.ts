@@ -1,4 +1,5 @@
-import API from "@/lib/api";
+import API, { type RetriableAxiosConfig } from "@/lib/api";
+import type { AuthSessionSnapshot } from "@/lib/auth-storage";
 import type { AxiosProgressEvent } from "axios";
 import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import { editableSalvageReportContext, type SalvageReportContext, type SalvageReportEnrichment } from "@/lib/salvageReportEnrichment";
@@ -112,6 +113,7 @@ export type SalvageCreateResponse = {
 
 export type CreateOptions = {
   onUploadProgress?: (fraction: number) => void;
+  authSession?: AuthSessionSnapshot;
 };
 
 export type SalvagePreviewData = Record<string, unknown> & {
@@ -256,6 +258,7 @@ export const SalvageService = {
     units.forEach((_unit, index) => (unitImages[index] || []).forEach((file) => fd.append("unit_images", file)));
 
     const { data } = await API.post<SalvageCreateResponse>("/salvage", fd, {
+      ...(options?.authSession ? { _authSession: options.authSession, _retry: true } : {}),
       onUploadProgress: (e: AxiosProgressEvent) => {
         if (!options?.onUploadProgress) return;
         let fraction = typeof e.progress === "number" ? e.progress : 0;
@@ -264,7 +267,7 @@ export const SalvageService = {
         }
         options.onUploadProgress(Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0);
       },
-    });
+    } as RetriableAxiosConfig);
     return data;
   },
   /** Attach a PDF or photo as the next appendix. */

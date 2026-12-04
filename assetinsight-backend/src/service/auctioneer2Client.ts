@@ -1217,7 +1217,8 @@ export async function listSalvageAppraisals(
   }
   const query = new URLSearchParams({ userId: normalizedUserId });
   if (options.includeCompleted) query.set("includeCompleted", "true");
-  const payload = await auctioneer2Request<unknown>(`/salvage-appraisals?${query.toString()}`, {}, { expectedStatuses: [200] });
+  const payload = await auctioneer2Request<unknown>(`/salvage-appraisals?${query.toString()}`,
+    { redirect: "error" }, { expectedStatuses: [200], deadlineIncludesBody: true });
   if (!isRecord(payload) || payload.success !== true || !Array.isArray(payload.salvageAppraisals)) {
     throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid Salvage Appraisal list.", {
       statusCode: 502,
@@ -1227,6 +1228,8 @@ export async function listSalvageAppraisals(
   const seen = new Set<string>();
   const result: Auctioneer2SalvageAppraisal[] = [];
   for (const record of payload.salvageAppraisals.filter(isRecord)) {
+    const assignmentIds = [record.assetInsightUserId, record.assignedUserId, record.assigneeId];
+    if (assignmentIds.some((id) => id != null && salvageText(id, 100)?.toLowerCase() !== normalizedUserId.toLowerCase())) continue;
     const appraisal = normalizeSalvageAppraisal(record);
     // One push per contract is current; a repeat row is ignored, not merged.
     if (!appraisal || seen.has(appraisal.contractId)) continue;
@@ -1268,8 +1271,8 @@ export async function uploadSalvageAppraisalReportPdf(
   try {
     response = await auctioneer2Request<unknown>(
       `/salvage-appraisals/${encodeURIComponent(normalizedContractId)}/report-pdf`,
-      { method: "POST", body: form },
-      { expectedStatuses: [200, 201], ambiguousWriteOnNetworkFailure: true }
+      { method: "POST", body: form, redirect: "error" },
+      { expectedStatuses: [200, 201], ambiguousWriteOnNetworkFailure: true, deadlineIncludesBody: true }
     );
   } catch (error) {
     // Auctioneer answers 404 for a contract it no longer has. An Auctioneer
@@ -1282,7 +1285,9 @@ export async function uploadSalvageAppraisalReportPdf(
     }
     throw error;
   }
-  if (!isRecord(response) || response.success !== true) {
+  const folderFileId = isRecord(response) ? salvageText(response.folderFileId, 100) : null;
+  const fileUrl = isRecord(response) ? salvageText(response.fileUrl, 2_000) : null;
+  if (!isRecord(response) || response.success !== true || (!folderFileId && !fileUrl?.startsWith("https://"))) {
     throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid response while storing the Salvage report.", {
       statusCode: 502,
       code: "auctioneer2_invalid_response",
@@ -1290,8 +1295,8 @@ export async function uploadSalvageAppraisalReportPdf(
     });
   }
   return {
-    folderFileId: salvageText(response.folderFileId, 100),
-    fileUrl: salvageText(response.fileUrl, 2_000),
+    folderFileId: folderFileId || null,
+    fileUrl: fileUrl || null,
     alreadyStored: response.alreadyStored === true,
   };
 }

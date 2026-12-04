@@ -1448,7 +1448,7 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
 export async function listAuctioneerIncoming(
   force: boolean,
   userId: string,
-  options: { describeScheduleA?: boolean } = {}
+  options: { describeScheduleA?: boolean; includeSalvage?: boolean } = {}
 ) {
   if (!userId || !Types.ObjectId.isValid(userId)) {
     throw new Auctioneer2ServiceError(
@@ -1459,7 +1459,7 @@ export async function listAuctioneerIncoming(
   }
   // Read beside the ordinary contracts; it never rejects, so a Salvage
   // Appraisal problem can never change or fail the rest of the list.
-  const salvageRowsRead = salvageAppraisalIncomingRows(userId, force);
+  const salvageRowsRead = options.includeSalvage === true ? salvageAppraisalIncomingRows(userId, force) : Promise.resolve([]);
   const source = await loadIncomingSource(userId, force);
   try {
     await settleAuctioneerReassignments(userId, source, force);
@@ -1731,8 +1731,8 @@ export async function listAuctioneerIncoming(
     source.proposalLists?.has(contract.id) && !stateByContract.has(contract.id) && !completedIds.has(contract.id));
   const proposalListRows = (await availableProposalListCycles(listContracts, source.proposalLists, userId))
     .map(({ row }) => row);
-  const salvageRows = await salvageRowsRead;
   const activeRows = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows];
+  const salvageRows = await salvageRowsRead;
   if (options.describeScheduleA === false) return [...activeRows, ...frozenRows, ...completedRows, ...salvageRows];
 
   // A historical work item or an individual incoming task does not authorize
@@ -2120,9 +2120,9 @@ export async function markAuctioneerProposalItemsNotFound(
   });
 }
 
-export async function getAuctioneerIncomingSummary(userId: string) {
+export async function getAuctioneerIncomingSummary(userId: string, options: { includeSalvage?: boolean } = {}) {
   // Counts only: no Schedule A reads for descriptions nobody sees.
-  const incoming = await listAuctioneerIncoming(false, userId, { describeScheduleA: false });
+  const incoming = await listAuctioneerIncoming(false, userId, { ...options, describeScheduleA: false });
   return {
     availableCount: incoming.reduce(
       (count, item) => count + (item.status === "available" ? 1 : 0),
@@ -2951,8 +2951,6 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
   if (!workItem) {
     return rejectMissingOwnedWorkItem(workItemId, userId);
   }
-  // Owner 2026-12-03: a Salvage Appraisal opens the Salvage form, with the
-  // contract's customer and Schedule A items; it has no lots or choices.
   if (workItem.kind === SALVAGE_APPRAISAL_KIND) return salvageAppraisalSetup(workItem);
   // Owner 2026-10-28: read afresh on every open, because the office may have
   // ticked "Several lots" since the work item was created.

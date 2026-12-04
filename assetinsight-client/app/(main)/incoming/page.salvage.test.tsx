@@ -4,10 +4,11 @@
    insight to Salvage. A new option there." Claiming it opens the Salvage form,
    and the approved PDF's way back to the contract is shown with Retry.
 */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SWRConfig } from "swr";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuctioneerIncomingItem, AuctioneerWorkItemSetup } from "@/services/auctioneer";
+import { advanceAuthSession } from "@/lib/auth-storage";
 import IncomingPage from "./page";
 
 const mocks = vi.hoisted(() => ({
@@ -154,8 +155,25 @@ describe("Incoming Salvage Appraisal", () => {
       version: 1,
       kind: "salvage",
       returnTo: "/incoming",
+      ownerId: "user-1",
+      sessionRevision: expect.any(Number),
       auctioneer: { workItemId: "work-salvage", reportType: "salvage" },
     });
+  });
+
+  it("does not open a stale claim if the account changes before it returns", async () => {
+    let finishClaim!: (setup: AuctioneerWorkItemSetup) => void;
+    mocks.claim.mockReturnValue(new Promise<AuctioneerWorkItemSetup>((resolve) => { finishClaim = resolve; }));
+    renderIncoming();
+    const panel = await selectContract("C-77");
+    fireEvent.click(within(panel).getByRole("button", { name: "Claim and create report" }));
+    await waitFor(() => expect(mocks.claim).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      advanceAuthSession();
+      finishClaim(salvageSetup);
+    });
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem("cv:report-form-handoff:v1")).toBeNull();
   });
 
   it("shows a failed return to Auctioneer and retries it", async () => {

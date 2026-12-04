@@ -74,7 +74,7 @@ describe("AuctioneerService incoming", () => {
       "825295",
     ]);
     expect(items.map((item) => item.kind)).toEqual(["unknown", "scheduleA"]);
-    expect(API.get).toHaveBeenCalledWith("/auctioneer/incoming", {});
+    expect(API.get).toHaveBeenCalledWith("/auctioneer/incoming", { params: { includeSalvage: "1" } });
     expect(vi.mocked(API.get).mock.calls[0]?.[1]).not.toHaveProperty(
       "params.userId"
     );
