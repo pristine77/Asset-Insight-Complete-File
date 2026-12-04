@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   Auctioneer2ClientError,
+  SALVAGE_REPORT_REFUSALS,
   listSalvageAppraisals,
   submitLot,
   uploadSalvageAppraisalReportPdf,
@@ -159,6 +160,46 @@ describe("Auctioneer 2.0 Salvage Appraisals (owner 2026-12-03)", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("socket hang up")));
     await expect(uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }))
       .rejects.toMatchObject({ code: "auctioneer2_unreachable", ambiguousWrite: true });
+  });
+
+  /*
+     Owner 2026-12-04, "Just Appraisal, remove salvage": Auctioneer now says
+     "Appraisal". Each refusal keeps its code whichever wording arrives.
+  */
+  it.each([
+    ["This contract is not a Salvage Appraisal.", "SALVAGE_APPRAISAL_TYPE_CHANGED"],
+    ["This contract is not an Appraisal.", "SALVAGE_APPRAISAL_TYPE_CHANGED"],
+    ["This Salvage Appraisal was never pushed to Asset Insight.", "SALVAGE_APPRAISAL_NOT_PUSHED"],
+    ["This Appraisal was never pushed to Asset Insight.", "SALVAGE_APPRAISAL_NOT_PUSHED"],
+    ["A Salvage report PDF file is required (field reportPdf).", "SALVAGE_REPORT_PDF_REJECTED"],
+    ["An Appraisal report PDF file is required (field reportPdf).", "SALVAGE_REPORT_PDF_REJECTED"],
+  ])("reads %j as %s", async (message, code) => {
+    expect(SALVAGE_REPORT_REFUSALS.filter((refusal) => refusal.pattern.test(message)).map((refusal) => refusal.code)).toEqual([code]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ error: message }, 400)));
+    const error = await uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }).catch((caught) => caught);
+    expect(error).toMatchObject({ code, statusCode: 400 });
+    // What the user reads says Appraisal, never Salvage.
+    expect(error.message).not.toMatch(/Salvage Appraisal|Salvage report/);
+  });
+
+  it("keeps everyone the Appraisal was pushed to (owner 2026-12-04, several people)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({
+      success: true,
+      salvageAppraisals: [appraisal({
+        assignedUsers: [
+          { userId: "user-1", userName: "Femi" },
+          { userId: " user-2 ", userName: null },
+          { userId: "USER-2", userName: "Duplicate" },
+          { userName: "No id" },
+          "not a person",
+        ],
+      })],
+    })));
+    const [row] = await listSalvageAppraisals("user-1");
+    expect(row.assignedUsers).toEqual([
+      { userId: "user-1", userName: "Femi" },
+      { userId: "user-2", userName: null },
+    ]);
   });
 
   it("names Auctioneer's refusal of lots for a Salvage Appraisal", async () => {

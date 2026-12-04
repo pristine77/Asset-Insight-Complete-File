@@ -137,3 +137,36 @@ describe("Schedule A Several lots and item choice", () => {
     expect(scheduleAItemError(required, "lot-10")).toBeUndefined();
   });
 });
+
+/*
+   Owner 2026-12-04, "Just Appraisal, remove salvage": an Appraisal is worked
+   as an Asset report and starts with one lot per Schedule A item.
+*/
+describe("Appraisal worked as an Asset report", () => {
+  const appraisal = (items: NonNullable<AuctioneerWorkItemSetup["salvageAppraisal"]>["items"]): AuctioneerWorkItemSetup => ({
+    ...setup("salvageAppraisal"),
+    lots: [],
+    salvageAppraisal: { currency: "CAD", items },
+  });
+
+  it("starts with one removable lot per Schedule A item, named for the appraiser", () => {
+    const lots = buildAuctioneerSeedLots(appraisal([
+      { id: "item-1", itemNumber: 1, year: "2019", make: "CAT", model: "950M", serialNumber: "CAT0950MXYZ", description: "Wheel loader", hoursShowing: "4,210" },
+      { id: "item-2", itemNumber: 2, description: "Shop tools" },
+    ]));
+    expect(lots.map((lot) => lot.source)).toEqual([
+      { key: "work-item-1:unknown:1", label: "Item 1", title: "2019 CAT 950M", description: "Wheel loader · Serial/VIN CAT0950MXYZ · Hours 4,210", locked: false },
+      { key: "work-item-1:unknown:2", label: "Item 2", description: "Shop tools", locked: false },
+    ]);
+    expect(lots.map((lot) => lot.mode)).toEqual(["single_lot", "single_lot"]);
+  });
+
+  it("starts like an Unknown Lots form when no item was pushed", () => {
+    expect(buildAuctioneerSeedLots(appraisal([])).map((lot) => lot.source?.key)).toEqual(["work-item-1:unknown:1"]);
+  });
+
+  it("leaves an Appraisal claimed as Salvage to the Salvage form", () => {
+    const legacy = { ...appraisal([{ id: "item-1", itemNumber: 1 }]), reportType: "salvage" as const };
+    expect(buildAuctioneerSeedLots(legacy).map((lot) => lot.source?.label)).toEqual(["New unknown lot"]);
+  });
+});

@@ -75,7 +75,7 @@ describe("Salvage form for an Auctioneer 2.0 Salvage Appraisal", () => {
   it("opens filled from the contract with the claim fields left blank", () => {
     render(<SalvageForm auctioneer={setup} />);
 
-    expect(screen.getByRole("heading", { name: "From Auctioneer 2.0 · Salvage Appraisal C-77" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "From Auctioneer 2.0 · Appraisal C-77" })).toBeVisible();
     expect(screen.getByText(/Prepared for Prairie Mutual \(claims@example\.test\)\. 2 Schedule A items are filled in as units\./)).toBeVisible();
     expect(screen.getByText(/lists this contract in US dollars/)).toBeVisible();
     expect(value("File Number")).toBe("C-77");

@@ -37,7 +37,8 @@ export const createSalvageReport = async (req: AuthRequest, res: Response) => {
     const rawWorkItemId = (details as any)?.auctioneer_work_item_id;
     if (rawWorkItemId !== undefined && rawWorkItemId !== null && rawWorkItemId !== "" &&
       (typeof rawWorkItemId !== "string" || !/^[a-f\d]{24}$/i.test(rawWorkItemId))) {
-      throw new SalvageWorkflowError(400, "The Incoming work item is invalid. Reopen the Salvage Appraisal from Incoming.");
+      // Owner 2026-12-04, "Just Appraisal, remove salvage": users read Appraisal.
+      throw new SalvageWorkflowError(400, "The Incoming work item is invalid. Reopen the Appraisal from Incoming.");
     }
     const workItemId = typeof rawWorkItemId === "string" && rawWorkItemId ? rawWorkItemId : undefined;
     if (workItemId) await assertSalvageAppraisalWorkForReport(workItemId, userId(req), (details as any)?.client_submission_id);

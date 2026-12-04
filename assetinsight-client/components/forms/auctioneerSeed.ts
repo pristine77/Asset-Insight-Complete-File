@@ -1,5 +1,6 @@
 import type {
   AuctioneerProposalItem,
+  AuctioneerSalvageAppraisalItem,
   AuctioneerScheduleAChoice,
   AuctioneerWorkItemSetup,
 } from "@/services/auctioneer";
@@ -71,6 +72,44 @@ export function proposalItemLot(
   };
 }
 
+/**
+ * The lot that captures one Schedule A item of an Appraisal (owner
+ * 2026-12-04, worked as an Asset report). It shows the item's number, year,
+ * make and model and serial so the appraiser knows which item is in front of
+ * them. The report goes back as one PDF, never as Auctioneer lots, so the
+ * server keys every lot like an Unknown lot; the lot can be removed.
+ */
+export function appraisalItemLot(
+  integration: AuctioneerWorkItemSetup,
+  item: AuctioneerSalvageAppraisalItem,
+  index: number
+): MixedLot {
+  const title = [item.year, item.make, item.model].filter(Boolean).join(" ");
+  const description = [
+    item.description,
+    item.serialNumber ? `Serial/VIN ${item.serialNumber}` : "",
+    item.hoursShowing ? `Hours ${item.hoursShowing}` : "",
+    item.odometerShowing ? `Odometer ${item.odometerShowing}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return {
+    id: `auctioneer-${integration.workItemId}-${index + 1}`,
+    files: [],
+    extraFiles: [],
+    videoFiles: [],
+    coverIndex: 0,
+    mode: "single_lot",
+    source: {
+      key: `${integration.workItemId}:unknown:${index + 1}`,
+      label: `Item ${item.itemNumber || index + 1}`,
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      locked: false,
+    },
+  };
+}
+
 /** The listed items the form can still capture, in list order. */
 export function outstandingProposalItems(
   integration?: AuctioneerWorkItemSetup
@@ -96,6 +135,15 @@ export function buildAuctioneerSeedLots(
       proposalItemLot(integration, item)
     );
     if (listed.length) return listed;
+  }
+  /*
+     Owner 2026-12-04: an Appraisal worked as an Asset report starts with one
+     lot per Schedule A item Auctioneer pushed. With no items it starts like
+     an Unknown Lots form.
+  */
+  if (integration.kind === "salvageAppraisal" && integration.reportType === "asset") {
+    const items = integration.salvageAppraisal?.items ?? [];
+    if (items.length) return items.map((item, index) => appraisalItemLot(integration, item, index));
   }
   const locked = integration.kind === "scheduleA";
   const sourceLots = locked

@@ -1710,7 +1710,16 @@ export const approveReport = async (req: any, res: Response) => {
       } catch (pushErr) {
         console.error("[approveReport] Push notification error:", pushErr);
       }
-      
+
+      // An Appraisal's Asset report, or one merged from Appraisal reports,
+      // goes back to Auctioneer 2.0 once approved and released (owner
+      // 2026-12-04). Most wait for Release; this sends one released on
+      // approval. Never throws; a failure shows in Incoming with Retry.
+      if ((assetReport as any).release_status === "released" &&
+        ((assetReport as any).auctioneerWorkItem || (assetReport as any).is_merged_report)) {
+        void queueSalvageAppraisalReturnForReport(String(assetReport._id));
+      }
+
       return res.status(200).json({ message: "AssetReport approved successfully" });
     }
     

@@ -75,7 +75,7 @@ export default function SalvageFormPage() {
           <h1 className={styles.title}>Salvage Report</h1>
           <p className={styles.description}>
             {contractNo
-              ? `Salvage Appraisal ${contractNo} from Auctioneer 2.0. Add the claim details and photos, then create the report.`
+              ? `Appraisal ${contractNo} from Auctioneer 2.0. Add the claim details and photos, then create the report.`
               : "Complete details, add photos, and create the report when ready."}
           </p>
         </div>
@@ -96,9 +96,9 @@ export default function SalvageFormPage() {
       <section className={styles.body} aria-label="Salvage Report form">
         {!salvageAppraisal ? (
           <div className={styles.continuation}>
-            <h2>Open this Salvage Appraisal from Incoming</h2>
+            <h2>Open this Appraisal from Incoming</h2>
             <p role="alert">
-              This page opens a Salvage Appraisal claimed in Incoming, so its report goes back to the contract in Auctioneer 2.0.
+              This page opens an Appraisal claimed in Incoming, so its report goes back to the contract in Auctioneer 2.0.
             </p>
             <div className={styles.continuationActions}>
               <Link className={primaryButtonClass} href="/incoming">Open Incoming</Link>
@@ -106,10 +106,10 @@ export default function SalvageFormPage() {
           </div>
         ) : salvageAppraisal.reportId ? (
           <div className={styles.continuation}>
-            <h2>This Salvage Appraisal already has a report</h2>
+            <h2>This Appraisal already has a report</h2>
             <p role="status">Follow its progress there. It goes back to Auctioneer 2.0 once it is approved.</p>
             <div className={styles.continuationActions}>
-              <Link className={primaryButtonClass} href={salvageStatusPath(salvageAppraisal.reportId)}>Open the Salvage report</Link>
+              <Link className={primaryButtonClass} href={salvageStatusPath(salvageAppraisal.reportId)}>Open the report</Link>
             </div>
           </div>
         ) : (

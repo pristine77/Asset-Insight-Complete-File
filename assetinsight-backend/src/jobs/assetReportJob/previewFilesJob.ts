@@ -1259,6 +1259,16 @@ export async function runPreviewFilesJob(
           (report as any).preview_data?.contract_no ||
           (report as any).contract_no,
       });
+      // An Appraisal's report (or one merged from Appraisal reports) that is
+      // released on approval goes back to Auctioneer 2.0 now (owner
+      // 2026-12-04); one waiting for Release goes when it is released.
+      // Never throws; a failure shows in Incoming with Retry.
+      if ((report as any).release_status === "released" &&
+        ((report as any).auctioneerWorkItem || (report as any).is_merged_report)) {
+        await import("../../service/auctioneerSalvageAppraisalService.js")
+          .then(({ queueSalvageAppraisalReturnForReport }) => queueSalvageAppraisalReturnForReport(String(reportId)))
+          .catch(() => undefined);
+      }
     }
 
     await setReportGenerationProgress({

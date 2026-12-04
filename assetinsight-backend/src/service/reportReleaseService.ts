@@ -676,6 +676,14 @@ export async function releaseReportGroupById(id: string, user: any, options: { i
     await refreshAuctioneerDeliveryReadinessForReport(String(asset._id)).catch(
       () => undefined
     );
+    // An Appraisal's Asset report, or one merged from Appraisal reports, goes
+    // back to its Auctioneer contract as one PDF once released (owner
+    // 2026-12-04). Imported when needed, as for Salvage below.
+    if ((asset as any).auctioneerWorkItem || (asset as any).is_merged_report) {
+      await import("./auctioneerSalvageAppraisalService.js")
+        .then(({ queueSalvageAppraisalReturnForReport }) => queueSalvageAppraisalReturnForReport(String(asset._id)))
+        .catch(() => undefined);
+    }
     await notifyReportReleased(asset, "Asset");
     return { reportType: "Asset", id: String(asset._id), released_at: now };
   }

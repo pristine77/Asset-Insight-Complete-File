@@ -1,8 +1,10 @@
 /*
-   A Salvage Appraisal from Auctioneer 2.0 in Incoming (owner 2026-12-03): "If
-   its sent to asset insight, it will always default the option report in asset
-   insight to Salvage. A new option there." Claiming it opens the Salvage form,
-   and the approved PDF's way back to the contract is shown with Retry.
+   An Appraisal from Auctioneer 2.0 in Incoming (owner 2026-12-03, first named
+   Salvage Appraisal). Owner 2026-12-04: "Just Appraisal, remove salvage",
+   "Allow for Push to Asset Insight to send to Multi People" and "the multi
+   people doing same report can merge": claiming it opens the Asset form, the
+   other people it went to are named, and the approved PDF's way back to the
+   contract is shown with Retry.
 */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SWRConfig } from "swr";
@@ -51,7 +53,7 @@ vi.mock("@/services/auctioneer", async (importOriginal) => {
   return { ...actual, default: service, AuctioneerService: service };
 });
 
-const salvageItem: AuctioneerIncomingItem = {
+const appraisalItem: AuctioneerIncomingItem = {
   cycleKey: "cycle-salvage",
   contractId: "contract-77",
   contractNo: "C-77",
@@ -61,7 +63,7 @@ const salvageItem: AuctioneerIncomingItem = {
   kind: "salvageAppraisal",
   lotCount: 3,
   status: "available",
-  selectedReportType: "salvage",
+  alsoWith: [{ id: "user-2", name: "Jordan Lee" }],
 };
 
 const ordinaryItem: AuctioneerIncomingItem = {
@@ -76,17 +78,31 @@ const ordinaryItem: AuctioneerIncomingItem = {
   status: "available",
 };
 
-const salvageSetup = {
+const appraisalSetup = {
   workItemId: "work-salvage",
   cycleKey: "cycle-salvage",
   kind: "salvageAppraisal",
-  reportType: "salvage",
+  reportType: "asset",
   clientSubmissionId: "auctioneer2-abc",
   status: "claimed",
   contract: { id: "contract-77", contractNo: "C-77", customerName: "Prairie Mutual", eventTitle: "", location: "Regina" },
   lots: [],
   salvageAppraisal: { contractNumber: "C-77", currency: "CAD", items: [] },
 } as AuctioneerWorkItemSetup;
+
+/** Mine, with its report made, as claimed. */
+function myAppraisal(overrides: Partial<AuctioneerIncomingItem> = {}): AuctioneerIncomingItem {
+  return {
+    ...appraisalItem,
+    status: "report_created",
+    claimedByMe: true,
+    claimedBy: { _id: "user-1", username: "Alex Morgan" },
+    workItemId: "work-salvage",
+    selectedReportType: "asset",
+    reportId: "report-77",
+    ...overrides,
+  };
+}
 
 function renderIncoming() {
   return render(
@@ -103,31 +119,31 @@ async function selectContract(contractNo: string) {
   return panel;
 }
 
-describe("Incoming Salvage Appraisal", () => {
+describe("Incoming Appraisal", () => {
   beforeEach(() => {
     for (const mock of Object.values(mocks)) mock.mockReset();
     window.sessionStorage.clear();
-    mocks.getIncoming.mockResolvedValue([salvageItem, ordinaryItem]);
+    mocks.getIncoming.mockResolvedValue([appraisalItem, ordinaryItem]);
     mocks.getStatus.mockResolvedValue({ enabled: true, configured: true, reachable: true });
     mocks.getIncomingSummary.mockResolvedValue({ availableCount: 2 });
     mocks.getCapturePermission.mockResolvedValue({ reopen: { allowed: false, reason: null, reopenUntil: null } });
-    mocks.claim.mockResolvedValue(salvageSetup);
+    mocks.claim.mockResolvedValue(appraisalSetup);
   });
 
-  it("chooses Salvage, the only option that can be chosen, and names the Schedule A items", async () => {
+  it("chooses Asset report, offers no Salvage, and names the items and the other people", async () => {
     renderIncoming();
     const panel = await selectContract("C-77");
 
-    const salvage = within(panel).getByRole("radio", { name: /Salvage/ });
-    expect(salvage).toHaveAttribute("aria-checked", "true");
-    expect(salvage).toBeEnabled();
-    expect(salvage).toHaveTextContent("Salvage appraisal report for the insurer.");
-    for (const name of [/Asset report/, /Lot listing/]) {
-      const option = within(panel).getByRole("radio", { name });
-      expect(option).toBeDisabled();
-      expect(option).toHaveAttribute("aria-checked", "false");
-    }
-    expect(within(panel).getByText("3 Schedule A items · Salvage Appraisal")).toBeVisible();
+    const asset = within(panel).getByRole("radio", { name: /Asset report/ });
+    expect(asset).toHaveAttribute("aria-checked", "true");
+    expect(asset).toBeEnabled();
+    const lotListing = within(panel).getByRole("radio", { name: /Lot listing/ });
+    expect(lotListing).toBeDisabled();
+    expect(lotListing).toHaveAttribute("aria-checked", "false");
+    expect(within(panel).queryByRole("radio", { name: /Salvage/ })).toBeNull();
+    expect(within(panel).getByText("3 Schedule A items · Appraisal")).toBeVisible();
+    expect(within(panel).getByText("Also with: Jordan Lee")).toBeVisible();
+    expect(screen.queryByText(/Salvage Appraisal/)).toBeNull();
   });
 
   it("keeps the two existing options for an ordinary contract", async () => {
@@ -143,21 +159,19 @@ describe("Incoming Salvage Appraisal", () => {
     expect(within(panel).getByRole("radio", { name: /Asset report/ })).toHaveAttribute("aria-checked", "true");
   });
 
-  it("claims as Salvage and opens the Salvage form with the work item", async () => {
+  it("claims as Asset and opens the Asset form with the work item", async () => {
     renderIncoming();
     const panel = await selectContract("C-77");
 
     fireEvent.click(within(panel).getByRole("button", { name: "Claim and create report" }));
 
-    await waitFor(() => expect(mocks.claim).toHaveBeenCalledWith("cycle-salvage", "salvage"));
-    await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/create/salvage"));
+    await waitFor(() => expect(mocks.claim).toHaveBeenCalledWith("cycle-salvage", "asset"));
+    await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/create/asset"));
     expect(JSON.parse(window.sessionStorage.getItem("cv:report-form-handoff:v1") || "null")).toMatchObject({
       version: 1,
-      kind: "salvage",
+      kind: "asset",
       returnTo: "/incoming",
-      ownerId: "user-1",
-      sessionRevision: expect.any(Number),
-      auctioneer: { workItemId: "work-salvage", reportType: "salvage" },
+      auctioneer: { workItemId: "work-salvage", kind: "salvageAppraisal", reportType: "asset" },
     });
   });
 
@@ -170,22 +184,14 @@ describe("Incoming Salvage Appraisal", () => {
     await waitFor(() => expect(mocks.claim).toHaveBeenCalledTimes(1));
     await act(async () => {
       advanceAuthSession();
-      finishClaim(salvageSetup);
+      finishClaim(appraisalSetup);
     });
     expect(mocks.routerPush).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem("cv:report-form-handoff:v1")).toBeNull();
   });
 
-  it("shows a failed return to Auctioneer and retries it", async () => {
-    const mine: AuctioneerIncomingItem = {
-      ...salvageItem,
-      status: "report_created",
-      claimedByMe: true,
-      claimedBy: { _id: "user-1", username: "Alex Morgan" },
-      workItemId: "work-salvage",
-      reportId: "report-77",
-      salvageReturn: { state: "failed", error: "Auctioneer 2.0 could not be reached." },
-    };
+  it("shows a failed return to Auctioneer, retries it, and opens the report in My Reports", async () => {
+    const mine = myAppraisal({ salvageReturn: { state: "failed", error: "Auctioneer 2.0 could not be reached." } });
     mocks.getIncoming.mockResolvedValue([mine]);
     mocks.retrySalvageReturn.mockImplementation(async () => {
       mocks.getIncoming.mockResolvedValue([{ ...mine, status: "sent", salvageReturn: { state: "sent" } }]);
@@ -198,8 +204,25 @@ describe("Incoming Salvage Appraisal", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Retry sending to Auctioneer" }));
 
     await waitFor(() => expect(mocks.retrySalvageReturn).toHaveBeenCalledWith("work-salvage"));
-    expect(await within(panel).findByText("The approved Salvage report is filed on the contract in Auctioneer 2.0.")).toBeVisible();
+    expect(await within(panel).findByText("The approved report is filed on the contract in Auctioneer 2.0.")).toBeVisible();
 
+    fireEvent.click(within(panel).getByRole("button", { name: "Open report" }));
+    expect(mocks.routerPush).toHaveBeenCalledWith("/reports?search=C-77");
+  });
+
+  it("says when the Appraisal went back with another person's or the merged report", async () => {
+    mocks.getIncoming.mockResolvedValue([myAppraisal({ status: "sent", salvageReturn: { state: "sent", withAnotherReport: true } })]);
+    renderIncoming();
+    // Finished work is on the Completed tab.
+    fireEvent.click(await screen.findByRole("tab", { name: /Completed 1/ }));
+    const panel = await selectContract("C-77");
+    expect(within(panel).getByText(/went back to Auctioneer 2\.0 with another report/)).toBeVisible();
+  });
+
+  it("opens the Salvage report's status page for one claimed as Salvage before 2026-12-04", async () => {
+    mocks.getIncoming.mockResolvedValue([myAppraisal({ selectedReportType: "salvage", salvageReturn: { state: "awaiting_approval" } })]);
+    renderIncoming();
+    const panel = await selectContract("C-77");
     fireEvent.click(within(panel).getByRole("button", { name: "Open report" }));
     expect(mocks.routerPush).toHaveBeenCalledWith("/salvage/status/report-77");
   });

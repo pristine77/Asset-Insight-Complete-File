@@ -371,7 +371,9 @@ export default function ReportFormPage({ kind }: Props) {
             continuationDetails={continuationDetails}
             key={handoff?.resumeDraft?.clientDraftId || handoff?.auctioneer?.workItemId || "asset"}
             onSuccess={complete}
-            onAcceptedAndContinue={handoff?.auctioneer ? continueAfterAccepted : undefined}
+            // An Appraisal is one report per person, merged in Reports (owner
+            // 2026-12-04); it never starts a "Create Lot & Continue" form.
+            onAcceptedAndContinue={handoff?.auctioneer && handoff.auctioneer.kind !== "salvageAppraisal" ? continueAfterAccepted : undefined}
             onCancel={() => router.push(returnTo)}
             auctioneer={handoff?.auctioneer}
             initialSavedInput={handoff?.savedInput}

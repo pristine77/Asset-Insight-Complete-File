@@ -5,6 +5,11 @@ import API, { type RetriableAxiosConfig } from "@/lib/api";
    Appraisal contract "goes straight to asset insight" and is worked as a
    Salvage report: "If its sent to asset insight, it will always default the
    option report in asset insight to Salvage." It never becomes lots.
+
+   Owner 2026-12-04: "Just Appraisal, remove salvage." Users read
+   "Appraisal"; it is now worked as an Asset report ("salvage" stays only
+   for work claimed that way the day before), may be pushed to several
+   people (alsoWith), and their reports merge into one that goes back once.
 */
 export type AuctioneerReportType = "asset" | "lotListing" | "salvage";
 export type AuctioneerIncomingKind = "scheduleA" | "unknown" | "salvageAppraisal";
@@ -95,11 +100,16 @@ export type AuctioneerIncomingItem = AuctioneerContractReopenMetadata & {
   selectedReportType?: AuctioneerReportType;
   /** A Proposal worked from its list (owner 2026-10-28); lotCount is the user's items to capture. */
   proposalList?: boolean;
-  /** The report made for this work, when there is one (a Salvage Appraisal's status page). */
+  /** The report made for this work, when there is one. */
   reportId?: string;
-  /** A Salvage Appraisal's approved PDF on its way back to Auctioneer. */
+  /** An Appraisal's approved PDF on its way back to Auctioneer. */
   salvageReturn?: AuctioneerSalvageReturn;
+  /** The other people an Appraisal was pushed to (owner 2026-12-04). */
+  alsoWith?: AuctioneerAlsoWith[];
 };
+
+/** Someone else an Appraisal was pushed to ("Also with: …"). */
+export type AuctioneerAlsoWith = { id: string; name?: string };
 
 /**
  * Where a Salvage Appraisal's report stands on its way back to the contract
@@ -111,6 +121,8 @@ export type AuctioneerSalvageReturn = {
   state: AuctioneerSalvageReturnState;
   error?: string;
   sentAt?: string;
+  /** Went back with another report (the merged one, or another person's returned first). */
+  withAnotherReport?: true;
 };
 
 /** One Schedule A item of a Salvage Appraisal, as Auctioneer pushed it. */
@@ -126,7 +138,7 @@ export type AuctioneerSalvageAppraisalItem = {
   odometerShowing?: string;
 };
 
-/** What Auctioneer pushed with a Salvage Appraisal; the Salvage form is prefilled from it. */
+/** What Auctioneer pushed with an Appraisal; the form is prefilled from it. */
 export type AuctioneerSalvageAppraisal = {
   contractNumber?: string;
   description?: string;
@@ -228,9 +240,11 @@ export type AuctioneerWorkItemSetup = {
    * item; lots without a listed key go back as items that were not listed.
    */
   proposalList?: { items: AuctioneerProposalItem[] };
-  /** Present only on a Salvage Appraisal (owner 2026-12-03). */
+  /** Present only on an Appraisal (owner 2026-12-03). */
   salvageAppraisal?: AuctioneerSalvageAppraisal;
   salvageReturn?: AuctioneerSalvageReturn;
+  /** The other people the Appraisal was pushed to (owner 2026-12-04). */
+  alsoWith?: AuctioneerAlsoWith[];
 };
 
 /** Where one of the user's listed Proposal items stands. */
@@ -430,7 +444,19 @@ function normalizeSalvageReturn(value: unknown): AuctioneerSalvageReturn | undef
     state,
     ...(textValue(raw.error) ? { error: textValue(raw.error) } : {}),
     ...(textValue(raw.sentAt) ? { sentAt: textValue(raw.sentAt) } : {}),
+    ...(raw.withAnotherReport === true ? { withAnotherReport: true as const } : {}),
   };
+}
+
+/** The other people an Appraisal went to; anything without an id is dropped. */
+function normalizeAlsoWith(value: unknown): AuctioneerAlsoWith[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const people = value
+    .map((entry) => asRecord(entry))
+    .filter((person) => textValue(person.id))
+    .slice(0, 20)
+    .map((person) => ({ id: textValue(person.id), ...(textValue(person.name) ? { name: textValue(person.name) } : {}) }));
+  return people.length ? people : undefined;
 }
 
 /** A trimmed, non-blank string or number under `key` (A2 may send a year as a number), or nothing. */
@@ -605,6 +631,7 @@ function normalizeIncomingItem(value: unknown): AuctioneerIncomingItem {
     ...(item.proposalList === true ? { proposalList: true } : {}),
     ...optionalText("reportId", item.reportId),
     ...(normalizeSalvageReturn(item.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(item.salvageReturn) } : {}),
+    ...(normalizeAlsoWith(item.alsoWith) ? { alsoWith: normalizeAlsoWith(item.alsoWith) } : {}),
   };
 }
 
@@ -760,17 +787,20 @@ function normalizeSetup(value: unknown): AuctioneerWorkItemSetup {
   });
   const salvageAppraisal = kind === "salvageAppraisal" ? normalizeSalvageAppraisal(raw.salvageAppraisal) : undefined;
   const salvageReturn = kind === "salvageAppraisal" ? normalizeSalvageReturn(raw.salvageReturn) : undefined;
+  const alsoWith = kind === "salvageAppraisal" ? normalizeAlsoWith(raw.alsoWith) : undefined;
   return {
     workItemId,
     cycleKey: textValue(raw.cycleKey, raw.cycle_key),
     kind,
+    // An Appraisal is an Asset report since 2026-12-04, like everything else
+    // whose setup names no type.
     reportType:
       normalizeReportType(
         raw.reportType ??
           raw.report_type ??
           raw.selectedReportType ??
           raw.selected_report_type
-      ) || (kind === "salvageAppraisal" ? "salvage" : "asset"),
+      ) || "asset",
     clientSubmissionId:
       textValue(raw.clientSubmissionId, raw.client_submission_id) || undefined,
     status: status ? normalizeStatus(status) : undefined,
@@ -848,6 +878,7 @@ function normalizeSetup(value: unknown): AuctioneerWorkItemSetup {
       : {}),
     ...(salvageAppraisal ? { salvageAppraisal } : {}),
     ...(salvageReturn ? { salvageReturn } : {}),
+    ...(alsoWith ? { alsoWith } : {}),
   };
 }
 
@@ -1129,7 +1160,7 @@ export const AuctioneerService = {
   },
 
   /**
-   * Sends a Salvage Appraisal's approved report PDF to Auctioneer again
+   * Sends an Appraisal's approved report PDF to Auctioneer again
    * (owner 2026-12-03). Auctioneer files the same PDF once, so repeating it
    * is harmless; the answer is the outcome, failed included.
    */
@@ -1146,7 +1177,7 @@ export const AuctioneerService = {
     const status = normalizeStatus(raw.status);
     if (asRecord(response.data).success !== true || raw.workItemId !== workItemId || !salvageReturn ||
         (salvageReturn.state === "sent" ? status !== "sent" : status !== "report_created")) {
-      throw new Error("Auctioneer 2.0 did not confirm the Salvage report. Refresh Incoming before trying again.");
+      throw new Error("Auctioneer 2.0 did not confirm the report. Refresh Incoming before trying again.");
     }
     return { workItemId, status, salvageReturn };
   },

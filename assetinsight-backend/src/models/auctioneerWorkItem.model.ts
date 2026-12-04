@@ -5,6 +5,11 @@ import { reportActivityPlugin } from "../utils/reportActivityPlugin.js";
    "salvage" and "salvageAppraisal" (owner 2026-12-03): an Auctioneer 2.0
    Salvage Appraisal is worked as a Salvage report and never becomes lots. Its
    work item returns one PDF (salvageReturn below) instead of a lot delivery.
+
+   Owner 2026-12-04: "Just Appraisal, remove salvage." An Appraisal claimed
+   since then is worked as an Asset report (selectedReportType "asset", kind
+   still "salvageAppraisal") and still returns one PDF, never lots. "salvage"
+   remains only for work claimed before that.
 */
 export type AuctioneerReportType = "asset" | "lotListing" | "salvage";
 export type AuctioneerWorkItemKind = "scheduleA" | "unknown" | "salvageAppraisal";
@@ -214,6 +219,8 @@ export interface IAuctioneerSalvageAppraisalSnapshot {
   customer: Record<string, unknown> | null;
   event: Record<string, unknown> | null;
   items: Array<Record<string, unknown>>;
+  /** Everyone the contract was pushed to (owner 2026-12-04, "Multi People"). */
+  assignedUsers?: Array<{ userId: string; userName: string | null }>;
 }
 
 /**
@@ -242,6 +249,13 @@ export interface IAuctioneerSalvageReturn {
   fileUrl?: string;
   alreadyStored?: boolean;
   sentAt?: Date;
+  /**
+   * Owner 2026-12-04, "the multi people doing same report can merge": set on
+   * a person's work item that was finished by another work item's upload (the
+   * merged report, or the first report returned for the contract). Names that
+   * work item; this one never uploads on its own.
+   */
+  sentWithWorkItemId?: Types.ObjectId;
 }
 
 export interface IAuctioneerWorkItem extends Document {
@@ -469,6 +483,7 @@ const SalvageReturnSchema = new Schema<IAuctioneerSalvageReturn>(
     fileUrl: { type: String },
     alreadyStored: { type: Boolean },
     sentAt: { type: Date },
+    sentWithWorkItemId: { type: Schema.Types.ObjectId },
   },
   { _id: false }
 );

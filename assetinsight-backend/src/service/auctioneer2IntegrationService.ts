@@ -86,7 +86,8 @@ import {
   scheduleADescriptionFromItems,
   withScheduleADescriptions,
 } from "./auctioneerScheduleADescription.js";
-// Salvage Appraisals (owner 2026-12-03) are listed, claimed and opened by their own module.
+// Appraisals (owner 2026-12-03; "Just Appraisal" and several people 2026-12-04) are
+// listed, claimed, opened and returned by their own module.
 import {
   SALVAGE_APPRAISAL_KIND,
   claimSalvageAppraisal,
@@ -1537,7 +1538,7 @@ export async function listAuctioneerIncoming(
   }
   const workItems = await AuctioneerWorkItem.find({
     $or: workItemClauses,
-    // Salvage Appraisal work is listed by salvageAppraisalIncomingRows.
+    // Appraisal work is listed by salvageAppraisalIncomingRows.
     kind: { $ne: SALVAGE_APPRAISAL_KIND },
   })
     .populate("claimedBy", "username email")
@@ -2353,9 +2354,10 @@ export async function claimAuctioneerIncoming(
   userId: string,
   reportType: AuctioneerReportType
 ) {
-  // Owner 2026-12-03: a Salvage Appraisal is only ever worked as a Salvage
-  // report, and only a Salvage Appraisal is claimed with "salvage".
-  if (reportType === "salvage") return claimSalvageAppraisal(cycleKey, userId);
+  // Owner 2026-12-03: only an Appraisal is claimed with "salvage". Since
+  // 2026-12-04 ("Just Appraisal, remove salvage") that answers only for work
+  // claimed that way before; a new Appraisal claim is an Asset report.
+  if (reportType === "salvage") return claimSalvageAppraisal(cycleKey, userId, reportType);
   if (!["asset", "lotListing"].includes(reportType)) {
     throw new Auctioneer2ServiceError(
       "Report type must be asset or lotListing.",
@@ -2381,6 +2383,11 @@ export async function claimAuctioneerIncoming(
   }
 
   const existing = await AuctioneerWorkItem.findOne({ cycleKey });
+  // An Appraisal (listed by its own module) is claimed there, as an Asset
+  // report; Lot listing is refused there with the reason.
+  if (existing?.kind === SALVAGE_APPRAISAL_KIND || (!existing && isKnownSalvageAppraisalCycle(cycleKey, userId))) {
+    return claimSalvageAppraisal(cycleKey, userId, reportType);
+  }
   if (existing && String(existing.claimedBy) === userId) {
     if (existing.contractAccessRevision !== undefined) await assertAuctioneerContractSendOpen(existing.contract.id, userId, existing.contractAccessRevision);
     if (
@@ -2446,14 +2453,18 @@ export async function claimAuctioneerIncoming(
   }
   const cycle = findIncomingCycle(source, cycleKey);
   if (!cycle) {
-    // An app that does not know Salvage Appraisals offers Asset or Lot
-    // listing for one; say what to do instead of "no longer available".
-    if (existing?.kind === SALVAGE_APPRAISAL_KIND || isKnownSalvageAppraisalCycle(cycleKey, userId)) {
-      throw new Auctioneer2ServiceError(
-        "This is a Salvage Appraisal. It is worked as a Salvage report: open Incoming in Asset Insight on the web and claim it with Salvage.",
-        409,
-        "auctioneer_salvage_report_required"
-      );
+    // Not an ordinary contract: it may be an Appraisal offered longer ago
+    // than its list is cached. That module reads Auctioneer afresh and claims
+    // it (as Asset) or refuses it with the reason; anything it does not know
+    // is simply no longer available.
+    if (!existing) {
+      try {
+        return await claimSalvageAppraisal(cycleKey, userId, reportType);
+      } catch (error) {
+        // Only its refusals of a known Appraisal (409) are passed on; not
+        // found, or Auctioneer's Appraisal list unavailable, reads as below.
+        if (!(error instanceof Auctioneer2ClientError) || error.statusCode === 409) throw error;
+      }
     }
     throw new Auctioneer2ServiceError(
       "This incoming contract is no longer available.",
@@ -2664,13 +2675,29 @@ async function canResumeAuctioneerUpload(work: AuctioneerReportRef) {
  * One deterministic successor per work item/report retains exact retry identity;
  * it never resubmits, modifies or waits for the preceding report's paid analysis.
  */
+/*
+   An Appraisal is one report per person, merged in Reports when several
+   people work it (owner 2026-12-04); it never starts a "Create Lot &
+   Continue" successor, whose report would have no way back to Auctioneer.
+*/
+function refuseAppraisalContinuation(work: { kind?: string } | null | undefined) {
+  if (work?.kind === SALVAGE_APPRAISAL_KIND) {
+    throw new Auctioneer2ServiceError(
+      "An Appraisal is one report. Add the lots to this report, or merge the people's reports in Reports.",
+      409,
+      "auctioneer_appraisal_single_report"
+    );
+  }
+}
+
 export async function continueAuctioneerWorkItem(
   workItemId: string,
   userId: string,
   input: unknown
 ) {
-  const owner = Types.ObjectId.isValid(workItemId) ? await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId }).select("contract.id").lean() : null;
+  const owner = Types.ObjectId.isValid(workItemId) ? await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId }).select("contract.id kind").lean() : null;
   if (!owner) throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
+  refuseAppraisalContinuation(owner);
   return withAuctioneerContractOperation(owner.contract.id, userId, lease => continueAuctioneerWorkItemLocked(workItemId, userId, input, lease));
 }
 
@@ -2939,6 +2966,7 @@ export async function continueQueuedAuctioneerUpload(workItemId: string, req: Au
   const device = await verifyForegroundTransferDevice(req);
   const parent = Types.ObjectId.isValid(workItemId) ? await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId }).lean() : null;
   if (!parent) throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
+  refuseAppraisalContinuation(parent);
   return withAuctioneerContractOperation(parent.contract.id, userId, async lease => {
     const current = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId, assignmentUserId: userId,
       status: { $in: ["claimed", "report_created", "sent"] } }).select("+queuedContinuation").lean();
@@ -2998,7 +3026,14 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
   if (!workItem) {
     return rejectMissingOwnedWorkItem(workItemId, userId);
   }
-  if (workItem.kind === SALVAGE_APPRAISAL_KIND) return salvageAppraisalSetup(workItem);
+  if (workItem.kind === SALVAGE_APPRAISAL_KIND) {
+    // An Appraisal worked as an Asset report (owner 2026-12-04) resumes an
+    // interrupted upload like any other Incoming Asset report.
+    return salvageAppraisalSetup(workItem, {
+      canResumeUpload: workItem.selectedReportType === "asset" && workItem.status === "report_created" && Boolean(workItem.linkedReportId)
+        ? await canResumeAuctioneerUpload(workItem) : false,
+    });
+  }
   // Owner 2026-10-28: read afresh on every open, because the office may have
   // ticked "Several lots" since the work item was created.
   const scheduleAChoices = await refreshScheduleAChoices(workItem);
@@ -3354,8 +3389,10 @@ export async function listAuctioneerDeliveries(userId: string) {
   const workItems = await AuctioneerWorkItem.find({
     claimedBy: userId,
     linkedReportId: { $exists: true },
-    // A Salvage Appraisal's report returns itself on approval (owner 2026-12-03).
+    // An Appraisal's report returns itself as one PDF once approved and
+    // released (owner 2026-12-03), whatever its report type (2026-12-04).
     selectedReportType: { $ne: "salvage" },
+    kind: { $ne: SALVAGE_APPRAISAL_KIND },
   })
     .sort({ updatedAt: -1 })
     .lean();
@@ -3380,7 +3417,7 @@ export async function getAuctioneerDeliverySummary(workItemId: string, userId: s
     _id: workItemId,
     claimedBy: userId,
   });
-  if (!workItem || !workItem.linkedReportId || workItem.selectedReportType === "salvage") {
+  if (!workItem || !workItem.linkedReportId || workItem.selectedReportType === "salvage" || workItem.kind === SALVAGE_APPRAISAL_KIND) {
     throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
   }
   const [report, captureState] = await Promise.all([
@@ -3434,11 +3471,12 @@ export async function queueAuctioneerDelivery(
   if (!Types.ObjectId.isValid(workItemId)) {
     throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
   }
-  const work = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId }).select("contract.id selectedReportType").lean();
+  const work = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId }).select("contract.id selectedReportType kind").lean();
   if (!work) throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
-  if (work.selectedReportType === "salvage") {
+  // Auctioneer takes no lots for an Appraisal (SALVAGE_APPRAISAL_NO_LOTS).
+  if (work.selectedReportType === "salvage" || work.kind === SALVAGE_APPRAISAL_KIND) {
     throw new Auctioneer2ServiceError(
-      "A Salvage Appraisal's report goes back to Auctioneer 2.0 by itself once it is approved. If it failed, use Retry in Incoming.",
+      "An Appraisal's report goes back to Auctioneer 2.0 by itself once it is approved and released. If it failed, use Retry in Incoming.",
       409,
       "auctioneer_salvage_returns_on_approval"
     );
@@ -3939,7 +3977,9 @@ export async function refreshAuctioneerDeliveryReadinessForReport(
 ): Promise<void> {
   if (!Types.ObjectId.isValid(reportId)) return;
   const workItem = await AuctioneerWorkItem.findOne({ linkedReportId: reportId });
-  if (!workItem || workItem.selectedReportType === "salvage" || !["not_ready", "ready"].includes(workItem.delivery.status)) return;
+  // An Appraisal never becomes a lot delivery, so it is never "ready" to send.
+  if (!workItem || workItem.selectedReportType === "salvage" || workItem.kind === SALVAGE_APPRAISAL_KIND ||
+    !["not_ready", "ready"].includes(workItem.delivery.status)) return;
   const report = (await loadLinkedReport(workItem)) as Record<string, any> | null;
   const readiness = linkedReportEligibility(workItem.selectedReportType, report);
   await AuctioneerWorkItem.updateOne(

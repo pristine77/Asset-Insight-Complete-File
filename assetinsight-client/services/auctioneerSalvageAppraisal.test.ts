@@ -1,8 +1,9 @@
 /*
-   Salvage Appraisals from Auctioneer 2.0 in Incoming (owner 2026-12-03): "If
-   its sent to asset insight, it will always default the option report in asset
-   insight to Salvage. A new option there." These pin how the browser reads them
-   and which report types the claim panel offers.
+   Appraisals from Auctioneer 2.0 in Incoming (owner 2026-12-03, first named
+   Salvage Appraisals). Owner 2026-12-04: "Just Appraisal, remove salvage" —
+   worked as an Asset report, pushed to several people (alsoWith) whose
+   reports merge into one. These pin how the browser reads them and which
+   report types the claim panel offers.
 */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import API from "@/lib/api";
@@ -70,16 +71,21 @@ describe("Salvage Appraisal kind and report type", () => {
 });
 
 describe("Incoming report type options", () => {
-  it("offers Salvage, chosen and the only enabled option, for a Salvage Appraisal", () => {
+  it("offers Asset report, chosen, and no Salvage, for an Appraisal (owner 2026-12-04)", () => {
     const item = { kind: "salvageAppraisal" as const, selectedReportType: undefined };
     expect(incomingReportTypeOptions(item)).toEqual([
-      { value: "asset", title: "Asset report", hint: "Structured valuation report and media.", disabled: true },
+      { value: "asset", title: "Asset report", hint: "Structured valuation report and media.", disabled: false },
       { value: "lotListing", title: "Lot listing", hint: "Auction-ready lots and descriptions.", disabled: true },
-      { value: "salvage", title: "Salvage", hint: "Salvage appraisal report for the insurer.", disabled: false },
     ]);
+    expect(defaultIncomingReportType(item)).toBe("asset");
+    // A Lot listing choice on the row never overrides it.
+    expect(defaultIncomingReportType({ kind: "salvageAppraisal", selectedReportType: "lotListing" })).toBe("asset");
+  });
+
+  it("keeps Salvage, locked, for an Appraisal claimed that way before 2026-12-04", () => {
+    const item = { kind: "salvageAppraisal" as const, selectedReportType: "salvage" as const };
+    expect(incomingReportTypeOptions(item).map((option) => [option.value, option.disabled])).toEqual([["salvage", false]]);
     expect(defaultIncomingReportType(item)).toBe("salvage");
-    // A stale asset choice on the row never overrides it.
-    expect(defaultIncomingReportType({ kind: "salvageAppraisal", selectedReportType: "asset" })).toBe("salvage");
   });
 
   it.each(["scheduleA", "unknown"] as const)("keeps the two existing options for %s work", (kind) => {
@@ -92,8 +98,8 @@ describe("Incoming report type options", () => {
   });
 
   it("names the Schedule A items in the scope line", () => {
-    expect(salvageAppraisalScope(3)).toBe("3 Schedule A items · Salvage Appraisal");
-    expect(salvageAppraisalScope(1)).toBe("1 Schedule A item · Salvage Appraisal");
+    expect(salvageAppraisalScope(3)).toBe("3 Schedule A items · Appraisal");
+    expect(salvageAppraisalScope(1)).toBe("1 Schedule A item · Appraisal");
   });
 });
 
@@ -108,7 +114,8 @@ describe("AuctioneerService Salvage Appraisal reads", () => {
       data: { success: true, data: { items: [{
         cycleKey: "cycle-salvage", contractId: "contract-77", contractNo: "C-77", customerName: "Prairie Mutual",
         kind: "salvageAppraisal", lotCount: 2, status: "report_created", claimedByMe: true, workItemId: "work-salvage",
-        selectedReportType: "salvage", reportId: "report-1", salvageReturn: { state: "failed", error: "Auctioneer 2.0 is unavailable." },
+        selectedReportType: "asset", reportId: "report-1", salvageReturn: { state: "failed", error: "Auctioneer 2.0 is unavailable." },
+        alsoWith: [{ id: "user-2", name: "Jordan Lee" }, { id: "user-3" }, { name: "No id" }, "not a person"],
       }, {
         cycleKey: "cycle-other", contractId: "contract-78", contractNo: "C-78", customerName: "Other",
         kind: "salvageAppraisal", lotCount: 1, status: "available", salvageReturn: { state: "made-up" },
@@ -118,19 +125,21 @@ describe("AuctioneerService Salvage Appraisal reads", () => {
     const [row, other] = await AuctioneerService.getIncoming(true);
 
     expect(row).toMatchObject({
-      kind: "salvageAppraisal", selectedReportType: "salvage", reportId: "report-1", lotCount: 2,
+      kind: "salvageAppraisal", selectedReportType: "asset", reportId: "report-1", lotCount: 2,
       salvageReturn: { state: "failed", error: "Auctioneer 2.0 is unavailable." },
+      alsoWith: [{ id: "user-2", name: "Jordan Lee" }, { id: "user-3" }],
     });
     expect(other.kind).toBe("salvageAppraisal");
     expect(other).not.toHaveProperty("salvageReturn");
+    expect(other).not.toHaveProperty("alsoWith");
   });
 
-  it("reads the pushed contract into the setup, with Salvage as its report type", async () => {
+  it("reads the pushed contract into the setup, with Asset as its report type (owner 2026-12-04)", async () => {
     vi.mocked(API.get).mockResolvedValueOnce({ data: { success: true, data: { ...salvageSetup, reportType: undefined } } });
 
     const setup = await AuctioneerService.getSetup("work-salvage");
 
-    expect(setup).toMatchObject({ kind: "salvageAppraisal", reportType: "salvage", clientSubmissionId: "auctioneer2-abc" });
+    expect(setup).toMatchObject({ kind: "salvageAppraisal", reportType: "asset", clientSubmissionId: "auctioneer2-abc" });
     expect(setup.salvageReturn).toEqual({ state: "awaiting_approval" });
     expect(setup.salvageAppraisal).toEqual({
       contractNumber: "C-77",
@@ -157,6 +166,24 @@ describe("AuctioneerService Salvage Appraisal reads", () => {
     expect(setup.reportType).toBe("asset");
     expect(setup).not.toHaveProperty("salvageAppraisal");
     expect(setup).not.toHaveProperty("salvageReturn");
+  });
+
+  it("keeps a legacy Salvage setup's type and reads who else it went to", async () => {
+    vi.mocked(API.get).mockResolvedValueOnce({ data: { success: true, data: { ...salvageSetup, alsoWith: [{ id: "user-2", name: "Jordan Lee" }] } } });
+
+    const setup = await AuctioneerService.getSetup("work-salvage");
+
+    expect(setup).toMatchObject({ reportType: "salvage", alsoWith: [{ id: "user-2", name: "Jordan Lee" }] });
+  });
+
+  it("reads a return finished by another report", async () => {
+    vi.mocked(API.post).mockResolvedValueOnce({
+      data: { success: true, data: { workItemId: "work-salvage", status: "sent", salvageReturn: { state: "sent", withAnotherReport: true } } },
+    });
+
+    await expect(AuctioneerService.retrySalvageReturn("work-salvage")).resolves.toMatchObject({
+      status: "sent", salvageReturn: { state: "sent", withAnotherReport: true },
+    });
   });
 
   it("retries the send to Auctioneer for the exact work item and reads the outcome", async () => {

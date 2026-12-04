@@ -283,10 +283,12 @@ function safeUpstreamValidation(
      report upload's own refusals are fixed sentences without customer data
      (Auctioneer's server/externalSalvageApi.ts and salvageAppraisal.ts), so
      each crosses as a stable code and a sentence the user can act on.
+     Since 2026-12-04 staff read "Appraisal" ("Just Appraisal, remove
+     salvage"); the codes keep their names.
   */
   if (status === 409 && codes.has("SALVAGE_APPRAISAL_NO_LOTS")) {
     return new Auctioneer2ClientError(
-      "SALVAGE_APPRAISAL_NO_LOTS: This contract is a Salvage Appraisal in Auctioneer 2.0 and takes no lots. Work it as a Salvage report from Incoming instead.",
+      "SALVAGE_APPRAISAL_NO_LOTS: This contract is an Appraisal in Auctioneer 2.0 and takes no lots. Its Asset report goes back as one PDF once it is approved and released.",
       { statusCode: 409, code: "SALVAGE_APPRAISAL_NO_LOTS", upstreamStatus: status }
     );
   }
@@ -403,22 +405,28 @@ const AUCTIONEER_LOT_REFUSALS: ReadonlyArray<{ pattern: RegExp; code: string; te
   },
 ];
 
-/* The Salvage report upload's fixed refusals (POST /salvage-appraisals/:id/report-pdf). */
-const SALVAGE_REPORT_REFUSALS: ReadonlyArray<{ pattern: RegExp; code: string; text: string }> = [
+/*
+   The Appraisal report upload's fixed refusals (POST
+   /salvage-appraisals/:id/report-pdf). Owner 2026-12-04, "Just Appraisal,
+   remove salvage": Auctioneer now says "Appraisal" where it said "Salvage
+   Appraisal", so each pattern accepts both wordings (an Auctioneer not yet
+   updated still answers with the old one). The codes stay as they were.
+*/
+export const SALVAGE_REPORT_REFUSALS: ReadonlyArray<{ pattern: RegExp; code: string; text: string }> = [
   {
-    pattern: /^This contract is not a Salvage Appraisal\.$/,
+    pattern: /^This contract is not (?:a Salvage Appraisal|an Appraisal)\.$/,
     code: "SALVAGE_APPRAISAL_TYPE_CHANGED",
-    text: "SALVAGE_APPRAISAL_TYPE_CHANGED: Auctioneer 2.0 says this contract is no longer a Salvage Appraisal. Ask the office to check the contract, then retry sending the report.",
+    text: "SALVAGE_APPRAISAL_TYPE_CHANGED: Auctioneer 2.0 says this contract is no longer an Appraisal. Ask the office to check the contract, then retry sending the report.",
   },
   {
-    pattern: /^This Salvage Appraisal was never pushed to Asset Insight\.$/,
+    pattern: /^This (?:Salvage )?Appraisal was never pushed to Asset Insight\.$/,
     code: "SALVAGE_APPRAISAL_NOT_PUSHED",
-    text: "SALVAGE_APPRAISAL_NOT_PUSHED: Auctioneer 2.0 has no push of this Salvage Appraisal to Asset Insight. Ask the office to push it to you again, then retry sending the report.",
+    text: "SALVAGE_APPRAISAL_NOT_PUSHED: Auctioneer 2.0 has no push of this Appraisal to Asset Insight. Ask the office to push it to you again, then retry sending the report.",
   },
   {
-    pattern: /^(A Salvage report PDF file is required|The condition-report PDF exceeds|The uploaded condition report is not a valid PDF|The condition-report upload must use application\/pdf)/,
+    pattern: /^(A Salvage report PDF file is required|An Appraisal report PDF file is required|The condition-report PDF exceeds|The uploaded condition report is not a valid PDF|The condition-report upload must use application\/pdf)/,
     code: "SALVAGE_REPORT_PDF_REJECTED",
-    text: "SALVAGE_REPORT_PDF_REJECTED: Auctioneer 2.0 did not accept the Salvage report PDF. Regenerate the report's files, approve it again, then retry sending.",
+    text: "SALVAGE_REPORT_PDF_REJECTED: Auctioneer 2.0 did not accept the Appraisal's report PDF. Regenerate the report's files, approve and release it again, then retry sending.",
   },
 ];
 
@@ -1091,6 +1099,10 @@ export function uploadConditionReportPdf(
    comes back to the contract as others." A Salvage Appraisal is never signed
    and never becomes lots, so Auctioneer lists it apart from GET /contracts and
    takes its finished report as one PDF.
+
+   Owner 2026-12-04: staff read just "Appraisal", and "Allow for Push to Asset
+   Insight to send to Multi People." Each row now names everyone the contract
+   was pushed to (assignedUsers); the routes and the type keep their names.
 */
 
 /** One Schedule A item of a Salvage Appraisal. */
@@ -1106,7 +1118,7 @@ export type Auctioneer2SalvageAppraisalItem = {
   odometerShowing: string | null;
 };
 
-/** One Salvage Appraisal pushed to an Asset Insight user. */
+/** One Appraisal (first named Salvage Appraisal) pushed to an Asset Insight user. */
 export type Auctioneer2SalvageAppraisal = {
   contractId: string;
   contractNumber: string | null;
@@ -1128,7 +1140,29 @@ export type Auctioneer2SalvageAppraisal = {
   } | null;
   event: { id: string; title: string | null; eventNumber: string | null; eventDate: string | null } | null;
   items: Auctioneer2SalvageAppraisalItem[];
+  /**
+   * Everyone this push went to, this user included (owner 2026-12-04, "send
+   * to Multi People"). Absent when Auctioneer did not send the list.
+   */
+  assignedUsers?: { userId: string; userName: string | null }[];
 };
+
+/** At most this many people are kept from one row; a push names a few. */
+const SALVAGE_ASSIGNED_USERS_MAX = 50;
+
+function salvageAssignedUsers(value: unknown): { userId: string; userName: string | null }[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const people: { userId: string; userName: string | null }[] = [];
+  for (const person of value.filter(isRecord)) {
+    const userId = salvageText(person.userId ?? person.id, 100);
+    if (!userId || seen.has(userId.toLowerCase())) continue;
+    seen.add(userId.toLowerCase());
+    people.push({ userId, userName: salvageText(person.userName ?? person.name, 200) });
+    if (people.length >= SALVAGE_ASSIGNED_USERS_MAX) break;
+  }
+  return people;
+}
 
 function salvageText(value: unknown, max = 2_000): string | null {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
@@ -1167,6 +1201,7 @@ function normalizeSalvageAppraisal(record: Auctioneer2Record): Auctioneer2Salvag
     })
     .filter(item => item.id);
   const eventId = event ? salvageText(event.id, 100) : null;
+  const assignedUsers = salvageAssignedUsers(record.assignedUsers);
   return {
     contractId,
     contractNumber: salvageText(record.contractNumber, 60),
@@ -1196,6 +1231,7 @@ function normalizeSalvageAppraisal(record: Auctioneer2Record): Auctioneer2Salvag
         }
       : null,
     items,
+    ...(assignedUsers ? { assignedUsers } : {}),
   };
 }
 
@@ -1210,7 +1246,7 @@ export async function listSalvageAppraisals(
 ): Promise<Auctioneer2SalvageAppraisal[]> {
   const normalizedUserId = String(userId || "").trim();
   if (!normalizedUserId) {
-    throw new Auctioneer2ClientError("An Asset Insight user is required to load Salvage Appraisals.", {
+    throw new Auctioneer2ClientError("An Asset Insight user is required to load Appraisals.", {
       statusCode: 500,
       code: "auctioneer2_user_required",
     });
@@ -1220,7 +1256,7 @@ export async function listSalvageAppraisals(
   const payload = await auctioneer2Request<unknown>(`/salvage-appraisals?${query.toString()}`,
     { redirect: "error" }, { expectedStatuses: [200], deadlineIncludesBody: true });
   if (!isRecord(payload) || payload.success !== true || !Array.isArray(payload.salvageAppraisals)) {
-    throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid Salvage Appraisal list.", {
+    throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid Appraisal list.", {
       statusCode: 502,
       code: "auctioneer2_invalid_response",
     });
@@ -1259,7 +1295,7 @@ export async function uploadSalvageAppraisalReportPdf(
 ): Promise<Auctioneer2SalvageReportStored> {
   const normalizedContractId = String(contractId || "").trim();
   if (!normalizedContractId) {
-    throw new Auctioneer2ClientError("A Salvage Appraisal contract is required to send its report.", {
+    throw new Auctioneer2ClientError("An Appraisal contract is required to send its report.", {
       statusCode: 500,
       code: "auctioneer2_salvage_contract_required",
     });
@@ -1279,7 +1315,7 @@ export async function uploadSalvageAppraisalReportPdf(
     // without this route answers 404 as well; either way people must look.
     if (error instanceof Auctioneer2ClientError && error.upstreamStatus === 404) {
       throw new Auctioneer2ClientError(
-        "SALVAGE_APPRAISAL_NOT_FOUND: Auctioneer 2.0 could not find this Salvage Appraisal. Ask the office to check the contract still exists, then retry sending the report.",
+        "SALVAGE_APPRAISAL_NOT_FOUND: Auctioneer 2.0 could not find this Appraisal. Ask the office to check the contract still exists, then retry sending the report.",
         { statusCode: 409, code: "SALVAGE_APPRAISAL_NOT_FOUND", upstreamStatus: 404 }
       );
     }
@@ -1288,7 +1324,7 @@ export async function uploadSalvageAppraisalReportPdf(
   const folderFileId = isRecord(response) ? salvageText(response.folderFileId, 100) : null;
   const fileUrl = isRecord(response) ? salvageText(response.fileUrl, 2_000) : null;
   if (!isRecord(response) || response.success !== true || (!folderFileId && !fileUrl?.startsWith("https://"))) {
-    throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid response while storing the Salvage report.", {
+    throw new Auctioneer2ClientError("Auctioneer 2.0 returned an invalid response while storing the Appraisal's report.", {
       statusCode: 502,
       code: "auctioneer2_invalid_response",
       ambiguousWrite: true,

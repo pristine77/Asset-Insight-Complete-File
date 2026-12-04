@@ -264,7 +264,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
     // submit dispatched before the disabled/loading render commits.
     if (submissionInFlightRef.current) return;
     if (auctioneer && (!stillCurrent() || !prefill || !auctioneer.workItemId || !auctioneer.clientSubmissionId)) {
-      setError("Reopen this Salvage Appraisal from Incoming to confirm your assignment.");
+      setError("Reopen this Appraisal from Incoming to confirm your assignment.");
       return;
     }
 
@@ -426,7 +426,8 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
         {prefill ? (
           <section className="rounded-lg border border-[var(--app-info-border,var(--app-border))] bg-[var(--app-info-soft)] px-3 py-2.5" aria-labelledby="salvage-auctioneer-heading">
             <h2 id="salvage-auctioneer-heading" className="text-sm font-semibold text-[var(--app-text)]">
-              From Auctioneer 2.0{prefill.contractNo ? ` · Salvage Appraisal ${prefill.contractNo}` : " · Salvage Appraisal"}
+              {/* Owner 2026-12-04: staff read just "Appraisal". */}
+              From Auctioneer 2.0{prefill.contractNo ? ` · Appraisal ${prefill.contractNo}` : " · Appraisal"}
             </h2>
             <p className="mt-1 text-sm text-[var(--app-text-muted)]">
               {prefill.customerLabel ? `Prepared for ${prefill.customerLabel}${prefill.customerContact ? ` (${prefill.customerContact})` : ""}. ` : ""}
