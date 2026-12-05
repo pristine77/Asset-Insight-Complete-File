@@ -44,14 +44,15 @@ describe("Salvage appendix and preview mutation ordering", () => {
     fireEvent.change(screen.getByLabelText("File number"), { target: { value: "Edited while uploading" } });
     expect(screen.getByLabelText("File number")).toBeEnabled();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Submit report" })).toBeDisabled();
+    // With unsaved edits the main button saves and regenerates; an upload in flight blocks it too.
+    expect(screen.getByRole("button", { name: "Save & regenerate report" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(SalvageService.getPreview).toHaveBeenCalledTimes(1);
     await act(async () => pending.resolve({ data: report({ revision: 1, status: "approved", workflow_stage: "ready", appendices_version: 1, appendices: [appendix] }) }));
     expect(screen.getByLabelText("File number")).toHaveValue("Edited while uploading");
     expect(screen.getByRole("button", { name: "Save changes" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Submit report" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Submit report" })).not.toBeInTheDocument();
     vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: report({ revision: 4, preview_data: { file_number: "Edited while uploading" }, appendices_version: 1, appendices: [appendix] }) });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
     expect(SalvageService.savePreview).toHaveBeenCalledWith("report-a", expect.objectContaining({ file_number: "Edited while uploading" }), 3);

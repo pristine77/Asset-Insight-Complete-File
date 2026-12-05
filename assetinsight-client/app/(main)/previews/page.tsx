@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
+import ListNumber from "@/components/ui/ListNumber";
 import {
   deleteAssetReport,
   getAssetReports,
@@ -795,7 +796,7 @@ export default function PreviewsPage() {
         >
           {activeTab === "drafts" && draftReports.length > 0 ? (
             <ul className={styles.reportList}>
-              {draftReports.map((draft) => {
+              {draftReports.map((draft, index) => {
                 const status = draft.previewStatus || "idle";
                 const isActive = status === "queued" || status === "processing";
                 const isReady = status === "ready" && Boolean(draft.previewReportId);
@@ -820,6 +821,8 @@ export default function PreviewsPage() {
                         </span>
                         <div className={styles.identityCopy}>
                           <div className={styles.metaLine}>
+                            {/* 1..n in the tab shown (owner, 2026-12-05). */}
+                            <ListNumber value={index + 1} total={draftReports.length} />
                             <span className={styles.typeLabel}>
                               {draft.type === "lotListing" ? "Lot Listing" : "Asset"}
                             </span>
@@ -956,7 +959,7 @@ export default function PreviewsPage() {
             </div>
           ) : (
             <ul className={styles.reportList}>
-              {reports.map((report) => {
+              {reports.map((report, index) => {
                 const info = summaryForReport(report);
                 const jobActive = isWorkflowActive(report);
                 const jobFailed =
@@ -1006,6 +1009,7 @@ export default function PreviewsPage() {
                         </span>
                         <div className={styles.identityCopy}>
                           <div className={styles.metaLine}>
+                            <ListNumber value={index + 1} total={reports.length} />
                             <span className={styles.typeLabel}>
                               {info.typeLabel}
                             </span>

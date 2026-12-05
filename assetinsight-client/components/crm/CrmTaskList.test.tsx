@@ -95,6 +95,20 @@ describe("compact CRM list", () => {
     fireEvent.change(screen.getByLabelText("Task stage"), { target: { value: "won" } });
     await waitFor(() => expect(CrmService.getMyTasks).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, status: "won" }), expect.anything()));
   });
+  // Owner, 2026-12-05: "add numbering to all tasks in the App and Web".
+  it("numbers the rows across server pages against the matching total", async () => {
+    const second = { ...row, _id: "b".repeat(24), clientName: "Jordan Lee" };
+    vi.mocked(CrmService.getMyTasks).mockImplementation(async (params) => params?.page === 2
+      ? { ...response, items: [row, second], page: 2, limit: 20, total: 124 }
+      : { ...response, items: [row, second] });
+    mount(); await screen.findAllByText("Alex Morgan");
+    expect(screen.getByRole("columnheader", { name: "Number" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "1 of 124" })).toHaveTextContent(/^1$/);
+    expect(screen.getByRole("img", { name: "2 of 124" })).toHaveTextContent(/^2$/);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByRole("img", { name: "21 of 124" })).toHaveTextContent(/^21$/);
+    expect(screen.getByRole("img", { name: "22 of 124" })).toBeInTheDocument();
+  });
   it("debounces search and keeps literal user input for service escaping", async () => {
     mount(); await screen.findByText("Alex Morgan");
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Smith (+1)" } });

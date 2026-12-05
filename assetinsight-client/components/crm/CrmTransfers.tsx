@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, RefreshCw, X } from "lucide-react";
 import { CrmService, crmErrorMessage, isCrmId, type CrmTaskTransferItem, type CrmTransferStatus } from "@/services/crm";
+import ListNumber from "@/components/ui/ListNumber";
 import { useCrmPanelMutation } from "./useCrmPanelMutation";
 import styles from "./CrmAuxiliary.module.css";
 
@@ -70,8 +71,9 @@ function Transfers({ ownerId, onChanged, onOpenTask }: CrmTransfersProps) {
     {current.error ? <div className="app-alert app-alert--error" role="alert">{current.error}</div> : null}
     {mutation.error ? <div className="app-alert app-alert--error" role="alert"><div>{mutation.error}{mutation.uncertain ? <p className={styles.errorHint}>Refresh the requests before trying again; this decision may already have been saved.</p> : null}</div></div> : null}
     {current.loading && !current.items.length ? <div className={styles.empty} role="status"><span className="app-spinner" aria-hidden />Loading transfer requests…</div> : !current.items.length && !current.error ? <div className={styles.empty}><strong>No {filter} transfer requests</strong><span>{filter === "pending" ? "New requests from other CRM agents will appear here." : "Choose another status to view more requests."}</span></div> : <ul className={styles.transferList} aria-busy={current.loading}>
-      {current.items.map((item) => <li className={styles.transferRow} key={item._id}>
-        <div className={styles.transferMain}><strong>{item.leadId?.clientName || item.leadId?.title || "Task no longer available"}</strong><span>From {item.fromUserId?.username || item.fromUserId?.email || "CRM agent"}</span>{item.note ? <p>{item.note}</p> : null}<time dateTime={item.createdAt}>{dateLabel(item.createdAt)}</time></div>
+      {current.items.map((item, index) => <li className={styles.transferRow} key={item._id}>
+        {/* 1..n for the status shown (owner, 2026-12-05). */}
+        <div className={styles.transferMain}><div className={styles.transferTitle}><ListNumber value={index + 1} total={current.items.length} /><strong>{item.leadId?.clientName || item.leadId?.title || "Task no longer available"}</strong></div><span>From {item.fromUserId?.username || item.fromUserId?.email || "CRM agent"}</span>{item.note ? <p>{item.note}</p> : null}<time dateTime={item.createdAt}>{dateLabel(item.createdAt)}</time></div>
         <div className={styles.transferActions} role="group" aria-label={`Transfer actions for ${item.leadId?.clientName || "task"}`}><span className="app-chip">{TRANSFER_LABELS[item.status] || item.status}</span>
           {item.status === "pending" && filter === "pending" ? <div className={styles.rowButtons}>
             <button type="button" className="app-button app-button--secondary" disabled={mutation.busy} onClick={(event) => { rejectOpener.current = event.currentTarget; setRejectId(item._id); }}><X size={15} aria-hidden />Reject</button>

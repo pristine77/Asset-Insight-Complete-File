@@ -3,6 +3,7 @@
 import { ChevronLeft, ChevronRight, Inbox, RefreshCw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { CrmService, CRM_STATUSES, CRM_STATUS_LABELS, crmErrorMessage, type CrmTaskStatus, type CrmTaskSummary, type GetMyTasksParams } from "@/services/crm";
+import { ListNumberCell, ListNumberHeader, listNumber } from "@/components/ui/ListNumber";
 import { useCrmRead } from "./useCrmRead";
 import { crmSource } from "./crmListPolicy";
 export { crmSource } from "./crmListPolicy";
@@ -100,8 +101,10 @@ export default function CrmTaskList({ ownerId, onOpenTask, refreshVersion = 0, s
     {!data && !request.error && <div className={styles.loading} aria-busy="true">Loading your task list…</div>}
     {data?.items.length === 0 && <div className={styles.empty}><Inbox size={28} aria-hidden="true" /><h2>No matching tasks</h2><p>Try another search or filter, or add a new lead.</p></div>}
     {Boolean(data?.items.length) && <div className={styles.tableRegion}>
-      <table className={styles.table}><caption className="sr-only">Tasks ordered by due date, start date and creation date</caption><thead><tr>{selection && <th className={styles.checkboxCell}><input type="checkbox" aria-label="Select this page for Outlook" checked={allPageSelected} disabled={selection.disabled} onChange={() => selection.onPage(data!.items)} /></th>}<th scope="col">Contact</th><th scope="col">Stage</th><th scope="col">Source</th><th scope="col">Due</th><th scope="col">Last update</th><th scope="col"><span className="sr-only">Open</span></th></tr></thead>
-      <tbody>{data?.items.map((task) => <tr key={task._id}>
+      <table className={styles.table}><caption className="sr-only">Tasks ordered by due date, start date and creation date</caption><thead><tr><ListNumberHeader className={styles.numberCell} />{selection && <th className={styles.checkboxCell}><input type="checkbox" aria-label="Select this page for Outlook" checked={allPageSelected} disabled={selection.disabled} onChange={() => selection.onPage(data!.items)} /></th>}<th scope="col">Contact</th><th scope="col">Stage</th><th scope="col">Source</th><th scope="col">Due</th><th scope="col">Last update</th><th scope="col"><span className="sr-only">Open</span></th></tr></thead>
+      <tbody>{data?.items.map((task, index) => <tr key={task._id}>
+        {/* Numbered across pages: page 2 of 20 starts at 21 (owner, 2026-12-05). */}
+        <ListNumberCell className={styles.numberCell} stackedBelow={680} value={listNumber(index, page, limit)} total={total} />
         {selection && <td className={styles.checkboxCell}><input type="checkbox" aria-label={`Select ${task.clientName} for Outlook`} checked={selection.ids.has(task._id)} disabled={selection.disabled || (!selection.ids.has(task._id) && selection.ids.size >= 100)} onChange={() => selection.onToggle(task)} /></td>}
         <td className={styles.contact}><button className={styles.contactButton} onClick={() => openTask(task._id)}>{task.clientName || task.title || "Unnamed contact"}</button><span>{task.companyName || task.email || task.phoneFormatted || task.phoneRaw || "Company not recorded"}</span></td>
         <td className={styles.stageCell}><CrmStage status={task.status} /></td><td className={styles.source}>{crmSource(task)}</td><td className={styles.due}><span className={styles.mobileLabel}>Due </span>{crmDate(task.dueDate)}</td><td className={styles.lastUpdate}><span>{task.latestComment || "No update recorded"}</span></td><td className={styles.openCell}><button className="app-button app-button--icon" aria-label={`Open task for ${task.clientName}`} onClick={() => openTask(task._id)}><ChevronRight size={17} /></button></td>

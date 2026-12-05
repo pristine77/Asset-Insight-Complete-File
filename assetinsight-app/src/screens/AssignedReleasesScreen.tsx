@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import HeaderBellButton from "../components/HeaderBellButton";
+import ListNumberBadge from "../components/ListNumberBadge";
 import { useAppTheme, type AppThemeColors } from "../context/ThemeContext";
 import assignedReleaseService, { type AssignedRelease } from "../services/assignedReleaseService";
 
@@ -72,13 +73,16 @@ export default function AssignedReleasesScreen({
     }
   };
 
-  const renderItem = ({ item }: { item: AssignedRelease }) => {
+  const renderItem = ({ item, index }: { item: AssignedRelease; index: number }) => {
     const busy = busyId === item._id;
     return (
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <View style={styles.typeBadge}>
-            <Text style={styles.typeBadgeText}>{item.reportType}</Text>
+          <View style={styles.cardHeaderStart}>
+            <ListNumberBadge index={index} total={items.length} />
+            <View style={styles.typeBadge}>
+              <Text style={styles.typeBadgeText}>{item.reportType}</Text>
+            </View>
           </View>
           <Text style={styles.pendingText}>Awaiting release</Text>
         </View>
@@ -205,6 +209,7 @@ const createStyles = (colors: AppThemeColors) => StyleSheet.create({
     elevation: 2,
   },
   cardHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  cardHeaderStart: { flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 },
   typeBadge: { borderRadius: 7, paddingHorizontal: 9, paddingVertical: 4, backgroundColor: colors.infoSoft },
   typeBadgeText: { color: colors.info, fontWeight: "900", fontSize: 10.5 },
   pendingText: { color: colors.warning, fontWeight: "900", fontSize: 10.5 },

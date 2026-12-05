@@ -191,7 +191,12 @@ async function renderSalvageAppraisalReport(reportData: any): Promise<Buffer> {
       const prepared = unit.damage_marks?.length
         ? await prepareSalvagePhotos(imageUrls, { damageMarks: damageMarksByPhoto(unit.damage_marks, imageUrls.length), cleanCopyIndexes: clean })
         : await prepareSalvagePhotos(imageUrls);
-      view.units[unitIndex].photos = prepared.map((photo, index) => ({ src: dataUri(photo.buffer), index: index + 1 }));
+      const captions: string[] = view.units[unitIndex].photoCaptions || [];
+      view.units[unitIndex].photos = prepared.map((photo, index) => ({ src: dataUri(photo.buffer), index: index + 1, caption: captions[index] || "" }));
+      // Four photos to a page, each page counted "1 / 3" (owner's samples, 2026-12-05).
+      view.units[unitIndex].photoPages = Array.from({ length: Math.ceil(prepared.length / 4) }, (_page, page) => ({
+        number: page + 1, photos: view.units[unitIndex].photos.slice(page * 4, page * 4 + 4),
+      }));
       if (unitIndex === 0) coverPhotos = clean.map((index) => ({ src: dataUri(prepared[index].cleanBuffer ?? prepared[index].buffer), index: index + 1 }));
     }
 

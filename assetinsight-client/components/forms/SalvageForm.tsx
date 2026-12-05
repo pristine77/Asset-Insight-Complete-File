@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAuthContext } from "@/context/AuthContext";
 import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { SalvageService, SALVAGE_MAX_IMAGES, type SalvageDetails, type SalvageAssessmentInputs } from "@/services/salvage";
@@ -73,11 +73,44 @@ type PhotoEdit = { original: File; actions: AnnotatorAction[]; damageLoops: Dama
    One labelled field: the label and its control are siblings in their own
    wrapper, the label naming the control (htmlFor), in the app's field style.
 */
-function SalvageField({ id, label, span, children }: { id: string; label: string; span?: "full"; children: React.ReactNode }) {
+/*
+  The boxes the server needs to create the report (owner, 2026-12-05: "any
+  text box needed to prepare a report with no error is mandatory"). They
+  carry a red mark, and an empty one says "Required" after a Create Report
+  that was stopped for it. Every other box can be left blank: the report
+  prints N/A, "Not established" or leaves the line out.
+*/
+const REQUIRED_FIELDS: readonly (readonly [keyof SalvageDetails, string, string])[] = [
+  ["file_number", "File Number", "salvage-file-number"],
+  ["claim_number", "Claim Number", "salvage-claim-number"],
+  ["policy_number", "Policy Number", "salvage-policy-number"],
+  ["report_date", "Report Date", "salvage-report-date"],
+  ["date_received", "Date Received", "salvage-date-received"],
+  ["next_report_due", "Next Report Due", "salvage-next-report-due"],
+  ["appraiser_name", "Appraiser Name", "salvage-appraiser-name"],
+  ["appraiser_phone", "Appraiser Phone", "salvage-appraiser-phone"],
+  ["appraiser_email", "Appraiser Email", "salvage-appraiser-email"],
+  ["adjuster_name", "Adjuster Name", "salvage-adjuster-name"],
+  ["insured_name", "Insured Name", "salvage-insured-name"],
+  ["company_name", "Company Name", "salvage-company-name"],
+  ["company_address", "Company Address", "salvage-company-address"],
+  ["appraiser_comments", "Appraiser Comments", "salvage-appraiser-comments"],
+];
+const REQUIRED_IDS = new Set(REQUIRED_FIELDS.map(([, , id]) => id));
+
+function SalvageField({ id, label, span, children, missing = false }: { id: string; label: string; span?: "full"; children: React.ReactNode; missing?: boolean }) {
+  const required = REQUIRED_IDS.has(id);
+  const control = required && isValidElement<Record<string, unknown>>(children)
+    ? cloneElement(children, { "aria-required": true, "aria-invalid": missing || undefined, "aria-describedby": missing ? `${id}-required` : undefined })
+    : children;
   return (
     <div className={`grid min-w-0 content-start gap-1.5 ${span === "full" ? "col-span-full" : ""}`}>
-      <label htmlFor={id} className="text-[13px] font-semibold text-[var(--app-text)]">{label}</label>
-      {children}
+      {/* The red mark is drawn by CSS; the box itself tells screen readers it is required. */}
+      <label htmlFor={id} className={`text-[13px] font-semibold text-[var(--app-text)] ${required ? "after:ml-0.5 after:text-[var(--app-danger)] after:content-['*']" : ""}`}>
+        {label}
+      </label>
+      {control}
+      {missing ? <p id={`${id}-required`} className="text-xs font-semibold text-[var(--app-danger)]">Required</p> : null}
     </div>
   );
 }
@@ -137,6 +170,9 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
   const [images, setImages] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // After a Create Report stopped for empty required boxes, each says "Required" until filled.
+  const [showMissing, setShowMissing] = useState(false);
+  const isMissing = (key: keyof SalvageDetails) => showMissing && !String(details[key] || "").trim();
   const [submitting, setSubmitting] = useState(false);
   const submissionInFlightRef = useRef(false);
   const submissionIdRef = useRef<string | null>(null);
@@ -268,29 +304,14 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       return;
     }
 
-    // Basic required field checks mirroring backend required fields
-    const required: (keyof SalvageDetails)[] = [
-      "report_date",
-      "file_number",
-      "date_received",
-      "claim_number",
-      "policy_number",
-      "appraiser_name",
-      "appraiser_phone",
-      "appraiser_email",
-      "adjuster_name",
-      "insured_name",
-      "company_name",
-      "company_address",
-      "appraiser_comments",
-      "next_report_due",
-    ];
-
-    const missing = required.filter((k) => !String(details[k] || "").trim());
+    // The boxes the backend requires; stop here and name them in words.
+    const missing = REQUIRED_FIELDS.filter(([key]) => !String(details[key] || "").trim());
     if (missing.length > 0) {
-      const msg = `Please fill: ${missing.join(", ")}`;
+      const msg = `Please fill the required ${missing.length === 1 ? "box" : "boxes"}: ${missing.map(([, label]) => label).join(", ")}.`;
+      setShowMissing(true);
       setError(msg);
       toast.error(msg);
+      document.getElementById(missing[0][2])?.focus();
       return;
     }
 
@@ -449,22 +470,22 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
 
         <CollapsibleSection step={1} title="Claim and report details" description="The file and claim this report is for, and its dates." icon={<FileText />}>
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
-            <SalvageField id="salvage-file-number" label="File Number">
+            <SalvageField id="salvage-file-number" missing={isMissing("file_number")} label="File Number">
               <input id="salvage-file-number" className={FIELD_CLASS} value={details.file_number} onChange={(e) => handleChange("file_number", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-claim-number" label="Claim Number">
+            <SalvageField id="salvage-claim-number" missing={isMissing("claim_number")} label="Claim Number">
               <input id="salvage-claim-number" className={FIELD_CLASS} value={details.claim_number} onChange={(e) => handleChange("claim_number", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-policy-number" label="Policy Number">
+            <SalvageField id="salvage-policy-number" missing={isMissing("policy_number")} label="Policy Number">
               <input id="salvage-policy-number" className={FIELD_CLASS} value={details.policy_number} onChange={(e) => handleChange("policy_number", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-report-date" label="Report Date">
+            <SalvageField id="salvage-report-date" missing={isMissing("report_date")} label="Report Date">
               <input id="salvage-report-date" type="date" className={FIELD_CLASS} value={details.report_date} onChange={(e) => handleChange("report_date", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-date-received" label="Date Received">
+            <SalvageField id="salvage-date-received" missing={isMissing("date_received")} label="Date Received">
               <input id="salvage-date-received" type="date" className={FIELD_CLASS} value={details.date_received} onChange={(e) => handleChange("date_received", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-next-report-due" label="Next Report Due">
+            <SalvageField id="salvage-next-report-due" missing={isMissing("next_report_due")} label="Next Report Due">
               <input id="salvage-next-report-due" type="date" className={FIELD_CLASS} value={details.next_report_due} onChange={(e) => handleChange("next_report_due", e.target.value)} />
             </SalvageField>
             <SalvageField id="salvage-report-number" label="Report number">
@@ -619,32 +640,32 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
 
         <CollapsibleSection step={6} title="Contacts" description="The appraiser, adjuster, insured and company named in the report." icon={<Users />}>
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
-            <SalvageField id="salvage-appraiser-name" label="Appraiser Name">
+            <SalvageField id="salvage-appraiser-name" missing={isMissing("appraiser_name")} label="Appraiser Name">
               <input id="salvage-appraiser-name" className={FIELD_CLASS} value={details.appraiser_name} onChange={(e) => handleChange("appraiser_name", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-appraiser-phone" label="Appraiser Phone">
+            <SalvageField id="salvage-appraiser-phone" missing={isMissing("appraiser_phone")} label="Appraiser Phone">
               <input id="salvage-appraiser-phone" type="tel" className={FIELD_CLASS} value={details.appraiser_phone} onChange={(e) => handleChange("appraiser_phone", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-appraiser-email" label="Appraiser Email">
+            <SalvageField id="salvage-appraiser-email" missing={isMissing("appraiser_email")} label="Appraiser Email">
               <input id="salvage-appraiser-email" type="email" className={FIELD_CLASS} value={details.appraiser_email} onChange={(e) => handleChange("appraiser_email", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-adjuster-name" label="Adjuster Name">
+            <SalvageField id="salvage-adjuster-name" missing={isMissing("adjuster_name")} label="Adjuster Name">
               <input id="salvage-adjuster-name" className={FIELD_CLASS} value={details.adjuster_name} onChange={(e) => handleChange("adjuster_name", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-insured-name" label="Insured Name">
+            <SalvageField id="salvage-insured-name" missing={isMissing("insured_name")} label="Insured Name">
               <input id="salvage-insured-name" className={FIELD_CLASS} value={details.insured_name} onChange={(e) => handleChange("insured_name", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-company-name" label="Company Name">
+            <SalvageField id="salvage-company-name" missing={isMissing("company_name")} label="Company Name">
               <input id="salvage-company-name" className={FIELD_CLASS} value={details.company_name} onChange={(e) => handleChange("company_name", e.target.value)} />
             </SalvageField>
-            <SalvageField id="salvage-company-address" label="Company Address" span="full">
+            <SalvageField id="salvage-company-address" missing={isMissing("company_address")} label="Company Address" span="full">
               <input id="salvage-company-address" className={FIELD_CLASS} value={details.company_address} onChange={(e) => handleChange("company_address", e.target.value)} />
             </SalvageField>
           </div>
         </CollapsibleSection>
 
-        <CollapsibleSection step={7} title="Comments" description="Anything the reader of the report should know." icon={<MessageSquare />} optional>
-          <SalvageField id="salvage-appraiser-comments" label="Appraiser Comments">
+        <CollapsibleSection step={7} title="Comments" description="Anything the reader of the report should know. The report needs these comments." icon={<MessageSquare />} required>
+          <SalvageField id="salvage-appraiser-comments" missing={isMissing("appraiser_comments")} label="Appraiser Comments">
             <textarea id="salvage-appraiser-comments" className={`${FIELD_CLASS} resize-y`} rows={3} value={details.appraiser_comments} onChange={(e) => handleChange("appraiser_comments", e.target.value)} />
           </SalvageField>
         </CollapsibleSection>

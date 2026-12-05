@@ -358,6 +358,38 @@ describe("My Reports thumbnails", () => {
     }
   });
 
+  // Owner, 2026-12-05: "add numbering to all tasks in the App and Web".
+  it("numbers the reports in both presentations and carries on across pages", async () => {
+    mocks.getAssetReports.mockResolvedValue({
+      data: Array.from({ length: 25 }, (_, index) => ({
+        ...reportWithoutThumbnail,
+        _id: `asset-numbered-${index}`,
+        contract_no: `CV-N-${String(index).padStart(2, "0")}`,
+        createdAt: new Date(Date.UTC(2026, 7, 2, 9) - index * 60_000).toISOString(),
+      })),
+    });
+    render(<ReportsPage />);
+
+    const table = await screen.findByRole("table", { name: "Generated reports" });
+    expect(await within(table).findByRole("img", { name: "1 of 25" })).toHaveTextContent(/^1$/);
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(20);
+    expect(within(rows[0]).getByRole("img", { name: "1 of 25" })).toBeInTheDocument();
+    expect(rows[0]).toHaveTextContent("CV-N-00");
+    expect(within(rows[1]).getByRole("img", { name: "2 of 25" })).toHaveTextContent(/^2$/);
+    expect(rows[1]).toHaveTextContent("CV-N-01");
+
+    const cards = within(screen.getByRole("list")).getAllByRole("listitem");
+    expect(within(cards[0]).getByRole("img", { name: "1 of 25" })).toHaveTextContent(/^1$/);
+    expect(within(cards[1]).getByRole("img", { name: "2 of 25" })).toHaveTextContent(/^2$/);
+
+    // Page 2 of 20 a page starts at 21.
+    fireEvent.click(screen.getByRole("button", { name: "Next reports page" }));
+    expect(await within(table).findByRole("img", { name: "21 of 25" })).toHaveTextContent(/^21$/);
+    expect(within(table).getAllByRole("row").slice(1)).toHaveLength(5);
+    expect(within(table).queryByRole("img", { name: "1 of 25" })).toBeNull();
+  });
+
   it("uses a non-network placeholder when a report has no image source", async () => {
     render(<ReportsPage />);
 

@@ -28,6 +28,7 @@ import AssetFormSheet from '../forms/AssetFormSheet';
 import LotListingFormSheet from '../forms/LotListingFormSheet';
 import AuctioneerReopenAction from './AuctioneerReopenAction';
 import { hasValue, plural, readableCase, sameName } from './incomingText';
+import ListNumberBadge from '../ListNumberBadge';
 
 type ChipTone = 'info' | 'warning' | 'violet' | 'success' | 'neutral';
 
@@ -51,26 +52,6 @@ function statusChip(status: AuctioneerIncomingItem['status']): { label: string; 
     default:
       return { label: 'Report created', tone: 'violet' };
   }
-}
-
-/**
- * Each card's place in its list, 1 to n (owner, 2026-12-04: "number the files
- * in incoming"), so a contract can be found and talked about by number.
- */
-function CardNumber({
-  styles,
-  index,
-  total,
-}: {
-  styles: ReturnType<typeof createStyles>;
-  index: number;
-  total: number;
-}) {
-  return (
-    <View style={styles.numberBadge} accessible accessibilityLabel={`${index + 1} of ${total}`}>
-      <Text style={styles.numberText}>{index + 1}</Text>
-    </View>
-  );
 }
 
 interface Props {
@@ -323,7 +304,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       return (
         <View style={styles.card} testID="arrival-photo-request">
           <View style={styles.row}>
-            <CardNumber styles={styles} index={index} total={total} />
+            <ListNumberBadge index={index} total={total} />
             <Text style={styles.lotTag}>Lot {item.lotNumber || '—'}</Text>
           </View>
           {!!what && <Text style={styles.meta}>{what}</Text>}
@@ -362,7 +343,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       return (
         <View style={styles.card} testID="completed-arrival-photo-request">
           <View style={styles.row}>
-            <CardNumber styles={styles} index={index} total={total} />
+            <ListNumberBadge index={index} total={total} />
             <Text style={styles.lotTag}>Lot {item.lotNumber || '—'}</Text>
             <View style={styles.photoPill} accessibilityLabel={`${item.photoCount} photo${item.photoCount === 1 ? '' : 's'}`}>
               <Feather name="camera" size={12} color={colors.success} />
@@ -423,7 +404,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       return (
         <View style={styles.card}>
           <View style={styles.cardHeader}>
-            <CardNumber styles={styles} index={index} total={total} />
+            <ListNumberBadge index={index} total={total} />
             <View style={[styles.chip, styles[`${status.tone}Chip`]]}>
               <View style={[styles.chipDot, styles[`${status.tone}Dot`]]} />
               <Text style={[styles.chipText, styles[`${status.tone}ChipText`]]} numberOfLines={1}>
@@ -827,8 +808,10 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
       Three tabs, each with its own light colour (owner, 2026-12-04: "add a
       nice light color on the three tabs"): rose for Outstanding, green for
       Completed and violet for Arrival Photos, the colours the cards and the
-      arrival list already use. The chosen tab gets a border in its colour, a
-      lift and a solid count.
+      arrival list already use. Every tab has a border in its colour so it
+      reads sharp on the page (owner, 2026-12-05: "border it so they are
+      sharper"); the chosen tab gets a stronger, thicker border, a lift and a
+      solid count.
     */
     tabs: { flexDirection: 'row', gap: 6, marginVertical: 6 },
     tab: {
@@ -841,9 +824,8 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
       gap: 3,
       borderRadius: 10,
       borderWidth: 1.5,
-      borderColor: 'transparent',
     },
-    selectedTab: { boxShadow: '0px 2px 5px rgba(17, 24, 39, 0.14)' },
+    selectedTab: { borderWidth: 2, boxShadow: '0px 2px 5px rgba(17, 24, 39, 0.16)' },
     tabText: { fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
     tabCount: {
       minWidth: 22,
@@ -856,17 +838,26 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
       textAlign: 'center',
       backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 255, 255, 0.85)',
     },
-    outstandingTab: { backgroundColor: isDark ? colors.accentSoft : '#FFEDF0' },
+    outstandingTab: {
+      backgroundColor: isDark ? colors.accentSoft : '#FFEDF0',
+      borderColor: isDark ? 'rgba(251, 79, 114, 0.5)' : '#F4A3B4',
+    },
     outstandingTabSelected: { borderColor: colors.accent },
     outstandingTabText: { color: isDark ? '#FDA4AF' : '#BE123C' },
     outstandingTabCount: { color: isDark ? '#FDA4AF' : '#BE123C' },
     outstandingTabCountSelected: { color: '#FFFFFF', backgroundColor: colors.accent },
-    completedTab: { backgroundColor: isDark ? colors.successSoft : '#E2F6EC' },
+    completedTab: {
+      backgroundColor: isDark ? colors.successSoft : '#E2F6EC',
+      borderColor: isDark ? 'rgba(74, 211, 162, 0.45)' : '#8FD5B3',
+    },
     completedTabSelected: { borderColor: colors.success },
     completedTabText: { color: isDark ? '#6EE7B7' : '#047857' },
     completedTabCount: { color: isDark ? '#6EE7B7' : '#047857' },
     completedTabCountSelected: { color: '#FFFFFF', backgroundColor: isDark ? '#059669' : colors.success },
-    arrivalTab: { backgroundColor: isDark ? 'rgba(139, 92, 246, 0.16)' : '#ECE7FE' },
+    arrivalTab: {
+      backgroundColor: isDark ? 'rgba(139, 92, 246, 0.16)' : '#ECE7FE',
+      borderColor: isDark ? 'rgba(167, 139, 250, 0.5)' : '#BFAEF8',
+    },
     arrivalTabSelected: { borderColor: isDark ? '#A78BFA' : '#7C3AED' },
     arrivalTabText: { color: isDark ? '#DDD6FE' : '#6D28D9' },
     arrivalTabCount: { color: isDark ? '#DDD6FE' : '#6D28D9' },
@@ -887,16 +878,6 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
     // phone ("Contract 825…", 2026-12-04).
     cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     headerEnd: { marginLeft: 'auto' },
-    numberBadge: {
-      minWidth: 28,
-      height: 28,
-      paddingHorizontal: 7,
-      borderRadius: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: isDark ? colors.borderStrong : colors.graphite,
-    },
-    numberText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' },
     title: { fontSize: 17, fontWeight: '800', color: colors.text },
     chip: {
       flexDirection: 'row',

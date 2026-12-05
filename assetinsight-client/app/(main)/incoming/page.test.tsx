@@ -286,6 +286,33 @@ describe("Incoming", () => {
       expect(screen.queryByText("CV-200")).toBeNull();
     });
 
+    // Owner, 2026-12-05: "add numbering to all tasks in the App and Web".
+    it("numbers the contracts of the tab shown from 1", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        availableItem,
+        claimedItem,
+        sentItem,
+        { ...availableItem, cycleKey: "cycle-500", contractId: "contract-500", contractNo: "CV-500" },
+      ]);
+      renderIncoming();
+
+      const table = await screen.findByRole("table");
+      expect(within(table).getByRole("columnheader", { name: "Number" })).toBeInTheDocument();
+      const rows = within(table).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(3);
+      expect(within(rows[0]).getByRole("img", { name: "1 of 3" })).toHaveTextContent(/^1$/);
+      expect(within(rows[0]).getByText("CV-100")).toBeInTheDocument();
+      expect(within(rows[1]).getByRole("img", { name: "2 of 3" })).toHaveTextContent(/^2$/);
+      expect(within(rows[1]).getByText("CV-200")).toBeInTheDocument();
+      expect(within(rows[2]).getByRole("img", { name: "3 of 3" })).toBeInTheDocument();
+
+      // The Completed tab counts its own rows.
+      fireEvent.click(screen.getByRole("tab", { name: /Completed/ }));
+      await screen.findByText("CV-300");
+      expect(screen.getByRole("img", { name: "1 of 1" })).toHaveTextContent(/^1$/);
+      expect(screen.queryByRole("img", { name: /of 3$/ })).toBeNull();
+    });
+
     it("counts each tab, so the rows on screen are explained", async () => {
       mocks.getIncoming.mockResolvedValue([claimedItem, sentItem]);
       renderIncoming();
@@ -906,6 +933,7 @@ describe("arrival request states", () => {
     expect(row).toHaveTextContent("0563");
     expect(row).toHaveTextContent("825589");
     expect(row).toHaveTextContent("12");
+    expect(within(row).getByRole("img", { name: "1 of 1" })).toHaveTextContent(/^1$/);
     // The heading the owner asked to keep.
     expect(screen.getByText("Assigned contract queue")).toBeInTheDocument();
     mocks.search = "";

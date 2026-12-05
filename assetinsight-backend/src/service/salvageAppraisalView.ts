@@ -57,9 +57,37 @@ export const SALVAGE_UNIT_FIELDS = [
   "repair_estimate_appendix", "value_basis", "actual_cash_value", "replacement_cost", "replacement_cost_references",
   "recommended_reserve", "appraiser_reserve", "salvage_value", "imageUrls", "damage_marks", "cover_image_urls", "assessment", "assessment_inputs",
   "specialty_data", "aiExtractedDetails", "valuation", "comparableItems",
+  "repair_notes", "betterment_rate", "photo_captions", "acv_worksheet", "labour_breakdown", "labour_rate_default",
 ] as const;
 
 export interface Row { label: string; value: string }
+/**
+ * One line of the itemized repair estimate (owner's samples, 2026-12-05):
+ * parts with their part number, quantity, price and betterment; labour with
+ * its hours; other charges (mileage, freight) as miscellaneous.
+ */
+export interface ItemizedLine {
+  number: number; description: string; partNumber: string; quantity: string; price: number | null; total: number | null;
+  betterment: number | null; hours: string; labour: number | null; misc: number | null;
+}
+export interface ItemizedView {
+  lines: ItemizedLine[];
+  showPartNumber: boolean; showBetterment: boolean; showLabour: boolean; showMisc: boolean;
+  bettermentRateText: string;
+  /** The hourly rate when every labour line uses the same one. */
+  labourRate: number | null;
+}
+/** The declining-balance Actual Cash Value worksheet (owner's samples, 2026-12-05). */
+export interface AcvWorksheetView {
+  ageYears: number | null;
+  rows: { name: string; replacementCost: number | null; rateText: string; retained: number | null }[];
+  totalReplacementCost: number | null;
+  totalRetained: number | null;
+  depreciation: number | null;
+  roundedValue: number | null;
+  basisNotes: string;
+  rateSupport: string;
+}
 export interface AppendixView { id: string; letter: string; anchor: string; title: string; kind: "pdf" | "image"; url: string; pageCount: number; note: string }
 export interface UnitView {
   number: number;
@@ -87,6 +115,17 @@ export interface UnitView {
   /** True when the market research ran for this unit (Comparable 1 and the calculations print). */
   researched: boolean;
   photoCount: number;
+  /** The value on the other basis, when known (Replacement Cost beside an ACV opinion, or the reverse). */
+  otherValue: { label: string; amount: number } | null;
+  itemized: ItemizedView | null;
+  repairNotes: string;
+  acvWorksheet: AcvWorksheetView | null;
+  /** One caption per photo, in photo order ("" where none was written). */
+  photoCaptions: string[];
+  /** The photo pages' running header: our file, the insured and the unit. */
+  photoHeader: string;
+  /** The unit's line in the unit schedule. */
+  schedule: { year: string; make: string; model: string; serial: string; limit: string; repairCost: number | null; replacementCost: number | null; acv: number | null };
 }
 export interface SalvageAppraisalView {
   currency: string;
@@ -95,6 +134,11 @@ export interface SalvageAppraisalView {
   reportNumberText: string;
   title: string;
   subject: string;
+  /** The front sheet's first block: report number, appraiser, telephone, email and inspection date. */
+  reportRows: Row[];
+  inspectionDate: string;
+  /** Several units: one line each with year, make, model, serial and values, and the totals. */
+  schedule: { totals: { repairCost: number | null; replacementCost: number | null; acv: number | null } } | null;
   coverLines: string[];
   /** The cover page's own text (2026-11-29 design): every box, worked out once for PDF and Word. */
   cover: {
@@ -134,6 +178,17 @@ const LABELS: Record<Lang, Record<string, string>> = {
     seeAppendix: "See Appendix", photo: "Photo", noPhotos: "No photographs supplied", vehicle: "Vehicle",
     coverEyebrow: "Salvage Valuation", claimNo: "Claim No.", location: "Location", appraiserLabel: "Appraiser",
     coverConfidential: "Confidential — for the named client only",
+    reportDetails: "Report Details", telephone: "Telephone", email: "Email", inspectionDate: "Date of Inspection",
+    unitSchedule: "Unit Schedule", year: "Year", make: "Make", model: "Model", serial: "Serial #", repairCost: "Repair Cost",
+    limit: "Limit of Insurance", itemized: "Itemized Repair Estimate", description: "Description", partNo: "Part #", qty: "Qty",
+    price: "Price", lineTotal: "Total", bettermentPct: "Betterment", hours: "Hours", labour: "Labour", misc: "Misc.",
+    labourRate: "Labour is billed at", perHour: "per hour", bettermentOnParts: "Betterment on parts", notes: "Notes",
+    acvWorksheet: "Actual Cash Value Worksheet", decliningBalance: "Declining-balance calculation", component: "Component",
+    annualRate: "Annual rate", retained: "Retained value", totalBeforeRounding: "Total before rounding", age: "Age",
+    years: "years", totalDepreciation: "Total depreciation", roundedNote: "The final Actual Cash Value is rounded to the nearest 100.",
+    acvMethod: "Each component's replacement cost is multiplied by (1 minus its annual depreciation rate) raised to the power of the unit's age in years.",
+    valuationBasis: "Valuation basis", rateSupport: "Depreciation rate support", inspectionPhotographs: "Inspection Photographs",
+    comparableSales: "Comparable Sales", askingPrice: "Asking Price",
   },
   fr: {
     title: "Rapport d'évaluation de récupération", report: "Rapport", reportSummary: "Sommaire du rapport", assignment: "Mandat",
@@ -149,6 +204,17 @@ const LABELS: Record<Lang, Record<string, string>> = {
     seeAppendix: "Voir l'annexe", photo: "Photo", noPhotos: "Aucune photographie fournie", vehicle: "Véhicule",
     coverEyebrow: "Évaluation de récupération", claimNo: "N° de sinistre", location: "Emplacement", appraiserLabel: "Évaluateur",
     coverConfidential: "Confidentiel — réservé au client désigné",
+    reportDetails: "Détails du rapport", telephone: "Téléphone", email: "Courriel", inspectionDate: "Date de l'inspection",
+    unitSchedule: "Liste des unités", year: "Année", make: "Marque", model: "Modèle", serial: "N° de série", repairCost: "Coût de réparation",
+    limit: "Limite d'assurance", itemized: "Estimation détaillée des réparations", description: "Description", partNo: "N° de pièce", qty: "Qté",
+    price: "Prix", lineTotal: "Total", bettermentPct: "Plus-value", hours: "Heures", labour: "Main-d'œuvre", misc: "Divers",
+    labourRate: "Main-d'œuvre facturée à", perHour: "l'heure", bettermentOnParts: "Plus-value sur les pièces", notes: "Notes",
+    acvWorksheet: "Calcul de la valeur au jour du sinistre", decliningBalance: "Calcul de l'amortissement dégressif", component: "Composant",
+    annualRate: "Taux annuel", retained: "Valeur résiduelle", totalBeforeRounding: "Total avant arrondi", age: "Âge",
+    years: "ans", totalDepreciation: "Amortissement total", roundedNote: "La valeur au jour du sinistre finale est arrondie à la centaine près.",
+    acvMethod: "Le coût de remplacement de chaque composant est multiplié par (1 moins son taux d'amortissement annuel) élevé à la puissance de l'âge de l'unité en années.",
+    valuationBasis: "Base d'évaluation", rateSupport: "Justification des taux d'amortissement", inspectionPhotographs: "Photographies d'inspection",
+    comparableSales: "Ventes comparables", askingPrice: "Prix demandé",
   },
   es: {
     title: "Informe de tasación de salvamento", report: "Informe", reportSummary: "Resumen del informe", assignment: "Encargo",
@@ -164,6 +230,17 @@ const LABELS: Record<Lang, Record<string, string>> = {
     seeAppendix: "Ver el anexo", photo: "Foto", noPhotos: "No se aportaron fotografías", vehicle: "Vehículo",
     coverEyebrow: "Valoración de salvamento", claimNo: "N.º de reclamación", location: "Ubicación", appraiserLabel: "Tasador",
     coverConfidential: "Confidencial — solo para el cliente nombrado",
+    reportDetails: "Datos del informe", telephone: "Teléfono", email: "Correo electrónico", inspectionDate: "Fecha de inspección",
+    unitSchedule: "Lista de unidades", year: "Año", make: "Marca", model: "Modelo", serial: "N.º de serie", repairCost: "Costo de reparación",
+    limit: "Límite del seguro", itemized: "Estimación detallada de reparación", description: "Descripción", partNo: "N.º de pieza", qty: "Cant.",
+    price: "Precio", lineTotal: "Total", bettermentPct: "Mejora", hours: "Horas", labour: "Mano de obra", misc: "Varios",
+    labourRate: "Mano de obra facturada a", perHour: "por hora", bettermentOnParts: "Mejora sobre las piezas", notes: "Notas",
+    acvWorksheet: "Cálculo del valor real en efectivo", decliningBalance: "Cálculo de saldo decreciente", component: "Componente",
+    annualRate: "Tasa anual", retained: "Valor retenido", totalBeforeRounding: "Total antes de redondear", age: "Antigüedad",
+    years: "años", totalDepreciation: "Depreciación total", roundedNote: "El valor real en efectivo final se redondea a la centena más cercana.",
+    acvMethod: "El costo de reposición de cada componente se multiplica por (1 menos su tasa de depreciación anual) elevado a la antigüedad de la unidad en años.",
+    valuationBasis: "Base de valoración", rateSupport: "Justificación de las tasas de depreciación", inspectionPhotographs: "Fotografías de inspección",
+    comparableSales: "Ventas comparables", askingPrice: "Precio solicitado",
   },
 };
 
@@ -211,6 +288,74 @@ export function salvageCoverIndexes(unit: any): number[] {
     ? unit.cover_image_urls.map((url: string) => imageUrls.indexOf(url)).filter((index: number) => index >= 0)
     : [];
   return [...new Set([...preferred, ...imageUrls.map((_url, index) => index)])].slice(0, 3);
+}
+
+const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const percentText = (rate: number) => `${Number.isInteger(rate) ? rate : rate.toFixed(2).replace(/0$/, "")}%`;
+
+/**
+ * The declining-balance worksheet: each component's replacement cost times
+ * (1 - annual rate) to the power of the unit's age, totalled and rounded to
+ * the nearest 100 (owner's sample, file 95229). Null without components.
+ */
+export function buildSalvageAcvWorksheet(raw: unknown): AcvWorksheetView | null {
+  const sheet = object(raw);
+  const components = list(sheet.components)
+    .map((c: any) => ({ name: text(c?.name), replacementCost: money(c?.replacement_cost), rate: money(c?.annual_rate) }))
+    .filter((c) => c.name || c.replacementCost !== null);
+  if (!components.length) return null;
+  const age = money(sheet.age_years);
+  const rows = components.map((c) => ({
+    name: c.name || "—",
+    replacementCost: c.replacementCost,
+    rateText: c.rate === null ? "—" : percentText(c.rate),
+    retained: c.replacementCost !== null && c.rate !== null && age !== null ? round2(c.replacementCost * (1 - c.rate / 100) ** age) : null,
+  }));
+  const totalReplacementCost = sum(rows.map((r) => r.replacementCost));
+  const totalRetained = rows.every((r) => r.retained !== null) ? round2(sum(rows.map((r) => r.retained)) ?? 0) : null;
+  return {
+    ageYears: age, rows, totalReplacementCost, totalRetained,
+    depreciation: totalRetained !== null && totalReplacementCost !== null ? round2(totalReplacementCost - totalRetained) : null,
+    roundedValue: totalRetained === null ? null : Math.round(totalRetained / 100) * 100,
+    basisNotes: text(sheet.basis_notes), rateSupport: text(sheet.rate_support),
+  };
+}
+
+/**
+ * The itemized repair estimate (owner's samples, files 95141 and 95596):
+ * researched units list the assessment's parts, labour and charges; others
+ * the parts and labour typed in the preview. Betterment applies the unit's
+ * rate to each part. Null when the unit has no lines.
+ */
+function buildItemized(unit: Json, researched: boolean, repairs: Json, bettermentRate: number | null): ItemizedView | null {
+  const parts = (researched
+    ? list(repairs.parts).map((p: any) => ({ description: text(p.description), partNumber: first(p.partNumber, p.part_number, p.sku), quantity: money(p.quantity), price: money(p.unitPrice), total: money(p.total) }))
+    : list(unit.repair_items).map((p: any) => ({ description: text(p.name), partNumber: first(p.sku, p.part_number), quantity: money(p.quantity), price: money(p.unit_price), total: money(p.line_total) })))
+    .filter((p) => p.description || p.total);
+  const labour = (researched
+    ? list(repairs.labour).map((l: any) => ({ description: text(l.description), hours: money(l.hours), rate: money(l.rate), total: money(l.total) }))
+    : list(unit.labour_breakdown).map((l: any) => ({ description: text(l.task), hours: money(l.hours), rate: money(l.rate_per_hour), total: money(l.line_total) })))
+    .filter((l) => l.description || l.total);
+  const charges = (researched ? list(repairs.charges).map((c: any) => ({ description: text(c.description), amount: money(c.amount) })) : [])
+    .filter((c) => c.description || c.amount);
+  if (!parts.length && !labour.length && !charges.length) return null;
+  const blank = { partNumber: "", quantity: "", price: null, total: null, betterment: null, hours: "", labour: null, misc: null };
+  const lines: ItemizedLine[] = [
+    ...parts.map((p) => ({ ...blank, description: p.description || "—", partNumber: p.partNumber, quantity: p.quantity === null ? "" : String(p.quantity),
+      price: p.price, total: p.total, betterment: bettermentRate !== null && p.total !== null ? round2(p.total * bettermentRate / 100) : null })),
+    ...labour.map((l) => ({ ...blank, description: l.description || "—", hours: l.hours === null ? "" : String(l.hours), labour: l.total })),
+    ...charges.map((c) => ({ ...blank, description: c.description || "—", misc: c.amount })),
+  ].map((line, index) => ({ ...line, number: index + 1 }));
+  const rates = [...new Set(labour.map((l) => l.rate).filter((rate): rate is number => rate !== null && rate > 0))];
+  return {
+    lines,
+    showPartNumber: lines.some((line) => line.partNumber),
+    showBetterment: bettermentRate !== null && parts.length > 0,
+    showLabour: labour.length > 0,
+    showMisc: charges.length > 0,
+    bettermentRateText: bettermentRate === null ? "" : percentText(bettermentRate),
+    labourRate: rates.length === 1 ? rates[0] : null,
+  };
 }
 
 function repairableOf(value: unknown): "yes" | "no" | "tbd" {
@@ -265,7 +410,13 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   const parts = researched ? sum(list(repairs.parts).map((p: any) => money(p.total))) : money(summary.parts) ?? money(legacy.parts_subtotal ?? legacy.parts);
   const labour = researched ? sum(list(repairs.labour).map((l: any) => money(l.total))) : money(summary.labour) ?? money(legacy.labour_total ?? legacy.labour);
   const charges = researched ? sum(list(repairs.charges).map((c: any) => money(c.amount))) : null;
-  const betterment = typed("betterment", "less_betterment");
+  // A betterment rate applies to each itemized part; a betterment amount the
+  // appraiser typed still wins.
+  const rate = money(unit.betterment_rate);
+  const bettermentRate = rate !== null && rate >= 0 && rate <= 100 ? rate : null;
+  const itemized = buildItemized(unit, researched, repairs, bettermentRate);
+  const lineBetterment = itemized?.showBetterment ? sum(itemized.lines.map((line) => line.betterment)) : null;
+  const betterment = money(summary.betterment) ?? lineBetterment ?? typed("betterment", "less_betterment");
   const shop = typed("shop_supplies", "shop_supplies");
   const misc = sum([typed("miscellaneous", "miscellaneous"), charges]);
   const taxes = typed("taxes", "taxes");
@@ -294,7 +445,12 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   const entered = (value: unknown) => { const amount = money(value); return amount !== null && amount > 0 ? amount : null; };
   const explicitAmount = (key: string, fallback: number | null) => index > 0 && Object.prototype.hasOwnProperty.call(unit, key)
     ? money(unit[key]) : entered(unit[key]) ?? fallback;
-  const valueAmount = valueBasis === "replacement" ? explicitAmount("replacement_cost", null) : explicitAmount("actual_cash_value", preLoss);
+  // The worksheet stands in only where no value was entered or researched.
+  const acvWorksheet = buildSalvageAcvWorksheet(unit.acv_worksheet);
+  const acvAmount = explicitAmount("actual_cash_value", preLoss) ?? acvWorksheet?.roundedValue ?? null;
+  const replacementAmount = explicitAmount("replacement_cost", null) ?? acvWorksheet?.totalReplacementCost ?? null;
+  const valueAmount = valueBasis === "replacement" ? replacementAmount : acvAmount;
+  const otherAmount = valueBasis === "replacement" ? acvAmount : replacementAmount;
   const valueNote = valueAmount === null ? L.notEstablished : "";
   const sources = [...new Set(market.comparables.map((c) => c.source).filter(Boolean))];
   const references = first(unit.replacement_cost_references,
@@ -316,6 +472,16 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
     reserve, reserveText: reserve === null ? L.notEstablished : "",
     salvage, salvageText: salvage === null ? first(unit.salvage_value, "N/A") : "",
     market, researched, photoCount,
+    otherValue: otherAmount !== null && otherAmount > 0 ? { label: valueBasis === "replacement" ? L.acv : L.replacement, amount: otherAmount } : null,
+    itemized,
+    repairNotes: first(unit.repair_notes),
+    acvWorksheet,
+    photoCaptions: list(unit.photo_captions).map(text),
+    photoHeader: [first(unit.file_number), first(unit.insured_name), name || unitLabel].filter(Boolean).join(" · "),
+    schedule: {
+      year: first(unit.year), make: first(unit.make), model: first(unit.item_model), serial: first(unit.vin, unit.serial_number),
+      limit: first(unit.limit_of_insurance), repairCost: repairTotal, replacementCost: replacementAmount, acv: acvAmount,
+    },
   };
 }
 
@@ -350,6 +516,25 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
     email: first(profile.email, report.appraiser_email),
     company: SALVAGE_REPORT_BRAND.name,
   };
+
+  // The front sheet's first block, as the company's reports open (owner's
+  // samples, 2026-12-05): the report's number, who appraised and how to reach
+  // them, and when the inspection took place.
+  const inspectionDate = dateText(report.inspection_date, lang);
+  const reportRows: Row[] = [
+    { label: L.report, value: NUMBER_WORDS[reportNumber] || String(reportNumber) },
+    { label: L.appraiserLabel, value: [appraiser.name, appraiser.designation].filter(Boolean).join(", ") },
+    { label: L.telephone, value: appraiser.phone },
+    { label: L.email, value: appraiser.email },
+    { label: L.inspectionDate, value: inspectionDate },
+  ].filter((row) => row.value);
+  const schedule = units.length > 1 ? {
+    totals: {
+      repairCost: sum(units.map((u) => u.schedule.repairCost)),
+      replacementCost: sum(units.map((u) => u.schedule.replacementCost)),
+      acv: sum(units.map((u) => u.schedule.acv)),
+    },
+  } : null;
 
   const assignmentRows: Row[] = [
     { label: "Insurer", value: first(report.company_name) },
@@ -428,6 +613,7 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
     reportNumberText: `${L.report} ${NUMBER_WORDS[reportNumber] || reportNumber}`,
     title: L.title,
     subject: units.length === 1 ? units[0].name : `${units.length} ${L.units_count}`,
+    reportRows, inspectionDate, schedule,
     coverLines: units.length > 1 ? coverLines : [],
     cover,
     assignmentRows,

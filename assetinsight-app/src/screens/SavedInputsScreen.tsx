@@ -13,6 +13,7 @@ import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppTheme, type AppThemeColors } from '../context/ThemeContext';
 import api from '../services/api';
+import ListNumberBadge from '../components/ListNumberBadge';
 
 interface SavedInput {
   _id: string;
@@ -165,7 +166,7 @@ export default function SavedInputsScreen({
           </View>
         ) : (
           <View style={styles.list}>
-            {savedInputs.map((item) => {
+            {savedInputs.map((item, index) => {
               const isRealEstate = item.formType === 'realEstate';
               const itemColor = isRealEstate ? colors.success : colors.accent;
               return (
@@ -175,8 +176,12 @@ export default function SavedInputsScreen({
                   onPress={() => onLoadSavedInput?.(item)}
                   activeOpacity={0.76}>
                   <View style={[styles.cardAccent, { backgroundColor: itemColor }]} />
-                  <View style={[styles.cardIcon, { backgroundColor: isRealEstate ? colors.successSoft : colors.accentSoft }]}>
-                    <Feather name={isRealEstate ? 'home' : 'package'} size={19} color={itemColor} />
+                  {/* The saved input's number in the list, on the icon's corner (owner, 2026-12-05). */}
+                  <View>
+                    <View style={[styles.cardIcon, { backgroundColor: isRealEstate ? colors.successSoft : colors.accentSoft }]}>
+                      <Feather name={isRealEstate ? 'home' : 'package'} size={19} color={itemColor} />
+                    </View>
+                    <ListNumberBadge index={index} total={savedInputs.length} style={styles.cardIconNumber} />
                   </View>
                   <View style={styles.cardCopy}>
                     <View style={styles.cardMetaRow}>
@@ -288,6 +293,7 @@ const createStyles = (colors: AppThemeColors) =>
     },
     cardAccent: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
     cardIcon: { width: 48, height: 48, borderRadius: 9, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+    cardIconNumber: { position: 'absolute', top: -8, left: -8, borderWidth: 2, borderColor: colors.surface },
     cardCopy: { flex: 1, minWidth: 0 },
     cardMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
     typeLabel: { fontSize: 7.5, fontWeight: '900', letterSpacing: 0.65 },

@@ -27,6 +27,8 @@ export const SALVAGE_EDITABLE_FIELDS = [
   "repair_facility_comments", "actual_cash_value", "replacement_cost", "recommended_reserve",
   "repair_items", "labour_breakdown", "labour_rate_default", "repair_estimate", "procurement_notes",
   "assumptions", "safety_concerns", "priority_level", "specialty_data", "valuation", "assessment_inputs", "report_context",
+  // Unit 1's "References" line under its value (owner, 2026-12-05: every section editable in the preview).
+  "replacement_cost_references",
   // Loops drawn around damage on photos; editable in the preview (utils/salvageDamageMarks.ts).
   "damage_marks",
   // The full MCD Appraisals report (owner, 2026-11-01; service/salvageAppraisalFields.ts):

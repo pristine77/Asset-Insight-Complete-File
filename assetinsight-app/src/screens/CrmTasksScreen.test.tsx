@@ -1,9 +1,13 @@
 import React from 'react';
 import { Alert } from 'react-native';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { fireEvent, render as nativeRender, screen } from '@testing-library/react-native';
 import CrmTasksScreen from './CrmTasksScreen';
 import CrmOutlookCalendarScreen from './CrmOutlookCalendarScreen';
 import crmTaskApi, { type CrmTaskItem } from '../services/crmService';
+import { ThemeProvider } from '../context/ThemeContext';
+
+// Inside the app's ThemeProvider, as in App.tsx: the task cards' number badge reads the theme.
+const render = (element: React.ReactElement) => nativeRender(<ThemeProvider>{element}</ThemeProvider>);
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null, FontAwesome: () => null, MaterialCommunityIcons: () => null }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -22,6 +26,10 @@ jest.mock('@react-native-community/datetimepicker', () => {
       }, `${mode} picker`),
   };
 });
+// The app theme keeps its light/dark choice in AsyncStorage.
+jest.mock('@react-native-async-storage/async-storage', () =>
+  jest.requireActual('@react-native-async-storage/async-storage/jest/async-storage-mock')
+);
 jest.mock('expo-localization', () => ({ getCalendars: () => [{ timeZone: 'America/Regina' }] }));
 jest.mock('expo-document-picker', () => ({}));
 jest.mock('expo-image-picker', () => ({}));

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { BarChart3, RefreshCw, Search, Users } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import ListNumber from "@/components/ui/ListNumber";
 import { ProposalValuationService } from "@/services/proposalValuation";
 import ProposalValuationExcelButton from "./ProposalValuationExcelButton";
 import type { ProposalValuationListItem } from "./types";
@@ -102,7 +103,7 @@ export default function ProposalValuationList() {
         </div>
       ) : filtered.length ? (
         <div className="grid gap-2">
-          {filtered.map((item) => (
+          {filtered.map((item, index) => (
             <article
               key={item.reportId}
               className="app-surface group flex min-w-0 flex-col gap-3 p-4 transition-colors hover:border-[var(--app-accent)] sm:flex-row sm:items-center"
@@ -111,6 +112,8 @@ export default function ProposalValuationList() {
                 href={`/proposal-valuations/${encodeURIComponent(item.reportId)}`}
                 className="flex min-w-0 flex-1 items-center gap-3 rounded outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent-ring)]"
               >
+                {/* 1..n after the search (owner, 2026-12-05). */}
+                <ListNumber value={index + 1} total={filtered.length} />
                 <span className="grid size-10 shrink-0 place-items-center rounded-md bg-[var(--app-accent-soft)] text-[var(--app-accent)]">
                   <BarChart3 className="size-5" />
                 </span>
@@ -128,7 +131,8 @@ export default function ProposalValuationList() {
                   Open PV
                 </span>
               </Link>
-              <div className="flex shrink-0 items-center justify-between gap-2 pl-[52px] sm:justify-end sm:pl-0">
+              {/* Indented past the number (26px + gap), so a 320px phone keeps its room. */}
+              <div className="flex shrink-0 items-center justify-between gap-2 pl-[38px] sm:justify-end sm:pl-0">
                 <span className="flex items-center gap-2 text-xs font-semibold">
                   <span className="app-chip capitalize">{item.role}</span>
                   <span className="inline-flex items-center gap-1 text-[var(--app-text-muted)]">

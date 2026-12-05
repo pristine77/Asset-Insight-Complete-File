@@ -17,6 +17,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import KeyboardSafeViewport from "../components/KeyboardSafeViewport";
 import HeaderBellButton from "../components/HeaderBellButton";
+import ListNumberBadge from "../components/ListNumberBadge";
 import { useAppTheme, type AppThemeColors } from "../context/ThemeContext";
 import assignedApprovalService, {
   type AssignedApproval,
@@ -113,15 +114,18 @@ export default function AssignedApprovalsScreen({
     }
   };
 
-  const renderItem = ({ item }: { item: AssignedApproval }) => {
+  const renderItem = ({ item, index }: { item: AssignedApproval; index: number }) => {
     const reportType = item.reportType === "Salvage" ? "Salvage" : item.isRealEstateReport ? "RealEstate" : "Asset";
     const canEdit = item.isAssetReport || item.isRealEstateReport || item.reportType === "Salvage";
     const busy = busyId === item._id;
     return (
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <View style={styles.typeBadge}>
-            <Text style={styles.typeBadgeText}>{item.reportType}</Text>
+          <View style={styles.cardHeaderStart}>
+            <ListNumberBadge index={index} total={items.length} />
+            <View style={styles.typeBadge}>
+              <Text style={styles.typeBadgeText}>{item.reportType}</Text>
+            </View>
           </View>
           <Text style={styles.pendingText}>Pending</Text>
         </View>
@@ -352,6 +356,7 @@ const createStyles = (colors: AppThemeColors) => StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 10,
   },
+  cardHeaderStart: { flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 },
   typeBadge: {
     backgroundColor: colors.infoSoft,
     borderRadius: 7,

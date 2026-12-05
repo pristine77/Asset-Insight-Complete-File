@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { Camera, CheckCircle2, Clock3, Inbox, RefreshCw } from "lucide-react";
 import type { ArrivalPhotoRequest, CompletedArrivalPhotoRequest } from "@/services/auctioneer";
+import { ListNumberCell, ListNumberHeader } from "@/components/ui/ListNumber";
 import styles from "./Incoming.module.css";
 
 /**
@@ -53,6 +54,7 @@ export default function ArrivalPhotoRequests({
       <table className="app-table app-table--responsive">
         <thead>
           <tr>
+            <ListNumberHeader />
             <th>Lot</th>
             <th>Description</th>
             <th>Contract</th>
@@ -63,8 +65,9 @@ export default function ArrivalPhotoRequests({
           </tr>
         </thead>
         <tbody>
-          {requests.map((request) => (
+          {requests.map((request, index) => (
             <tr key={request.requestId} data-testid="arrival-photo-request">
+              <ListNumberCell value={index + 1} total={requests.length} />
               <td data-label="Lot">
                 <span className={styles.lotChip}>{request.lotNumber || "—"}</span>
                 {request.officeOnlyPhotoCount > 0 ? (
@@ -150,6 +153,7 @@ export function CompletedArrivalPhotos({
       <table className="app-table app-table--responsive">
         <thead>
           <tr>
+            <ListNumberHeader />
             <th>Lot</th>
             <th>Description</th>
             <th>Contract</th>
@@ -160,8 +164,9 @@ export function CompletedArrivalPhotos({
           </tr>
         </thead>
         <tbody>
-          {requests.map((request) => (
+          {requests.map((request, index) => (
             <tr key={request.requestId} data-testid="completed-arrival-photo-request">
+              <ListNumberCell value={index + 1} total={requests.length} />
               <td data-label="Lot"><span className={styles.lotChip}>{request.lotNumber || "—"}</span></td>
               <td data-label="Description" title={request.description || undefined}>
                 {request.description || [request.year, request.make, request.model].filter(Boolean).join(" ") || "—"}

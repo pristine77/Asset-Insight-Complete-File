@@ -4,6 +4,7 @@ import { LockOpen, RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import Loading from "@/components/common/Loading";
+import ListNumber from "@/components/ui/ListNumber";
 import { useAuthContext } from "@/context/AuthContext";
 import { ReportsService, type AssignedRelease } from "@/services/reports";
 
@@ -167,13 +168,15 @@ export default function AssignedReleasesPage() {
             <span className="text-right">Action</span>
           </div>
           <ul className="divide-y divide-[var(--app-border)]">
-            {items.map((item) => (
+            {items.map((item, index) => (
               <li
                 key={item._id}
                 className="grid gap-4 px-4 py-4 md:grid-cols-[minmax(260px,1fr)_180px_160px] md:items-center md:px-5"
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
+                    {/* 1..n (owner, 2026-12-05). */}
+                    <ListNumber value={index + 1} total={items.length} />
                     <span className="rounded-md bg-[var(--app-accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--app-accent)]">
                       {item.reportType}
                     </span>

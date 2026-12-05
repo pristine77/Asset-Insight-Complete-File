@@ -2,7 +2,7 @@ import React from 'react';
 import { Alert, AppState } from 'react-native';
 import { act, fireEvent, render as renderNative, screen } from '@testing-library/react-native';
 import SalvagePreviewScreen from './SalvagePreviewScreen';
-import salvageService, { type SalvageReport } from '../services/salvageService';
+import salvageService, { salvageEditableData, type SalvageReport } from '../services/salvageService';
 import { downloadApprovedReportFile } from '../services/reportDownloadTransport';
 import assignedApprovalService from '../services/assignedApprovalService';
 import NetInfo from '@react-native-community/netinfo';
@@ -150,6 +150,33 @@ it('edits saved preview data then submits only after saving with the returned re
   );
   expect(screen.getByText('Generating report files')).toBeTruthy();
   expect(screen.queryByLabelText('Vin')).toBeNull();
+});
+
+// Owner, 2026-12-05: "user can edit every section / money values of report in preview".
+it('edits the inspection date, betterment, estimate notes, taxes and photo captions', async () => {
+  await render(<SalvagePreviewScreen reportId="report-1" onBack={jest.fn()} />);
+  await fireEvent.press(screen.getByText('Report & contacts'));
+  await fireEvent.changeText(screen.getByLabelText('Date of Inspection (YYYY-MM-DD)'), '2026-11-24');
+  await fireEvent.press(screen.getByText('Values & repair notes'));
+  await fireEvent.changeText(screen.getByLabelText('Betterment on Parts (%)'), '6');
+  await fireEvent.changeText(screen.getByLabelText('Estimate Notes'), 'PST does not apply.');
+  await fireEvent.press(screen.getByText('Shop supplies, miscellaneous & taxes'));
+  await fireEvent.changeText(screen.getByLabelText('Repair estimate Taxes'), '42');
+  await fireEvent.press(screen.getByText('Photo captions'));
+  await fireEvent.changeText(screen.getByLabelText('Caption for photo 1'), 'Front bumper.');
+  await fireEvent.press(screen.getByText('Save changes'));
+  expect(salvageService.savePreview).toHaveBeenCalledWith('report-1', expect.objectContaining({
+    inspection_date: '2026-11-24', betterment_rate: '6', repair_notes: 'PST does not apply.',
+    repair_estimate: { taxes: '42' }, photo_captions: ['Front bumper.'],
+  }), 2);
+  expect(salvageService.submit).not.toHaveBeenCalled();
+});
+
+it('sends the report parts the preview edits and nothing server-owned', () => {
+  expect(salvageEditableData({ inspection_date: '2026-11-24', betterment_rate: 6, repair_notes: 'PST n/a', photo_captions: ['Plate'],
+    replacement_cost_references: 'Dealers', imageUrls: ['https://assetinsight.pro/x.jpg'] })).toEqual({
+    inspection_date: '2026-11-24', betterment_rate: 6, repair_notes: 'PST n/a', photo_captions: ['Plate'], replacement_cost_references: 'Dealers',
+  });
 });
 
 it('saves photo-derived vehicle overrides before submitting and leaves evidence and photos unchanged', async () => {

@@ -47,6 +47,7 @@ import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import CrmModalFrame, { crmTouchTarget } from '../components/crm/CrmModalFrame';
 import CrmFollowUpPicker from '../components/crm/CrmFollowUpPicker';
+import ListNumberBadge from '../components/ListNumberBadge';
 import {
   deviceTimeZone,
   followUpChange,
@@ -2406,7 +2407,7 @@ const CrmTasksScreen = ({
           </View>
         ) : (
           <View style={styles.taskList}>
-            {visibleTasks.map((task) => {
+            {visibleTasks.map((task, taskIndex) => {
               const badge = getStatusBadge(task.status);
               const socialLinks = parseSocialLinks(task.contactSocials);
               const callOptionCount = buildCallOptions(task).length;
@@ -2428,6 +2429,8 @@ const CrmTasksScreen = ({
                     isVeryCompact && styles.taskCardVeryCompact,
                   ]}>
                   <View style={[styles.taskHeaderRow, isCompact && styles.taskHeaderRowCompact]}>
+                    {/* The task's number in the list (owner, 2026-12-05). */}
+                    <ListNumberBadge index={taskIndex} total={visibleTasks.length} />
                     <View style={styles.taskHeaderInfo}>
                       <Text
                         style={[

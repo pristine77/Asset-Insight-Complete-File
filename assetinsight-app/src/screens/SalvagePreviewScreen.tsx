@@ -48,6 +48,7 @@ const sections = [
       'claim_number',
       'policy_number',
       'date_of_loss',
+      'inspection_date',
       'reported_loss_type',
       'next_report_due',
       'appraiser_name',
@@ -86,6 +87,8 @@ const sections = [
       'replacement_cost',
       'recommended_reserve',
       'labour_rate_default',
+      'betterment_rate',
+      'repair_notes',
       'replacement_cost_references',
       'procurement_notes',
       'assumptions',
@@ -94,14 +97,39 @@ const sections = [
     ],
   ],
 ] as const;
+// Names the report itself uses, where the field name alone would be unclear.
+const LABELS: Record<string, string> = {
+  inspection_date: 'Date of Inspection (YYYY-MM-DD)',
+  betterment_rate: 'Betterment on Parts (%)',
+  repair_notes: 'Estimate Notes',
+};
 const label = (key: string) =>
-  key.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+  LABELS[key] || key.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+/*
+  The boxes the server needs to save and print the report (owner, 2026-12-05:
+  "any text box needed to prepare a report with no error is mandatory"). They
+  carry a red mark and Save names any left empty; every other box may be blank.
+*/
+const REQUIRED_FIELDS = [
+  'file_number', 'claim_number', 'policy_number', 'report_date', 'date_received', 'next_report_due', 'insured_name',
+  'appraiser_name', 'appraiser_phone', 'appraiser_email', 'adjuster_name', 'company_name', 'company_address', 'appraiser_comments',
+] as const;
+const REQUIRED_KEYS = new Set<string>(REQUIRED_FIELDS);
+/** Required boxes sent blank; one the screen does not send keeps its saved value on the server. */
+const blankRequired = (data: Record<string, unknown>, key: string) =>
+  Object.prototype.hasOwnProperty.call(data, key) && !text(data[key]).trim();
+export const missingSalvagePreviewFields = (data: Record<string, unknown>) =>
+  REQUIRED_FIELDS.filter((key) => blankRequired(data, key));
 const text = (value: unknown) => (value == null ? '' : String(value));
 const numericFields = new Set([
   'actual_cash_value',
   'replacement_cost',
   'recommended_reserve',
   'labour_rate_default',
+  'betterment_rate',
+  'shop_supplies',
+  'miscellaneous',
+  'taxes',
   'quantity',
   'unit_price',
   'hours',
@@ -122,6 +150,8 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
   const [previewOpen, setPreviewOpen] = useState(readOnly);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState('');
+  // After a Save stopped for empty required boxes, each says "Required" until filled.
+  const [showMissing, setShowMissing] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [openSection, setOpenSection] = useState('Vehicle & condition');
   const [downloadKey, setDownloadKey] = useState('');
@@ -234,6 +264,15 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
   };
   const handleSave = async (submit: boolean) => {
     if (!report || actionRef.current || generating || conflict || readOnly) return;
+    if (dirty) {
+      const missing = missingSalvagePreviewFields(data);
+      if (missing.length) {
+        setShowMissing(true);
+        setOpenSection(sections.find(([, keys]) => (keys as readonly string[]).includes(missing[0]))?.[0] || openSection);
+        setError(`Fill the required ${missing.length === 1 ? 'box' : 'boxes'} before saving: ${missing.map(label).join(', ')}.`);
+        return;
+      }
+    }
     actionRef.current = true;
     setBusy(true);
     setError('');
@@ -397,12 +436,21 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
   const canOpenPreview = !!report && !generating && (report.preview_available ?? (report.status !== 'error' && report.status !== 'cancelled' && Object.keys(data).length > 0));
   const editable = previewOpen && !readOnly && !generating && !busy && !stopping && !conflict && (report?.status !== 'error' || report.preview_available === true);
   const assessment = isSalvageAssessmentV2(data.assessment) ? data.assessment : null;
-  const field = (key: string, value: unknown, change: (value: string) => void, prefix = '') => (
+  const photos: string[] = report?.imageUrls || data.imageUrls || [];
+  const captions: unknown[] = Array.isArray(data.photo_captions) ? data.photo_captions : [];
+  const field =(key: string, value: unknown, change: (value: string) => void, prefix = '') => {
+    const required = !prefix && REQUIRED_KEYS.has(key);
+    const missing = required && showMissing && blankRequired(data, key);
+    return (
     <View key={key} style={styles.field}>
-      <Text style={styles.label}>{label(key)}</Text>
+      <Text style={styles.label}>
+        {label(key)}
+        {required ? <Text style={styles.requiredMark}> *</Text> : null}
+      </Text>
       <TextInput
         accessibilityLabel={`${prefix}${label(key)}`}
-        style={styles.input}
+        accessibilityHint={required ? 'Required' : undefined}
+        style={[styles.input, missing && styles.inputMissing]}
         value={text(value)}
         onChangeText={change}
         editable={editable}
@@ -412,8 +460,10 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
         }
         multiline={!numericFields.has(key) && typeof value !== 'number'}
       />
+      {missing ? <Text style={styles.requiredNote}>Required</Text> : null}
     </View>
-  );
+    );
+  };
   const rowFields = (key: 'repair_items' | 'labour_breakdown', keys: string[]) => {
     const rows: SalvageSnapshot[] = Array.isArray(data[key]) ? data[key] : [];
     return (
@@ -534,7 +584,7 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                         horizontal
                         showsHorizontalScrollIndicator={false}
                         style={styles.photos}>
-                        {(report.imageUrls || data.imageUrls || []).map(
+                        {photos.map(
                           (uri: string, index: number) => (
                             <Image
                               key={`${uri}-${index}`}
@@ -573,20 +623,55 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                             <Text style={styles.link}>{openSection === title ? '−' : '+'}</Text>
                           </TouchableOpacity>
                           {openSection === title &&
-                            keys.filter((key) => !assessment || (!numericFields.has(key) && key !== 'currency')).map((key) => field(key, data[key], (value) => update(key, value)))}
+                            // Research sets the amounts; the betterment rate stays the appraiser's.
+                            keys.filter((key) => !assessment || ((!numericFields.has(key) || key === 'betterment_rate') && key !== 'currency')).map((key) => field(key, data[key], (value) => update(key, value)))}
+                          {openSection === title && title === 'Values & repair notes' && Array.isArray(data.acv_worksheet?.components) && data.acv_worksheet.components.length > 0 && (
+                            <Text style={styles.muted}>This report has an Actual Cash Value worksheet. Edit it in the report preview on the website.</Text>
+                          )}
                         </View>
                       ))}
-                      {!assessment && (['repair_items', 'labour_breakdown', 'valuation'] as const).map((key) => (
+                      {photos.length > 0 && (
+                        <View style={styles.panel}>
+                          <TouchableOpacity
+                            style={styles.sectionButton}
+                            onPress={() => setOpenSection(openSection === 'photo_captions' ? '' : 'photo_captions')}
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: openSection === 'photo_captions' }}>
+                            <Text style={styles.heading}>Photo captions</Text>
+                            <Text style={styles.link}>{openSection === 'photo_captions' ? '−' : '+'}</Text>
+                          </TouchableOpacity>
+                          {/* Each photo's caption prints under it in the report (owner's samples, 2026-12-05). */}
+                          {openSection === 'photo_captions' && photos.map((uri, index) => (
+                            <View key={`${uri}-${index}`} style={styles.captionRow}>
+                              <Image source={{ uri }} style={styles.captionPhoto} accessibilityLabel={`Photo ${index + 1}`} />
+                              <TextInput
+                                accessibilityLabel={`Caption for photo ${index + 1}`}
+                                placeholder={`Photo ${index + 1} caption`}
+                                placeholderTextColor={colors.textMuted}
+                                style={[styles.input, styles.captionInput]}
+                                value={text(captions[index])}
+                                maxLength={300}
+                                editable={editable}
+                                onChangeText={(value) => update('photo_captions', photos.map((_, i) => (i === index ? value : text(captions[i]))))}
+                              />
+                            </View>
+                          ))}
+                        </View>
+                      )}
+                      {!assessment && (['repair_items', 'labour_breakdown', 'repair_estimate', 'valuation'] as const).map((key) => (
                         <View key={key} style={styles.panel}>
                           <TouchableOpacity
                             style={styles.sectionButton}
                             onPress={() => setOpenSection(openSection === key ? '' : key)}
                             accessibilityRole="button"
                             accessibilityState={{ expanded: openSection === key }}>
-                            <Text style={styles.heading}>{label(key)}</Text>
+                            <Text style={styles.heading}>{key === 'repair_estimate' ? 'Shop supplies, miscellaneous & taxes' : label(key)}</Text>
                             <Text style={styles.link}>{openSection === key ? '−' : '+'}</Text>
                           </TouchableOpacity>
-                          {openSection === key &&
+                          {openSection === key && key === 'repair_estimate' &&
+                            (['shop_supplies', 'miscellaneous', 'taxes'] as const).map((name) =>
+                              field(name, data.repair_estimate?.[name], (value) => update('repair_estimate', { ...data.repair_estimate, [name]: value }), 'Repair estimate '))}
+                          {openSection === key && key !== 'repair_estimate' &&
                             (key === 'repair_items'
                               ? rowFields(key, [
                                   'name',
@@ -731,6 +816,10 @@ const createStyles = (c: AppThemeColors) =>
       padding: 10,
       textAlignVertical: 'top',
     },
+    // Boxes the report needs (owner, 2026-12-05).
+    requiredMark: { color: c.danger, fontWeight: '700' },
+    requiredNote: { marginTop: 4, color: c.danger, fontSize: 12, fontWeight: '600' },
+    inputMissing: { borderColor: c.danger, borderWidth: 1.5 },
     warning: { backgroundColor: c.warningSoft, color: c.text, padding: 12, borderRadius: 6 },
     danger: { color: c.danger },
     link: { color: c.accent, fontWeight: '600' },
@@ -744,6 +833,9 @@ const createStyles = (c: AppThemeColors) =>
     },
     photos: { flexGrow: 0 },
     photo: { width: 100, height: 90, borderRadius: 6, marginRight: 6 },
+    captionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
+    captionPhoto: { width: 64, height: 56, borderRadius: 6 },
+    captionInput: { flex: 1 },
     footer: {
       flexDirection: 'row',
       gap: 8,

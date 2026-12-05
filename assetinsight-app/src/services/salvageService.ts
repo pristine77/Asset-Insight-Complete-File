@@ -123,6 +123,8 @@ const EDITABLE_FIELDS = [
   'item_condition', 'damage_description', 'inspection_comments', 'is_repairable',
   'repair_facility', 'repair_facility_comments', 'actual_cash_value', 'replacement_cost',
   'recommended_reserve', 'repair_estimate', 'assessment_inputs', 'report_context',
+  // Report parts the preview edits (owner, 2026-12-05: "user can edit every section / money values").
+  'replacement_cost_references', 'inspection_date', 'repair_notes', 'betterment_rate', 'photo_captions',
 ] as const;
 
 export function salvageEditableData(data: SalvageSnapshot): SalvageSnapshot {

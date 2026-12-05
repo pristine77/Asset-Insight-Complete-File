@@ -105,3 +105,18 @@ it('validates blank notes and allows cancellation without a report mutation', as
   expect(assignedApprovalService.reject).not.toHaveBeenCalled();
   expect(assignedApprovalService.approve).not.toHaveBeenCalled();
 });
+
+// Owner, 2026-12-05: "add numbering to all tasks in the App and Web".
+it('numbers each assigned approval from 1', async () => {
+  jest.mocked(assignedApprovalService.getAssignedApprovals).mockResolvedValue({
+    items: [
+      { _id: 'report-1', reportType: 'Asset', filename: 'Assigned asset', isAssetReport: true },
+      { _id: 'report-2', reportType: 'Asset', filename: 'Second asset', isAssetReport: true },
+    ],
+    total: 2,
+  });
+  await render(<AssignedApprovalsScreen onOpenDrawer={jest.fn()} onOpenPreview={jest.fn()} />);
+  await waitFor(() => expect(screen.getByText('Second asset')).toBeTruthy());
+  expect(screen.getByLabelText('1 of 2')).toBeTruthy();
+  expect(screen.getByLabelText('2 of 2')).toBeTruthy();
+});

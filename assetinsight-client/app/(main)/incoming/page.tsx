@@ -21,6 +21,7 @@ import {
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import Loading from "@/components/common/Loading";
+import { ListNumberCell, ListNumberHeader } from "@/components/ui/ListNumber";
 import { useAuthContext } from "@/context/AuthContext";
 import AuctioneerService, {
   type AuctioneerContractReopen,
@@ -833,6 +834,7 @@ function IncomingContent() {
               <table className={`app-table app-table--responsive ${styles.incomingTable}`}>
                 <thead>
                   <tr>
+                    <ListNumberHeader />
                     <th>Contract</th>
                     <th>Description</th>
                     <th>Customer</th>
@@ -845,7 +847,7 @@ function IncomingContent() {
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleItems.map((item) => {
+                  {visibleItems.map((item, index) => {
                     const mine = isMine(item);
                     const status = statusLabel(item, mine);
                     const blocked = item.status !== "available" && !mine;
@@ -856,6 +858,8 @@ function IncomingContent() {
                         key={item.cycleKey}
                         onClick={() => setSelectedKey(item.cycleKey)}
                       >
+                        {/* 1..n in the tab shown (owner, 2026-12-05); a phone shows it as a badge before the contract number. */}
+                        <ListNumberCell value={index + 1} total={visibleItems.length} />
                         <td className={styles.primaryCell} data-label="Contract">
                           <div className={styles.contractNo}>
                             {item.contractNo || "Number unavailable"}

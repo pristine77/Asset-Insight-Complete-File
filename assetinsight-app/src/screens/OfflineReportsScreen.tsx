@@ -21,6 +21,7 @@ import OfflineCaptureStore from '../services/offlineCaptureStore';
 import OfflineCaptureList from '../components/OfflineCaptureList';
 import CaptureBackupPanel from '../components/CaptureBackupPanel';
 import UploadContinuationPanel from '../components/UploadContinuationPanel';
+import ListNumberBadge from '../components/ListNumberBadge';
 import { useBackgroundUploads } from '../components/useBackgroundUploads';
 import backgroundUploadManager, { describeBackgroundUpload } from '../services/backgroundUploadManager';
 import reportDraftService, { isVerifiedCloudBackupOfLocal, ReportDraft } from '../services/reportDraftService';
@@ -1080,7 +1081,9 @@ const OfflineReportsScreen = ({
     return { bg: '#F1F5F9', color: '#475569' };
   };
 
-  const renderItem = (item: UnifiedDraftItem) => {
+  // indexOnPage: the item's place on this page; its number counts on from the
+  // pages before (page 2 starts at 11), out of every draft listed.
+  const renderItem = (item: UnifiedDraftItem, indexOnPage: number) => {
     const cfg = typeConfig[item.type];
     const status = statusStyle(item.status);
     const recoverableQueueError =
@@ -1113,8 +1116,12 @@ const OfflineReportsScreen = ({
               />
             </View>
           ) : null}
-          <View style={[styles.typeIcon, { backgroundColor: cfg.soft }]}>
-            <Feather name={cfg.icon as any} size={18} color={cfg.color} />
+          {/* The draft's number in the list, on the icon's corner (owner, 2026-12-05). */}
+          <View>
+            <View style={[styles.typeIcon, { backgroundColor: cfg.soft }]}>
+              <Feather name={cfg.icon as any} size={18} color={cfg.color} />
+            </View>
+            <ListNumberBadge index={pageStart + indexOnPage} total={items.length} style={styles.typeIconNumber} />
           </View>
           <View style={styles.cardTitleWrap}>
             <Text style={styles.cardTitle} numberOfLines={1}>
@@ -1787,6 +1794,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginRight: 12,
   },
+  typeIconNumber: { position: 'absolute', top: -9, left: -9, borderWidth: 2, borderColor: '#FFFFFF' },
   cardTitleWrap: {
     flex: 1,
     minWidth: 0,

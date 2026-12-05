@@ -17,9 +17,14 @@ const width = 9865; // A4, 18 mm margins.
 const border = { style: BorderStyle.SINGLE, size: 4, color: "D9DDE3" };
 const p = (text: unknown, bold = false) => new Paragraph({ spacing: { after: 90 }, children: String(text ?? "").split(/\r?\n/)
   .flatMap((line, index) => [...(index ? [new TextRun({ break: 1 })] : []), new TextRun({ text: line, bold })]) });
-const cell = (text: unknown, heading = false) => new TableCell({ margins: { top: 85, bottom: 85, left: 100, right: 100 },
-  shading: heading ? { fill: "EEF0F2" } : undefined, children: [p(text, heading)] });
-function table(rows: unknown[][], header = false, weights?: number[]): Table {
+// Compact cells (8 pt, narrow margins) let wide tables keep amounts such as
+// $138,500.00 on one line: the itemized estimate and the unit schedule.
+const small = (text: unknown, bold: boolean) => new Paragraph({ spacing: { after: 0 }, children: String(text ?? "").split(/\r?\n/)
+  .flatMap((line, index) => [...(index ? [new TextRun({ break: 1, size: 16 })] : []), new TextRun({ text: line, bold, size: 16 })]) });
+const cell = (text: unknown, heading = false, compact = false) => new TableCell({
+  margins: compact ? { top: 60, bottom: 60, left: 55, right: 55 } : { top: 85, bottom: 85, left: 100, right: 100 },
+  shading: heading ? { fill: "EEF0F2" } : undefined, children: [compact ? small(text, heading) : p(text, heading)] });
+function table(rows: unknown[][], header = false, weights?: number[], compact = false): Table {
   const count = Math.max(1, ...rows.map((row) => row.length));
   const columns = weights?.length === count ? weights : Array.from({ length: count }, () => 1);
   const total = columns.reduce((sum, value) => sum + value, 0);
@@ -31,7 +36,7 @@ function table(rows: unknown[][], header = false, weights?: number[]): Table {
     borders: { top: border, bottom: border, left: border, right: border, insideHorizontal: border, insideVertical: border },
     rows: rows.map((row, index) => new TableRow({ tableHeader: header && index === 0,
       cantSplit: !salvageReportRowNeedsSplit(row.map((value) => String(value ?? ""))),
-      children: row.map((value) => cell(value, header && index === 0)) })) });
+      children: row.map((value) => cell(value, header && index === 0, compact)) })) });
 }
 function picture(photo: SalvageExportPage, title: string, maxWidth = 645, maxHeight = 600): Paragraph {
   const scale = Math.min(1, maxWidth / photo.width, maxHeight / photo.height);
@@ -74,13 +79,28 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     const first = view.assignmentRows[index], second = view.assignmentRows[index + 1];
     assignmentPairs.push([first.label, first.value, second?.label || "", second?.value || ""]);
   }
+  const pairs = (values: { label: string; value: string }[]) => {
+    const out: string[][] = [];
+    for (let index = 0; index < values.length; index += 2) out.push([values[index].label, values[index].value, values[index + 1]?.label || "", values[index + 1]?.value || ""]);
+    return out;
+  };
+  const amountOr = (value: number | null, blank = "") => value === null ? blank : money(value);
   heading(L.reportSummary, "salvage-summary");
-  body.push(table(view.figures.map((figure) => [figure.label, figure.count !== undefined ? String(figure.count) : money(figure.amount), figure.note || ""])),
-    p(L.assignment, true), table(assignmentPairs), p(L.opinion, true), rows([{ label: L.type, value: view.opinion.type }, { label: L.comments, value: view.opinion.comments }]),
+  body.push(table(view.figures.map((figure) => [figure.label, figure.count !== undefined ? String(figure.count) : money(figure.amount), figure.note || ""])));
+  if (view.reportRows.length) body.push(p(L.reportDetails, true), table(pairs(view.reportRows)));
+  body.push(p(L.assignment, true), table(assignmentPairs), p(L.opinion, true), rows([{ label: L.type, value: view.opinion.type }, { label: L.comments, value: view.opinion.comments }]),
     p(L.units, true), table([["#", L.unit, L.status, view.totalValueLabel, L.reserve, L.salvage],
       ...view.units.map((unit) => [unit.number, [unit.label, unit.name].filter(Boolean).join(" — "), unit.status, money(unit.valueAmount), money(unit.reserve), money(unit.salvage)]),
-      ["", L.total, "", money(view.totals.value), money(view.totals.reserve), money(view.totals.salvage)]], true, [5, 31, 13, 17, 17, 17]),
-    p(`${L.nextReport}: ${view.followUp}`));
+      ["", L.total, "", money(view.totals.value), money(view.totals.reserve), money(view.totals.salvage)]], true, [5, 31, 13, 17, 17, 17]));
+  // Several units: one line each, as the company's bin list (owner's samples, 2026-12-05).
+  if (view.schedule) {
+    body.push(p(L.unitSchedule, true), table([["#", L.unit, L.year, L.make, L.model, L.serial, L.repairCost, L.limit, L.replacement, L.acv],
+      ...view.units.map((unit) => [unit.number, [unit.label, unit.status].filter(Boolean).join(" — "), unit.schedule.year, unit.schedule.make, unit.schedule.model,
+        unit.schedule.serial, amountOr(unit.schedule.repairCost, "—"), unit.schedule.limit, amountOr(unit.schedule.replacementCost, "—"), amountOr(unit.schedule.acv, "—")]),
+      ["", L.total, "", "", "", "", amountOr(view.schedule.totals.repairCost, "—"), "", amountOr(view.schedule.totals.replacementCost, "—"), amountOr(view.schedule.totals.acv, "—")]],
+    true, [3.5, 15, 5.5, 9, 8.5, 12, 11.5, 9, 12.5, 11.5], true));
+  }
+  body.push(p(`${L.nextReport}: ${view.followUp}`));
   if (view.comments) body.push(p(view.comments));
   profile();
   for (const [index, unit] of view.units.entries()) {
@@ -88,7 +108,35 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     body.push(p(unit.name, true), p(L.unitDetails, true), rows(unit.detailsRows), p(L.inspection, true), rows(unit.inspectionRows), p(L.damage, true), rows(unit.damageRows),
       p(`${L.repairable}: ${unit.repairable === "yes" ? L.yes : unit.repairable === "no" ? L.no : L.tbd}`),
       p(L.repairEstimate, true), table(unit.repairLines.map((line) => [line.label, money(line.amount)])), p(unit.repairNote),
-      p(L.valuation, true), rows([{ label: unit.valueBasis === "replacement" ? L.replacement : L.acv, value: money(unit.valueAmount) }, { label: L.references, value: unit.references }, { label: L.reserve, value: money(unit.reserve) }, { label: L.salvage, value: money(unit.salvage) }]));
+      p(L.valuation, true), rows([{ label: unit.valueBasis === "replacement" ? L.replacement : L.acv, value: money(unit.valueAmount) },
+        ...(unit.otherValue ? [{ label: unit.otherValue.label, value: money(unit.otherValue.amount) }] : []),
+        { label: L.references, value: unit.references }, { label: L.reserve, value: money(unit.reserve) }, { label: L.salvage, value: money(unit.salvage) }]));
+    // The itemized repair estimate and the ACV worksheet (owner's samples, 2026-12-05).
+    const itemized = unit.itemized;
+    if (itemized) {
+      const headers = ["#", L.description, ...(itemized.showPartNumber ? [L.partNo] : []), L.qty, L.price, L.lineTotal,
+        ...(itemized.showBetterment ? [`${L.bettermentPct} ${itemized.bettermentRateText}`] : []), ...(itemized.showMisc ? [L.misc] : []),
+        ...(itemized.showLabour ? [L.hours, L.labour] : [])];
+      const weights = [3.5, 24, ...(itemized.showPartNumber ? [11] : []), 5, 11, 11, ...(itemized.showBetterment ? [11] : []), ...(itemized.showMisc ? [10] : []), ...(itemized.showLabour ? [6.5, 11] : [])];
+      body.push(p(`${L.itemized} — ${L.unit} ${unit.number}`, true), table([headers, ...itemized.lines.map((line) => [line.number, line.description,
+        ...(itemized.showPartNumber ? [line.partNumber] : []), line.quantity, amountOr(line.price), amountOr(line.total),
+        ...(itemized.showBetterment ? [line.betterment === null ? "" : `−${money(line.betterment)}`] : []), ...(itemized.showMisc ? [amountOr(line.misc)] : []),
+        ...(itemized.showLabour ? [line.hours, amountOr(line.labour)] : [])])], true, weights, true));
+      if (itemized.labourRate !== null) body.push(p(`${L.labourRate} ${money(itemized.labourRate)} ${L.perHour}.`));
+      if (itemized.showBetterment) body.push(p(`${L.bettermentOnParts}: ${itemized.bettermentRateText}.`));
+    }
+    if (unit.repairNotes) body.push(p(L.notes, true), p(unit.repairNotes));
+    const sheet = unit.acvWorksheet;
+    if (sheet) {
+      body.push(p(`${L.acvWorksheet} — ${L.unit} ${unit.number}`, true),
+        rows([{ label: L.acv, value: amountOr(sheet.roundedValue, L.notEstablished) }, ...(sheet.ageYears !== null ? [{ label: L.age, value: `${sheet.ageYears} ${L.years}` }] : [])]),
+        p(L.decliningBalance, true),
+        table([[L.component, L.replacement, L.annualRate, L.retained], ...sheet.rows.map((row) => [row.name, amountOr(row.replacementCost, "—"), row.rateText, amountOr(row.retained, "—")]),
+          [L.totalBeforeRounding, amountOr(sheet.totalReplacementCost, "—"), "", amountOr(sheet.totalRetained, "—")]], true, [40, 22, 16, 22]),
+        p(`${sheet.depreciation === null ? "" : `${L.totalDepreciation}: ${money(sheet.depreciation)}. `}${L.roundedNote} ${L.acvMethod}`));
+      if (sheet.basisNotes) body.push(p(L.valuationBasis, true), p(sheet.basisNotes));
+      if (sheet.rateSupport) body.push(p(L.rateSupport, true), p(sheet.rateSupport));
+    }
     const market = unit.market;
     if (unit.researched || market.comparables.length || market.groups.length) {
       body.push(p(L.marketAnalysis, true));
@@ -111,8 +159,12 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     }
     if (photos[index].length) {
       heading(`${L.photographs} — ${L.unit} ${index + 1}`, undefined, true);
+      // The company's photo-page header and a caption per photo (owner's samples, 2026-12-05).
+      body.push(p(`${L.inspectionPhotographs}${view.inspectionDate ? ` / ${view.inspectionDate}` : ""}${unit.photoHeader ? ` · ${unit.photoHeader}` : ""}`));
       for (const [photoIndex, photo] of photos[index].entries()) {
-        body.push(new Paragraph({ keepNext: true, children: [new TextRun({ text: `${L.photo} ${photoIndex + 1} / ${photos[index].length}`, bold: true })] }),
+        const caption = unit.photoCaptions[photoIndex];
+        body.push(new Paragraph({ keepNext: true, children: [new TextRun({ text: `${L.photo} ${photoIndex + 1} / ${photos[index].length}`, bold: true }),
+          ...(caption ? [new TextRun({ text: `. ${caption}` })] : [])] }),
           picture(photo, `${L.unit} ${index + 1} ${L.photo} ${photoIndex + 1}`, 640, 520));
       }
     }

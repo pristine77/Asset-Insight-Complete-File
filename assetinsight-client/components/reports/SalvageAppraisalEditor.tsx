@@ -1,83 +1,75 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ExternalLink, FileText, ImageIcon, Lasso, Plus, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, ExternalLink, FileText, ImageIcon, Plus, Trash2, Upload } from "lucide-react";
 import {
   SalvageService, SALVAGE_LOSS_STATUSES, SALVAGE_MAX_ADDITIONAL_UNITS,
-  type SalvageAppendix, type SalvageDamageMark, type SalvagePreviewData, type SalvageReport, type SalvageUnit,
+  type SalvageAppendix, type SalvageDamageMark, type SalvageReport, type SalvageUnit,
 } from "@/services/salvage";
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal";
-import { DAMAGE_COLOR, marksWithLoops, photoLoops } from "./SalvageDamageLoops";
+import { marksWithLoops, photoLoops } from "./SalvageDamageLoops";
+import { AcvWorksheetEditor, PhotoCaptionGrid, PreviewCard, PreviewTabs, formatMoney, object, scalar, unitFigures, type Json } from "./SalvagePreviewParts";
 import styles from "./SalvagePreviewWorkspace.module.css";
 import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 
 /*
-  The full MCD Appraisals report in the Salvage preview (owner, 2026-11-01:
-  "yes go ahead with the form and upload side"):
-    - SalvageAppraisalFields: the report's front-sheet fields and unit 1's
-      appraisal fields (licence plate, limit of insurance, coverage,
-      deductible, repairable status, Actual Cash Value or Replacement Cost,
-      recommended reserve, salvage value, betterment, shop supplies, taxes).
-    - SalvageUnitsPreview: units 2 onward, edited like unit 1; a unit keeps its
-      saved photos and research (server-owned) and can have its loops changed.
+  The full MCD Appraisals report in the Salvage preview (owner, 2026-11-01;
+  laid out as cards and tabs on 2026-12-05):
+    - Unit field groups shared by unit 1 and units 2 onward (identity,
+      condition, repair extras, value), placed on the unit's tabs.
+    - SalvageUnitsPreview: units 2 onward, each with the same tabs as unit 1;
+      a unit keeps its saved photos and research (server-owned) and can have
+      its loops and captions changed.
     - SalvageAppendicesPanel: uploaded PDFs and photos printed as Appendix A, B,
       C. Appendix changes save at once with their own requests, separate from
       Save changes, and mark the report files out of date.
 */
 
-type Change = (key: string, value: unknown) => void;
-const scalar = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
-const object = (value: unknown): Record<string, unknown> => (value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {});
+export type Change = (key: string, value: unknown) => void;
 const numberOrNull = (raw: string) => (raw === "" ? null : Number(raw));
 const errorMessage = (error: unknown, fallback: string) => {
   const value = error as { response?: { data?: { message?: string } }; message?: string };
   return salvageSystemText(value?.response?.data?.message || value?.message, fallback);
 };
 
-function Text({ id, label, value, onChange, disabled, wide, area, placeholder }: {
+export function Text({ id, label, value, onChange, disabled, wide, area, placeholder, required, maxLength }: {
   id: string; label: string; value: unknown; onChange: (value: string) => void; disabled: boolean; wide?: boolean; area?: boolean; placeholder?: string;
+  /** A box the report needs (owner, 2026-12-05): red mark; Save names it when empty. */
+  required?: boolean; maxLength?: number;
 }) {
-  return <label htmlFor={id} className={`${styles.field} ${wide ? styles.wide : ""}`}>{label}
-    {area ? <textarea id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
-      : <input id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />}
+  const aria = required ? { "aria-required": true } : {};
+  return <label htmlFor={id} className={`${styles.field} ${wide ? styles.wide : ""}`}><span className={required ? styles.requiredMark : undefined}>{label}</span>
+    {area ? <textarea id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} {...aria} />
+      : <input id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} {...aria} />}
   </label>;
 }
-function Money({ id, label, value, onChange, disabled }: { id: string; label: string; value: unknown; onChange: (value: number | null) => void; disabled: boolean }) {
+export function Money({ id, label, value, onChange, disabled, hint, max }: { id: string; label: string; value: unknown; onChange: (value: number | null) => void; disabled: boolean; hint?: string; max?: number }) {
   return <label htmlFor={id} className={styles.field}>{label}
-    <input id={id} type="number" min={0} step="any" value={value === null || value === undefined ? "" : scalar(value)} disabled={disabled}
+    <input id={id} type="number" min={0} max={max} step="any" value={value === null || value === undefined ? "" : scalar(value)} disabled={disabled}
       onChange={(e) => onChange(numberOrNull(e.target.value))} />
+    {hint ? <span className={styles.hint}>{hint}</span> : null}
   </label>;
 }
-function Choice({ id, label, value, options, onChange, disabled }: {
-  id: string; label: string; value: unknown; options: readonly (readonly [string, string])[]; onChange: (value: string) => void; disabled: boolean;
+export function Choice({ id, label, value, options, onChange, disabled, blank = "Not specified" }: {
+  id: string; label: string; value: unknown; options: readonly (readonly [string, string])[]; onChange: (value: string) => void; disabled: boolean; blank?: string;
 }) {
   return <label htmlFor={id} className={styles.field}>{label}
     <select id={id} value={scalar(value)} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-      <option value="">Not specified</option>{options.map(([value, title]) => <option key={value} value={value}>{title}</option>)}
+      <option value="">{blank}</option>{options.map(([value, title]) => <option key={value} value={value}>{title}</option>)}
     </select>
   </label>;
 }
 
-const REPAIRABLE = [["Yes", "Yes"], ["No", "No"], ["To Be Determined", "To Be Determined"]] as const;
-const VALUE_BASIS = [["acv", "Actual Cash Value"], ["replacement", "Replacement Cost"]] as const;
-const LOSS = SALVAGE_LOSS_STATUSES.map((status) => [status, status] as const);
-const appendixOptions = (appendices: SalvageAppendix[]) => appendices.map((a, index) => [a.id, `Appendix ${String.fromCharCode(65 + index)} — ${a.title}`] as const);
+export const REPAIRABLE = [["Yes", "Yes"], ["No", "No"], ["To Be Determined", "To Be Determined"]] as const;
+export const VALUE_BASIS = [["acv", "Actual Cash Value"], ["replacement", "Replacement Cost"]] as const;
+export const LOSS = SALVAGE_LOSS_STATUSES.map((status) => [status, status] as const);
+export const appendixOptions = (appendices: SalvageAppendix[]) => appendices.map((a, index) => [a.id, `Appendix ${String.fromCharCode(65 + index)} — ${a.title}`] as const);
 
-/**
- * Fields every unit shares (unit 1 at the top level, units 2+ on themselves).
- * repair: "all" asks for parts and labour too (a unit without research),
- * "extras" only betterment, shop supplies, miscellaneous and taxes (research
- * supplies parts and labour), "none" when the report's own repair cost
- * section already has them (an older, unresearched unit 1).
- */
-function UnitAppraisalFields({ prefix, unit, change, disabled, appendices, repair, omitLabel = false }: {
-  prefix: string; unit: Record<string, unknown>; change: Change; disabled: boolean; appendices: SalvageAppendix[]; repair: "all" | "extras" | "none";
-  /** Units 2+ show their name first, before their identity fields. */
-  omitLabel?: boolean;
-}) {
-  const summary = object(unit.repair_summary);
-  const setSummary = (key: string, value: number | null) => change("repair_summary", { ...summary, [key]: value });
+type Group = { prefix: string; unit: Json; change: Change; disabled: boolean };
+
+/** Name, plate and policy lines of a unit (Details tab). */
+export function UnitIdentityFields({ prefix, unit, change, disabled, omitLabel = false }: Group & { omitLabel?: boolean }) {
   return <>
     {omitLabel ? null : <Text id={`${prefix}unit_label`} label="Unit name" value={unit.unit_label} onChange={(v) => change("unit_label", v)} disabled={disabled} placeholder="Heavy Truck #807" />}
     <Text id={`${prefix}licence_plate`} label="Licence plate" value={unit.licence_plate} onChange={(v) => change("licence_plate", v)} disabled={disabled} />
@@ -85,73 +77,73 @@ function UnitAppraisalFields({ prefix, unit, change, disabled, appendices, repai
     <Text id={`${prefix}coverage`} label="Coverage" value={unit.coverage} onChange={(v) => change("coverage", v)} disabled={disabled} />
     <Text id={`${prefix}deductible`} label="Deductible" value={unit.deductible} onChange={(v) => change("deductible", v)} disabled={disabled} />
     <Text id={`${prefix}hours`} label="Hour / kilometre reading" value={unit.hours} onChange={(v) => change("hours", v)} disabled={disabled} />
+  </>;
+}
+
+/** Status and the damage notes the inspection adds (Inspection & damage tab). */
+export function UnitConditionFields({ prefix, unit, change, disabled }: Group) {
+  return <>
     <Choice id={`${prefix}loss_status`} label="Status" value={unit.loss_status} options={LOSS} onChange={(v) => change("loss_status", v)} disabled={disabled} />
-    <Choice id={`${prefix}value_basis`} label="Value basis" value={unit.value_basis} options={VALUE_BASIS} onChange={(v) => change("value_basis", v)} disabled={disabled} />
-    {/* An older, unresearched unit 1 keeps its reserve in the Valuation section. */}
-    {repair !== "none" ? <Money id={`${prefix}appraiser_reserve`} label="Recommended reserve (less the deductible)" value={unit.appraiser_reserve} onChange={(v) => change("appraiser_reserve", v)} disabled={disabled} /> : null}
-    <Text id={`${prefix}salvage_value`} label="Salvage value" value={unit.salvage_value} onChange={(v) => change("salvage_value", v)} disabled={disabled} placeholder="N/A, or an amount" />
-    <Choice id={`${prefix}repair_estimate_appendix`} label="Full repair estimate in" value={unit.repair_estimate_appendix} options={appendixOptions(appendices)} onChange={(v) => change("repair_estimate_appendix", v)} disabled={disabled || !appendices.length} />
-    {repair === "all" ? <>
-      <Money id={`${prefix}parts`} label="Repair: parts" value={summary.parts} onChange={(v) => setSummary("parts", v)} disabled={disabled} />
-      <Money id={`${prefix}labour`} label="Repair: labour" value={summary.labour} onChange={(v) => setSummary("labour", v)} disabled={disabled} />
-    </> : null}
-    {repair !== "none" ? <>
-      <Money id={`${prefix}betterment`} label="Repair: less betterment" value={summary.betterment} onChange={(v) => setSummary("betterment", v)} disabled={disabled} />
-      <Money id={`${prefix}shop_supplies`} label="Repair: shop supplies" value={summary.shop_supplies} onChange={(v) => setSummary("shop_supplies", v)} disabled={disabled} />
-      <Money id={`${prefix}miscellaneous`} label="Repair: miscellaneous" value={summary.miscellaneous} onChange={(v) => setSummary("miscellaneous", v)} disabled={disabled} />
-      <Money id={`${prefix}taxes`} label="Repair: taxes" value={summary.taxes} onChange={(v) => setSummary("taxes", v)} disabled={disabled} />
-    </> : null}
     <Text id={`${prefix}pre_existing_damage`} label="Pre-existing damage" value={unit.pre_existing_damage} onChange={(v) => change("pre_existing_damage", v)} disabled={disabled} wide area />
     <Text id={`${prefix}damage_comments`} label="Damage comments" value={unit.damage_comments} onChange={(v) => change("damage_comments", v)} disabled={disabled} wide area />
   </>;
 }
 
-/** The front sheet and unit 1's appraisal fields. */
-export function SalvageAppraisalFields({ draft, update, disabled, researched, appendices }: {
-  draft: SalvagePreviewData; update: Change; disabled: boolean; researched: boolean; appendices: SalvageAppendix[];
+/**
+ * The repair amounts a unit types (Repair estimate tab). repair: "all" asks
+ * for parts and labour too (a unit without research), "extras" only
+ * betterment, shop supplies, miscellaneous and taxes (research supplies parts
+ * and labour), "none" when unit 1's own itemized estimate has them.
+ */
+export function UnitRepairFields({ prefix, unit, change, disabled, appendices, repair, showRate }: Group & {
+  appendices: SalvageAppendix[]; repair: "all" | "extras" | "none";
+  /** The betterment % applies to itemized parts: research lines, or unit 1's own list. */
+  showRate: boolean;
 }) {
+  const summary = object(unit.repair_summary);
+  const setSummary = (key: string, value: number | null) => change("repair_summary", { ...summary, [key]: value });
   return <>
-    <section className={styles.section} aria-labelledby="appraisal-summary-heading">
-      <h2 id="appraisal-summary-heading">Report summary</h2>
-      <div className={styles.fields}>
-        <Choice id="appraisal-report_number" label="Report number" value={draft.report_number ?? 1}
-          options={["One", "Two", "Three", "Four", "Five", "Six"].map((word, index) => [String(index + 1), `Report ${word}`] as const)}
-          onChange={(v) => update("report_number", v ? Number(v) : 1)} disabled={disabled} />
-        <Text id="appraisal-follow_up" label="Follow-up" value={draft.follow_up} onChange={(v) => update("follow_up", v)} disabled={disabled} placeholder="Upon Request" />
-        {/* Older (unresearched) reports edit these in "Vehicle & condition". */}
-        {researched ? <>
-          <Choice id="appraisal-is_repairable" label="Repairable" value={draft.is_repairable} options={REPAIRABLE} onChange={(v) => update("is_repairable", v)} disabled={disabled} />
-          <Text id="appraisal-cause_of_loss_summary" label="Our opinion – cause of loss" value={draft.cause_of_loss_summary} onChange={(v) => update("cause_of_loss_summary", v)} disabled={disabled} wide area />
-        </> : null}
-        <Text id="appraisal-cause_of_loss_comments" label="Cause of loss – comments" value={draft.cause_of_loss_comments} onChange={(v) => update("cause_of_loss_comments", v)} disabled={disabled} wide area placeholder="None" />
-        {researched ? <>
-          <Text id="appraisal-repair_facility" label="Repair facility" value={draft.repair_facility} onChange={(v) => update("repair_facility", v)} disabled={disabled} />
-          <Text id="appraisal-appraiser_comments" label="Comments" value={draft.appraiser_comments} onChange={(v) => update("appraiser_comments", v)} disabled={disabled} wide area />
-        </> : null}
-      </div>
-    </section>
-    <section className={styles.section} aria-labelledby="appraisal-unit1-heading">
-      <h2 id="appraisal-unit1-heading">Unit 1 — appraisal details</h2>
-      <div className={styles.fields}>
-        <UnitAppraisalFields prefix="unit1-" unit={draft} change={update} disabled={disabled} appendices={appendices} repair={researched ? "extras" : "none"} />
-      </div>
-      <p className={`${styles.muted} mt-2`}>{researched
-        ? "The value comes from the market research (change it with an appraiser override in the assessment). Parts and labour come from the assessment's repair lines."
-        : "Actual Cash Value, Replacement Cost and the repair estimate are edited in the sections below."}</p>
-    </section>
+    {repair === "all" ? <>
+      <Money id={`${prefix}parts`} label="Parts" value={summary.parts} onChange={(v) => setSummary("parts", v)} disabled={disabled} />
+      <Money id={`${prefix}labour`} label="Labour" value={summary.labour} onChange={(v) => setSummary("labour", v)} disabled={disabled} />
+    </> : null}
+    {showRate && repair !== "none" ? <Money id={`${prefix}betterment_rate`} label="Betterment on parts (%)" value={unit.betterment_rate} max={100}
+      onChange={(v) => change("betterment_rate", v)} disabled={disabled} hint="Taken off each itemized part." /> : null}
+    {repair !== "none" ? <>
+      <Money id={`${prefix}betterment`} label="Less betterment" value={summary.betterment} onChange={(v) => setSummary("betterment", v)} disabled={disabled}
+        hint={showRate ? "An amount here wins over the %." : undefined} />
+      <Money id={`${prefix}shop_supplies`} label="Shop supplies" value={summary.shop_supplies} onChange={(v) => setSummary("shop_supplies", v)} disabled={disabled} />
+      <Money id={`${prefix}miscellaneous`} label="Miscellaneous" value={summary.miscellaneous} onChange={(v) => setSummary("miscellaneous", v)} disabled={disabled} />
+      <Money id={`${prefix}taxes`} label="Taxes" value={summary.taxes} onChange={(v) => setSummary("taxes", v)} disabled={disabled} />
+    </> : null}
+    <Choice id={`${prefix}repair_estimate_appendix`} label="Full repair estimate in" value={unit.repair_estimate_appendix} options={appendixOptions(appendices)}
+      onChange={(v) => change("repair_estimate_appendix", v)} disabled={disabled || !appendices.length} blank={appendices.length ? "Not attached" : "No appendices yet"} />
+    <Text id={`${prefix}repair_notes`} label="Estimate notes" value={unit.repair_notes} onChange={(v) => change("repair_notes", v)} disabled={disabled} wide area maxLength={4000}
+      placeholder="GST is the responsibility of the insured. PST is not applicable." />
+  </>;
+}
+
+/** Value basis, reserve and salvage value (Valuation tab). */
+export function UnitValueFields({ prefix, unit, change, disabled, reserve = true }: Group & { reserve?: boolean }) {
+  return <>
+    <Choice id={`${prefix}value_basis`} label="Value basis" value={unit.value_basis} options={VALUE_BASIS} onChange={(v) => change("value_basis", v)} disabled={disabled} blank="Actual Cash Value (default)" />
+    {reserve ? <Money id={`${prefix}appraiser_reserve`} label="Recommended reserve" value={unit.appraiser_reserve} onChange={(v) => change("appraiser_reserve", v)} disabled={disabled} hint="Less the deductible." /> : null}
+    <Text id={`${prefix}salvage_value`} label="Salvage value" value={unit.salvage_value} onChange={(v) => change("salvage_value", v)} disabled={disabled} placeholder="N/A, or an amount" />
   </>;
 }
 
 const UNIT_DETAILS = [
-  ["item_type", "Type"], ["year", "Year"], ["make", "Make"], ["item_model", "Model"], ["vin", "VIN / serial number"],
-  ["item_condition", "Condition"], ["repair_facility", "Repair facility"],
+  ["item_type", "Type"], ["year", "Year"], ["make", "Make"], ["item_model", "Model"], ["vin", "VIN / serial number"], ["item_condition", "Condition"],
 ] as const;
 
-/** Units 2 onward. */
-export function SalvageUnitsPreview({ units, onChange, disabled, appendices }: {
+/** Units 2 onward, each laid out like unit 1. */
+export function SalvageUnitsPreview({ units, onChange, disabled, appendices, number, currency = "CAD" }: {
   units: SalvageUnit[]; onChange: (units: SalvageUnit[]) => void; disabled: boolean; appendices: SalvageAppendix[];
+  number?: number | string; currency?: string;
 }) {
   const [marking, setMarking] = useState<{ unit: number; photo: number } | null>(null);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const keyOf = (unit: SalvageUnit, index: number) => unit.id || `new-${index}`;
   const set = (index: number, key: string, value: unknown) => onChange(units.map((unit, i) => (i === index ? { ...unit, [key]: value } : unit)));
   const move = (index: number, by: number) => {
     const next = [...units];
@@ -159,56 +151,80 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices }: {
     next.splice(index + by, 0, unit);
     onChange(next);
   };
+  const toggle = (key: string) => setOpen((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const markingUnit = marking ? units[marking.unit] : null;
-  return <section className={styles.section} aria-labelledby="appraisal-units-heading">
-    <div className={styles.sectionHeading}><h2 id="appraisal-units-heading">More units</h2>
-      <button type="button" className="app-button" disabled={disabled || units.length >= SALVAGE_MAX_ADDITIONAL_UNITS}
-        onClick={() => onChange([...units, { research: false }])}><Plus className="size-4" /> Add unit</button></div>
-    <p className={`${styles.muted} mb-3`}>Each unit prints on its own pages with its value, reserve and salvage value, and in the summary totals. A unit added here has no photos; units with photos are added when the report is created. Research again re-runs the market research for every unit with research turned on.</p>
-    {!units.length ? <p className={styles.muted}>This report has one unit.</p> : <div className={styles.rows}>{units.map((unit, index) => {
-      const photos = unit.imageUrls || [];
-      const marks: SalvageDamageMark[] = Array.isArray(unit.damage_marks) ? unit.damage_marks : [];
-      const value = object(object(unit.assessment).valuations);
-      const preLoss = object(value.preLoss).amount;
-      return <div key={unit.id || `new-${index}`} className={styles.row}>
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <strong className="text-sm">Unit {index + 2}{unit.unit_label ? ` — ${unit.unit_label}` : ""}</strong>
-          <div className={styles.actions}>
-            <button type="button" className="app-button" aria-label={`Move unit ${index + 2} up`} disabled={disabled || index === 0} onClick={() => move(index, -1)}><ArrowUp className="size-4" /></button>
-            <button type="button" className="app-button" aria-label={`Move unit ${index + 2} down`} disabled={disabled || index === units.length - 1} onClick={() => move(index, 1)}><ArrowDown className="size-4" /></button>
-            <button type="button" className="app-button" disabled={disabled} onClick={() => {
-              if (window.confirm(`Remove unit ${index + 2}${unit.unit_label ? ` (${unit.unit_label})` : ""} from this report? Its photos stay stored but will not print.`)) onChange(units.filter((_, i) => i !== index));
-            }}><Trash2 className="size-4" /> Remove</button>
+  return <PreviewCard id="salvage-section-units" number={number} title="More units"
+    description="Each unit prints on its own pages and in the unit schedule with totals."
+    actions={<button type="button" className="app-button" disabled={disabled || units.length >= SALVAGE_MAX_ADDITIONAL_UNITS}
+      onClick={() => { setOpen((current) => new Set(current).add(`new-${units.length}`)); onChange([...units, { research: false }]); }}><Plus className="size-4" /> Add unit</button>}>
+    {!units.length ? <p className={styles.muted}>This report has one unit. A unit added here has no photos; units with photos are added when the report is created.</p>
+      : <div className={styles.unitList}>{units.map((unit, index) => {
+        const number = index + 2;
+        const prefix = `unit${number}-`;
+        const key = keyOf(unit, index);
+        const isOpen = open.has(key);
+        const photos = unit.imageUrls || [];
+        const marks: SalvageDamageMark[] = Array.isArray(unit.damage_marks) ? unit.damage_marks : [];
+        const figures = unitFigures(unit as Json, number - 1);
+        const name = unit.unit_label || [unit.year, unit.make, unit.item_model].filter(Boolean).join(" ") || "New unit";
+        const facts = [unit.loss_status, `${photos.length} photo${photos.length === 1 ? "" : "s"}`, unit.assessment ? "researched" : ""].filter(Boolean).join(" · ");
+        const change: Change = (field, value) => set(index, field, value);
+        const u = unit as Json;
+        return <div key={key} className={styles.unitPanel}>
+          <div className={styles.unitRow}>
+            <span className={styles.unitNumber} aria-hidden="true">{number}</span>
+            <div className={styles.unitMeta}><strong>Unit {number} — {name}</strong><small>{facts}</small></div>
+            <span className={styles.unitValue}>{figures.value === null ? "Value not set" : `${figures.basis === "replacement" ? "RC" : "ACV"} ${formatMoney(figures.value, currency)}`}</span>
+            <div className={styles.unitActions}>
+              <button type="button" className="app-button" aria-expanded={isOpen} aria-controls={`${prefix}panel`} onClick={() => toggle(key)}>{isOpen ? "Close" : "Edit"}</button>
+              <button type="button" className={styles.iconButton} aria-label={`Move unit ${number} up`} disabled={disabled || index === 0} onClick={() => move(index, -1)}><ArrowUp className="size-4" /></button>
+              <button type="button" className={styles.iconButton} aria-label={`Move unit ${number} down`} disabled={disabled || index === units.length - 1} onClick={() => move(index, 1)}><ArrowDown className="size-4" /></button>
+              <button type="button" className={styles.iconButton} aria-label={`Remove unit ${number}`} disabled={disabled} onClick={() => {
+                if (window.confirm(`Remove unit ${number}${unit.unit_label ? ` (${unit.unit_label})` : ""} from this report? Its photos stay stored but will not print.`)) onChange(units.filter((_, i) => i !== index));
+              }}><Trash2 className="size-4" /></button>
+            </div>
           </div>
-        </div>
-        <div className={styles.fields}>
-          <Text id={`unit${index + 2}-unit_label`} label="Unit name" value={unit.unit_label} onChange={(v) => set(index, "unit_label", v)} disabled={disabled} placeholder="Semi Trailer #01 (Lead)" />
-          {UNIT_DETAILS.map(([key, label]) => <Text key={key} id={`unit${index + 2}-${key}`} label={label} value={unit[key]} onChange={(v) => set(index, key, v)} disabled={disabled} />)}
-          <Choice id={`unit${index + 2}-is_repairable`} label="Repairable" value={unit.is_repairable} options={REPAIRABLE} onChange={(v) => set(index, "is_repairable", v)} disabled={disabled} />
-          <Money id={`unit${index + 2}-actual_cash_value`} label="Actual Cash Value (our opinion)" value={unit.actual_cash_value} onChange={(v) => set(index, "actual_cash_value", v)} disabled={disabled} />
-          <Money id={`unit${index + 2}-replacement_cost`} label="Replacement Cost" value={unit.replacement_cost} onChange={(v) => set(index, "replacement_cost", v)} disabled={disabled} />
-          <UnitAppraisalFields prefix={`unit${index + 2}-`} unit={unit as Record<string, unknown>} change={(key, v) => set(index, key, v)} disabled={disabled} appendices={appendices} repair={unit.assessment ? "extras" : "all"} omitLabel />
-          <Text id={`unit${index + 2}-damage_description`} label="Description of damage" value={unit.damage_description} onChange={(v) => set(index, "damage_description", v)} disabled={disabled} wide area />
-          <Text id={`unit${index + 2}-inspection_comments`} label="Inspection comments" value={unit.inspection_comments} onChange={(v) => set(index, "inspection_comments", v)} disabled={disabled} wide area />
-          <Text id={`unit${index + 2}-replacement_cost_references`} label="References" value={unit.replacement_cost_references} onChange={(v) => set(index, "replacement_cost_references", v)} disabled={disabled} wide area placeholder="Kijiji, Marketbook.ca, dealers" />
-        </div>
-        <div className="mt-3">
-          <p className={`${styles.muted} mb-2`}>{photos.length ? `${photos.length} photo${photos.length === 1 ? "" : "s"}` : "No photos"}{unit.assessment ? ` · researched${typeof preLoss === "number" ? `: pre-loss value ${preLoss.toLocaleString("en-CA", { style: "currency", currency: "CAD" })}` : ""}` : ""}</p>
-          {photos.length ? <div className={styles.photos}>{photos.map((url, photo) => {
-            const loops = photoLoops(marks, photo);
-            return <button key={`${url}-${photo}`} type="button" className={`${styles.photo} relative`} disabled={disabled} onClick={() => setMarking({ unit: index, photo })} aria-label={`Mark damage on unit ${index + 2} photo ${photo + 1}`}>
-              <img src={url} alt={`Unit ${index + 2} photo ${photo + 1}`} loading="lazy" />
-              {loops.length ? <span className="absolute left-1.5 top-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold text-white" style={{ background: DAMAGE_COLOR }}>{loops.length} damage</span> : null}
-              <span><Lasso className="inline size-3" /> Photo {photo + 1}</span>
-            </button>;
-          })}</div> : null}
-          <label className="mt-2 inline-flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={unit.research === true} disabled={disabled || !photos.length} onChange={(e) => set(index, "research", e.target.checked)} />
-            Research the market for this unit on Research again
-          </label>
-        </div>
-      </div>;
-    })}</div>}
+          <div id={`${prefix}panel`} hidden={!isOpen} className={styles.unitBody}>
+            <PreviewTabs id={`${prefix}tabs`} label={`Unit ${number} sections`} tabs={[
+              { key: "details", label: "Details", content: <div className={styles.fields}>
+                <Text id={`${prefix}unit_label`} label="Unit name" value={unit.unit_label} onChange={(v) => change("unit_label", v)} disabled={disabled} placeholder="Semi Trailer #01 (Lead)" />
+                {UNIT_DETAILS.map(([field, label]) => <Text key={field} id={`${prefix}${field}`} label={label} value={unit[field]} onChange={(v) => change(field, v)} disabled={disabled} />)}
+                <UnitIdentityFields prefix={prefix} unit={u} change={change} disabled={disabled} omitLabel />
+              </div> },
+              { key: "damage", label: "Inspection & damage", content: <div className={styles.fields}>
+                <Choice id={`${prefix}is_repairable`} label="Repairable" value={unit.is_repairable} options={REPAIRABLE} onChange={(v) => change("is_repairable", v)} disabled={disabled} />
+                <Text id={`${prefix}repair_facility`} label="Repair facility" value={unit.repair_facility} onChange={(v) => change("repair_facility", v)} disabled={disabled} />
+                <UnitConditionFields prefix={prefix} unit={u} change={change} disabled={disabled} />
+                <Text id={`${prefix}damage_description`} label="Description of damage" value={unit.damage_description} onChange={(v) => change("damage_description", v)} disabled={disabled} wide area />
+                <Text id={`${prefix}inspection_comments`} label="Inspection comments" value={unit.inspection_comments} onChange={(v) => change("inspection_comments", v)} disabled={disabled} wide area />
+              </div> },
+              { key: "estimate", label: "Repair estimate", content: <>
+                {unit.assessment ? <p className={`${styles.muted} mb-3`}>Parts and labour come from this unit&apos;s research.</p> : null}
+                <div className={styles.fields}><UnitRepairFields prefix={prefix} unit={u} change={change} disabled={disabled} appendices={appendices} repair={unit.assessment ? "extras" : "all"} showRate={Boolean(unit.assessment)} /></div>
+              </> },
+              { key: "value", label: "Valuation", content: <>
+                <div className={styles.fields}>
+                  <Money id={`${prefix}actual_cash_value`} label="Actual Cash Value (our opinion)" value={unit.actual_cash_value} onChange={(v) => change("actual_cash_value", v)} disabled={disabled} />
+                  <Money id={`${prefix}replacement_cost`} label="Replacement Cost" value={unit.replacement_cost} onChange={(v) => change("replacement_cost", v)} disabled={disabled} />
+                  <UnitValueFields prefix={prefix} unit={u} change={change} disabled={disabled} />
+                  <Text id={`${prefix}replacement_cost_references`} label="References" value={unit.replacement_cost_references} onChange={(v) => change("replacement_cost_references", v)} disabled={disabled} wide area placeholder="Kijiji, Marketbook.ca, dealers" />
+                </div>
+                <AcvWorksheetEditor id={`${prefix}acv`} value={unit.acv_worksheet} onChange={(v) => change("acv_worksheet", v)} disabled={disabled} currency={currency}
+                  onUse={(v) => change("actual_cash_value", v)} />
+              </> },
+              { key: "photos", label: "Photos", count: photos.length, content: <>
+                <p className={`${styles.muted} mb-3`}>Captions print under each photo. Choose a photo to mark or change its damage loops.</p>
+                <PhotoCaptionGrid id={`${prefix}photos`} photos={photos} captions={unit.photo_captions} onCaption={(v) => change("photo_captions", v)} marks={marks} disabled={disabled}
+                  openLabel={(photo) => `Mark damage on unit ${number} photo ${photo + 1}`} onOpen={(photo) => { if (!disabled) setMarking({ unit: index, photo }); }} altPrefix={`Unit ${number} photo`} />
+                <label className="mt-3 inline-flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={unit.research === true} disabled={disabled || !photos.length} onChange={(e) => change("research", e.target.checked)} />
+                  Research the market for this unit on Research again
+                </label>
+              </> },
+            ]} />
+          </div>
+        </div>;
+      })}</div>}
     <ImageAnnotatorModal
       open={marking !== null}
       file={null}
@@ -223,13 +239,13 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices }: {
         setMarking(null);
       }}
     />
-  </section>;
+  </PreviewCard>;
 }
 
 /** Uploaded documents printed as appendices; each change saves at once. */
-export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutation, endMutation }: {
+export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutation, endMutation, number }: {
   report: SalvageReport; disabled: boolean; onReport: (report: SalvageReport) => void;
-  beginMutation?: () => boolean; endMutation?: () => void;
+  beginMutation?: () => boolean; endMutation?: () => void; number?: number | string;
 }) {
   const appendices = report.appendices || [];
   const [title, setTitle] = useState("");
@@ -274,25 +290,27 @@ export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutati
   };
   const off = disabled || busy;
 
-  return <section className={styles.section} aria-labelledby="appendices-heading">
-    <h2 id="appendices-heading">Appendices</h2>
-    <p className={`${styles.muted} mb-3`}>Repair estimates, invoices, quotes, valuation guide printouts or photos of paperwork. Each prints after the report as Appendix A, B, C, fitted to A4, and is listed in the contents. PDF (up to 60 pages) or a photo; changes here save at once and mark the report files out of date.</p>
-    {appendices.length ? <div className={styles.rows}>{appendices.map((appendix, index) => {
+  return <PreviewCard id="salvage-section-appendices" number={number} title="Appendices"
+    description="Repair estimates, invoices, quotes, guide printouts or photos of paperwork, printed after the report as Appendix A, B, C. Changes here save at once.">
+    {appendices.length ? <div className={styles.unitList}>{appendices.map((appendix, index) => {
+      const letter = String.fromCharCode(65 + index);
       const edit = edits[appendix.id];
       const changed = edit && (edit.title !== appendix.title || edit.note !== appendix.note);
-      return <div key={appendix.id} className={styles.row}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className="text-sm">{appendix.kind === "pdf" ? <FileText className="mr-1 inline size-4" /> : <ImageIcon className="mr-1 inline size-4" />}Appendix {String.fromCharCode(65 + index)} · {appendix.pageCount} page{appendix.pageCount === 1 ? "" : "s"}{appendix.filename ? ` · ${appendix.filename}` : ""}</strong>
-          <div className={styles.actions}>
+      return <div key={appendix.id} className={styles.unitPanel}>
+        <div className={styles.unitRow}>
+          <span className={styles.unitNumber} aria-hidden="true">{letter}</span>
+          <div className={styles.unitMeta}><strong>{appendix.kind === "pdf" ? <FileText className="mr-1 inline size-4" /> : <ImageIcon className="mr-1 inline size-4" />}Appendix {letter} · {appendix.title}</strong>
+            <small>{appendix.pageCount} page{appendix.pageCount === 1 ? "" : "s"}{appendix.filename ? ` · ${appendix.filename}` : ""}</small></div>
+          <div className={styles.unitActions}>
             <a className="app-button" href={appendix.url} target="_blank" rel="noreferrer"><ExternalLink className="size-4" /> Open</a>
-            <button type="button" className="app-button" aria-label={`Move appendix ${String.fromCharCode(65 + index)} up`} disabled={off || index === 0} onClick={() => reorder(index, -1)}><ArrowUp className="size-4" /></button>
-            <button type="button" className="app-button" aria-label={`Move appendix ${String.fromCharCode(65 + index)} down`} disabled={off || index === appendices.length - 1} onClick={() => reorder(index, 1)}><ArrowDown className="size-4" /></button>
-            <button type="button" className="app-button" disabled={off} onClick={() => {
-              if (window.confirm(`Remove Appendix ${String.fromCharCode(65 + index)} (${appendix.title}) from the report?`)) void act(() => SalvageService.updateAppendices(reportId, listed(appendices.filter((a) => a.id !== appendix.id)), version), "Appendix removed.");
-            }}><Trash2 className="size-4" /> Remove</button>
+            <button type="button" className={styles.iconButton} aria-label={`Move appendix ${letter} up`} disabled={off || index === 0} onClick={() => reorder(index, -1)}><ArrowUp className="size-4" /></button>
+            <button type="button" className={styles.iconButton} aria-label={`Move appendix ${letter} down`} disabled={off || index === appendices.length - 1} onClick={() => reorder(index, 1)}><ArrowDown className="size-4" /></button>
+            <button type="button" className={styles.iconButton} aria-label={`Remove appendix ${letter}`} disabled={off} onClick={() => {
+              if (window.confirm(`Remove Appendix ${letter} (${appendix.title}) from the report?`)) void act(() => SalvageService.updateAppendices(reportId, listed(appendices.filter((a) => a.id !== appendix.id)), version), "Appendix removed.");
+            }}><Trash2 className="size-4" /></button>
           </div>
         </div>
-        <div className={`${styles.fields} mt-2`}>
+        <div className={`${styles.fields} ${styles.unitBody}`}>
           <Text id={`appendix-${appendix.id}-title`} label="Title" value={edit?.title ?? appendix.title} disabled={off} onChange={(v) => setEdits((all) => ({ ...all, [appendix.id]: { title: v, note: all[appendix.id]?.note ?? appendix.note } }))} />
           <Text id={`appendix-${appendix.id}-note`} label="Note (optional)" value={edit?.note ?? appendix.note} disabled={off} onChange={(v) => setEdits((all) => ({ ...all, [appendix.id]: { title: all[appendix.id]?.title ?? appendix.title, note: v } }))} />
           {changed ? <div className="flex items-end"><button type="button" className="app-button app-button--primary" disabled={off || !edit.title.trim()}
@@ -300,8 +318,9 @@ export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutati
         </div>
       </div>;
     })}</div> : <p className={styles.muted}>No appendices yet.</p>}
-    <div className={`${styles.row} mt-3`}>
+    <div className={styles.addPanel}>
       <strong className="text-sm">Add an appendix</strong>
+      <p className={styles.muted}>A PDF (up to 60 pages) or a photo, fitted to A4 and listed in the contents.</p>
       <div className={`${styles.fields} mt-2`}>
         <Text id="appendix-new-title" label="Title" value={title} onChange={setTitle} disabled={off} placeholder="Repair estimate — Unit 1" />
         <Text id="appendix-new-note" label="Note (optional)" value={note} onChange={setNote} disabled={off} placeholder="From the repair facility, 27 Oct" />
@@ -321,5 +340,5 @@ export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutati
         })}><Upload className="size-4" /> {busy ? "Uploading…" : "Attach"}</button>
     </div>
     {message ? <p role={message.error ? "alert" : "status"} className={`${styles.notice} ${message.error ? styles.error : ""} mt-3`}>{message.text}</p> : null}
-  </section>;
+  </PreviewCard>;
 }

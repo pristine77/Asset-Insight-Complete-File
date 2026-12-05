@@ -24,6 +24,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
+import ListNumber, { ListNumberCell, ListNumberHeader, listNumber } from "@/components/ui/ListNumber";
 import { useAuthContext } from "@/context/AuthContext";
 import { ReportsService, type PdfReport } from "@/services/reports";
 import { deleteAssetReport, getAssetReports, resubmitReport, type AssetReport } from "@/services/assets";
@@ -2103,7 +2104,7 @@ export default function ReportsPage() {
             divider and little 2d feel").
           */}
           <ul className="grid gap-2.5 min-[1440px]:hidden">
-            {paginatedGroups.map((group) => {
+            {paginatedGroups.map((group, index) => {
               const { status, deliveryStatus, title, subtitle, thumbnailTitle } =
                 reportPresentation(group);
               return (
@@ -2124,6 +2125,17 @@ export default function ReportsPage() {
                       />
                       <div className="min-w-0 pt-0.5">
                         <h2 className="break-words text-[15px] font-semibold leading-5 text-[var(--app-accent)] sm:text-base">
+                          {/*
+                            Numbered across pages, after the tab, search and
+                            filters (owner, 2026-12-05). Inline before the
+                            title, so on a phone only its first line gives up
+                            the room.
+                          */}
+                          <ListNumber
+                            className="mr-2 align-middle"
+                            value={listNumber(index, currentPage, pageSize)}
+                            total={totalItems}
+                          />
                           {title}
                         </h2>
                         <p className="mt-1 break-words text-sm leading-5 text-[var(--app-text-muted)]">
@@ -2189,17 +2201,20 @@ export default function ReportsPage() {
                     Files and Actions get the room, so a row's chips and buttons
                     sit on as few lines as possible. The report type is shown
                     under the report's name instead of in a column of its own.
+                    The narrow "#" column numbers the rows (owner, 2026-12-05).
                   */}
-                  <col className="w-[19%]" />
+                  <col className="w-[3%]" />
+                  <col className="w-[17%]" />
                   <col className="w-[4%]" />
                   <col className="w-[8%]" />
                   <col className="w-[8%]" />
                   <col className="w-[8%]" />
                   <col className="w-[28%]" />
-                  <col className="w-[25%]" />
+                  <col className="w-[24%]" />
                 </colgroup>
                 <thead className="bg-[var(--app-panel-soft)] text-xs font-semibold text-[var(--app-text-muted)]">
                   <tr>
+                    <ListNumberHeader className="border-b border-r border-[var(--app-border)] px-1.5 py-2.5" />
                     {[
                       "Report",
                       "Lots",
@@ -2220,7 +2235,7 @@ export default function ReportsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--app-border)]">
-                  {paginatedGroups.map((group) => {
+                  {paginatedGroups.map((group, index) => {
                     const {
                       status,
                       deliveryStatus,
@@ -2237,6 +2252,11 @@ export default function ReportsPage() {
                           containIntrinsicSize: "74px",
                         }}
                       >
+                        <ListNumberCell
+                          className="border-r border-[var(--app-border)] px-1.5 py-2.5"
+                          value={listNumber(index, currentPage, pageSize)}
+                          total={totalItems}
+                        />
                         <td className="border-r border-[var(--app-border)] px-3 py-2">
                           <div className="flex min-w-0 items-center gap-2.5">
                             <ReportThumbnail

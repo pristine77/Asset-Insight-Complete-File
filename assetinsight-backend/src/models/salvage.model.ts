@@ -260,6 +260,14 @@ const SalvageReportSchema: Schema = new Schema(
     appraiser_reserve: { type: Number },
     salvage_value: { type: String },
     repair_summary: { type: Schema.Types.Mixed },
+    // From the owner's sample reports (2026-12-05): the inspection date on the
+    // photo pages, a caption per photo, betterment by line and repair notes on
+    // the itemized estimate, and the declining-balance ACV worksheet.
+    inspection_date: { type: String },
+    photo_captions: { type: [String], default: undefined },
+    betterment_rate: { type: Number },
+    repair_notes: { type: String },
+    acv_worksheet: { type: Schema.Types.Mixed },
     additional_units: { type: [Schema.Types.Mixed], default: undefined },
     // Uploaded photos of units 2 onward, staged until the report job saves them (as source_files).
     unit_source_files: { type: [Schema.Types.Mixed], select: false },

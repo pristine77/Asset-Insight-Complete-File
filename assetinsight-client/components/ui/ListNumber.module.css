@@ -1,0 +1,107 @@
+/*
+  List numbers (ListNumber.tsx): a graphite pill with a white number, as on the
+  app's Incoming cards; a lighter grey in the dark theme, where graphite would
+  vanish into the panel.
+*/
+.badge,
+.cell {
+  --list-number-bg: #15181d;
+  --list-number-fg: #ffffff;
+}
+
+:global([data-theme="dark"]) .badge,
+:global([data-theme="dark"]) .cell {
+  --list-number-bg: #39424e;
+}
+
+.badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 13px;
+  background: var(--list-number-bg);
+  color: var(--list-number-fg);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Tables: a narrow "#" column, the number as plain text. */
+table th.headerCell,
+table td.cell {
+  width: 1%;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.cellValue {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+  Where the table is shown as cards, the number is the badge again, at the
+  start of each card, and the "#" label the stacked layout prints before each
+  cell is left out.
+*/
+@media (max-width: 767px) {
+  table td.stackedBelow767 {
+    width: auto;
+    text-align: left;
+  }
+
+  table td.cell.stackedBelow767::before {
+    content: none;
+    display: none;
+  }
+
+  .stackedBelow767 .cellValue {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 13px;
+    background: var(--list-number-bg);
+    color: var(--list-number-fg);
+    line-height: 1;
+  }
+}
+
+@media (max-width: 680px) {
+  table td.stackedBelow680 {
+    width: auto;
+    text-align: left;
+  }
+
+  table td.cell.stackedBelow680::before {
+    content: none;
+    display: none;
+  }
+
+  .stackedBelow680 .cellValue {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 13px;
+    background: var(--list-number-bg);
+    color: var(--list-number-fg);
+    line-height: 1;
+  }
+}

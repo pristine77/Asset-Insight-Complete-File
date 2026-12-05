@@ -154,4 +154,22 @@ describe("Salvage form upload/acceptance workflow", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Extra files were not added");
     expect(screen.getByText("Selected: 50/50 photos")).toBeVisible();
   });
+
+  // Owner 2026-12-05: every box the report needs is mandatory; the rest may stay blank.
+  it("marks the boxes the report needs and names the empty ones before uploading", () => {
+    render(<SalvageForm onSuccess={vi.fn()} onCancel={vi.fn()} />);
+    for (const label of ["File Number", "Claim Number", "Policy Number", "Report Date", "Date Received", "Next Report Due", "Appraiser Name",
+      "Appraiser Phone", "Appraiser Email", "Adjuster Name", "Insured Name", "Company Name", "Company Address", "Appraiser Comments"]) {
+      expect(screen.getByLabelText(label)).toHaveAttribute("aria-required", "true");
+    }
+    expect(screen.getByLabelText("Follow-up")).not.toHaveAttribute("aria-required");
+    fireEvent.submit(screen.getByRole("button", { name: "Create Report" }).closest("form")!);
+    expect(SalvageService.create).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Please fill the required boxes: File Number, Claim Number, Policy Number, Adjuster Name, Insured Name, Appraiser Comments.");
+    expect(screen.getByLabelText("File Number")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByLabelText("File Number")).toHaveFocus();
+    expect(screen.getByLabelText("Appraiser Name")).not.toHaveAttribute("aria-invalid");
+    fireEvent.change(screen.getByLabelText("File Number"), { target: { value: "FILE-9" } });
+    expect(screen.getByLabelText("File Number")).not.toHaveAttribute("aria-invalid");
+  });
 });

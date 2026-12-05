@@ -28,13 +28,26 @@ export const SALVAGE_MAX_ADDITIONAL_UNITS = 9;
 export const SALVAGE_MAX_UNIT_PHOTOS = 50;
 export const SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS = 150;
 
-/** Report-level (claim) fields. */
-export const SALVAGE_REPORT_APPRAISAL_FIELDS = ["report_number", "cause_of_loss_comments", "follow_up"] as const;
+/**
+ * Report-level (claim) fields. inspection_date was added on 2026-12-05 with
+ * the unit fields photo_captions, betterment_rate, repair_notes and
+ * acv_worksheet, from the owner's four MCD Appraisals sample reports (files
+ * 95141, 95229, 95550, 95596): photo pages dated by the inspection and
+ * captioned photo by photo, an itemized repair estimate with betterment by
+ * line and tax notes, and a declining-balance Actual Cash Value worksheet.
+ */
+export const SALVAGE_REPORT_APPRAISAL_FIELDS = ["report_number", "cause_of_loss_comments", "follow_up", "inspection_date"] as const;
 /** Unit fields new to the report; unit 1 keeps them at the top level. */
 export const SALVAGE_UNIT_APPRAISAL_FIELDS = [
   "unit_label", "licence_plate", "limit_of_insurance", "coverage", "deductible", "hours", "pre_existing_damage",
   "damage_comments", "loss_status", "repair_estimate_appendix", "value_basis", "appraiser_reserve", "salvage_value", "repair_summary",
+  "repair_notes", "betterment_rate", "photo_captions", "acv_worksheet",
 ] as const;
+
+/** One caption per photo, in photo order. */
+export const SALVAGE_PHOTO_CAPTION_LENGTH = 300;
+/** Components in one Actual Cash Value worksheet. */
+export const SALVAGE_ACV_MAX_COMPONENTS = 20;
 
 const TEXT_LIMITS: Record<string, number> = {
   // report level
@@ -42,6 +55,7 @@ const TEXT_LIMITS: Record<string, number> = {
   // every unit
   unit_label: 120, licence_plate: 40, limit_of_insurance: 60, coverage: 120, deductible: 60, hours: 120,
   pre_existing_damage: 2000, damage_comments: 4000, loss_status: 60, repair_estimate_appendix: 64, salvage_value: 60,
+  repair_notes: 4000,
   // additional units only (unit 1 already has these fields)
   item_type: 120, year: 10, make: 120, item_model: 120, vin: 64, item_condition: 2000, inspection_comments: 4000,
   damage_description: 8000, is_repairable: 40, repair_facility: 300, repair_facility_comments: 4000, replacement_cost_references: 2000,
@@ -52,16 +66,17 @@ const REPAIR_SUMMARY_KEYS = ["parts", "labour", "betterment", "shop_supplies", "
 const UNIT_EDITABLE = [
   ...Object.keys(TEXT_LIMITS).filter((key) => !["cause_of_loss_comments", "follow_up"].includes(key)),
   "appraiser_reserve", "actual_cash_value", "replacement_cost", "value_basis", "repair_summary", "research", "damage_marks",
+  "betterment_rate", "photo_captions", "acv_worksheet",
 ] as const;
 
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
 const isObject = (value: unknown): value is Record<string, any> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-export function salvageAppraisalText(key: string, value: unknown): string {
+export function salvageAppraisalText(key: string, value: unknown, maxLength?: number): string {
   if (value === null || value === undefined) return "";
   if (!["string", "number", "boolean"].includes(typeof value)) throw new SalvageAppraisalFieldError(`Invalid ${key}.`);
   const text = String(value).trim();
-  const limit = TEXT_LIMITS[key] ?? 2000;
+  const limit = maxLength ?? TEXT_LIMITS[key] ?? 2000;
   if (text.length > limit) throw new SalvageAppraisalFieldError(`${key} is too long (at most ${limit} characters).`);
   if (key === "loss_status" && text && !(SALVAGE_LOSS_STATUSES as readonly string[]).includes(text)) {
     throw new SalvageAppraisalFieldError(`Invalid loss_status; use one of: ${SALVAGE_LOSS_STATUSES.join(", ")}.`);
@@ -96,12 +111,82 @@ export function salvageRepairSummary(value: unknown): Record<string, number | nu
   return Object.fromEntries(REPAIR_SUMMARY_KEYS.filter((key) => own(value, key)).map((key) => [key, salvageAppraisalMoney(`repair_summary ${key}`, value[key])]));
 }
 
+/** A percentage from 0 to 100, or null when left blank. */
+export function salvageAppraisalPercent(key: string, value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const rate = typeof value === "number" ? value : Number(String(value).replace(/[%\s]/g, ""));
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new SalvageAppraisalFieldError(`Invalid ${key}: use a percentage from 0 to 100.`);
+  return Math.round(rate * 1000) / 1000;
+}
+
+/** The date of the inspection as YYYY-MM-DD, or "" when left blank. */
+export function salvageInspectionDate(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  const raw = value instanceof Date ? value.toISOString().slice(0, 10) : typeof value === "string" ? value.trim().slice(0, 10) : "";
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T12:00:00Z`) : null;
+  if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== raw) {
+    throw new SalvageAppraisalFieldError("Invalid inspection_date: use a date such as 2026-11-24.");
+  }
+  return raw;
+}
+
+/** Photo captions in photo order; blanks keep their place, trailing blanks are dropped. */
+export function salvagePhotoCaptions(value: unknown): string[] {
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value) || value.length > SALVAGE_MAX_UNIT_PHOTOS) {
+    throw new SalvageAppraisalFieldError(`Invalid photo_captions: at most ${SALVAGE_MAX_UNIT_PHOTOS} captions.`);
+  }
+  const captions = value.map((caption) => salvageAppraisalText("photo caption", caption, SALVAGE_PHOTO_CAPTION_LENGTH).replace(/\s+/g, " "));
+  while (captions.length && !captions[captions.length - 1]) captions.pop();
+  return captions;
+}
+
+export type SalvageAcvWorksheet = {
+  age_years: number | null;
+  components: { name: string; replacement_cost: number | null; annual_rate: number | null }[];
+  basis_notes: string;
+  rate_support: string;
+};
+
+/**
+ * The declining-balance Actual Cash Value worksheet: the unit's age and each
+ * component's replacement cost and annual depreciation rate, with the
+ * appraiser's valuation basis and rate support. Null when left out.
+ */
+export function salvageAcvWorksheet(value: unknown): SalvageAcvWorksheet | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (!isObject(value)) throw new SalvageAppraisalFieldError("Invalid acv_worksheet.");
+  const components = value.components ?? [];
+  if (!Array.isArray(components) || components.length > SALVAGE_ACV_MAX_COMPONENTS) {
+    throw new SalvageAppraisalFieldError(`Invalid acv_worksheet: at most ${SALVAGE_ACV_MAX_COMPONENTS} components.`);
+  }
+  const age = value.age_years === null || value.age_years === undefined || value.age_years === "" ? null : Number(value.age_years);
+  if (age !== null && (!Number.isFinite(age) || age < 0 || age > 100)) throw new SalvageAppraisalFieldError("Invalid acv_worksheet age: use 0 to 100 years.");
+  return {
+    age_years: age === null ? null : Math.round(age * 100) / 100,
+    components: components.map((raw) => {
+      if (!isObject(raw)) throw new SalvageAppraisalFieldError("Invalid acv_worksheet component.");
+      return {
+        name: salvageAppraisalText("acv_worksheet component name", raw.name, 120),
+        replacement_cost: salvageAppraisalMoney("acv_worksheet replacement cost", raw.replacement_cost),
+        annual_rate: salvageAppraisalPercent("acv_worksheet annual rate", raw.annual_rate),
+      };
+    }),
+    basis_notes: salvageAppraisalText("acv_worksheet valuation basis", value.basis_notes, 4000),
+    rate_support: salvageAppraisalText("acv_worksheet rate support", value.rate_support, 4000),
+  };
+}
+
 /** Normalize one report/unit field from SALVAGE_REPORT_APPRAISAL_FIELDS or SALVAGE_UNIT_APPRAISAL_FIELDS. */
 export function normalizeSalvageAppraisalField(key: string, value: unknown): unknown {
   if (key === "report_number") return salvageReportNumber(value);
   if (key === "value_basis") return salvageValueBasis(value);
   if (key === "appraiser_reserve") return salvageAppraisalMoney(key, value);
   if (key === "repair_summary") return salvageRepairSummary(value);
+  if (key === "inspection_date") return salvageInspectionDate(value);
+  if (key === "betterment_rate") return salvageAppraisalPercent(key, value);
+  if (key === "photo_captions") return salvagePhotoCaptions(value);
+  if (key === "acv_worksheet") return salvageAcvWorksheet(value);
   return salvageAppraisalText(key, value);
 }
 
@@ -114,6 +199,9 @@ function editableUnitFields(raw: Record<string, any>, photoCount: number): Recor
     else if (key === "damage_marks") unit.damage_marks = normalizeSalvageDamageMarks(value, photoCount);
     else if (key === "value_basis") unit.value_basis = salvageValueBasis(value);
     else if (key === "repair_summary") unit.repair_summary = salvageRepairSummary(value);
+    else if (key === "betterment_rate") unit.betterment_rate = salvageAppraisalPercent(key, value);
+    else if (key === "photo_captions") unit.photo_captions = salvagePhotoCaptions(value);
+    else if (key === "acv_worksheet") unit.acv_worksheet = salvageAcvWorksheet(value);
     else if (["appraiser_reserve", "actual_cash_value", "replacement_cost"].includes(key)) unit[key] = salvageAppraisalMoney(key, value);
     else unit[key] = salvageAppraisalText(key, value);
   }

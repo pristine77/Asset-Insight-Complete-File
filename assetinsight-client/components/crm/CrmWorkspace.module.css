@@ -41,6 +41,9 @@
 .lastUpdate > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; }
 .table .openCell { padding: 0 8px 0 0; }
 .table .checkboxCell { width: 38px; padding: 12px 8px 12px 14px; }
+/* The "#" column (components/ui/ListNumber): room for a four-digit number, little taken from Last update. */
+.table th.numberCell { width: 44px; }
+.table .numberCell { padding-inline: 6px; }
 .checkboxCell input { width: 17px; height: 17px; accent-color: var(--app-accent); cursor: pointer; }
 .mobileLabel { display: none; }
 .pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--app-border); font-size: .78rem; color: var(--app-text-muted); }
@@ -73,19 +76,21 @@
   .table, .table tbody { display: block; }
   .tableRegion { max-height: none; overflow: visible; }
   .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 8px; position: relative; padding: 13px 12px; border-top: 1px solid var(--app-border); }
+  /* Number badge | contact | checkbox on the first line; the lines below run full width. */
+  .table tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 7px 8px; position: relative; padding: 13px 12px; border-top: 1px solid var(--app-border); }
   .table td { display: block; border: 0; padding: 0; }
-  .contact { grid-column: 1; }
+  .table .numberCell { grid-column: 1; grid-row: 1; align-self: start; padding: 0; }
+  .contact { grid-column: 2; grid-row: 1; }
   .contactButton { font-size: .91rem; white-space: normal; }
   .contact > span { font-size: .8rem; }
   .stageCell { grid-column: 1 / -1; grid-row: 2; padding-right: 20px !important; }
-  .source { grid-column: 1; grid-row: 3; font-size: .76rem; }
+  .source { grid-column: 1 / 3; grid-row: 3; font-size: .76rem; }
   .due { grid-column: 1 / -1; grid-row: 4; font-size: .77rem; }
   .mobileLabel { display: inline; }
   .lastUpdate { display: none !important; }
   .table .openCell { position: absolute; top: 8px; right: 4px; }
   .table tr:has(.checkboxCell) .openCell { top: 51px; }
-  .table .checkboxCell { grid-column: 2; grid-row: 1; width: auto; padding: 4px 8px; }
+  .table .checkboxCell { grid-column: 3; grid-row: 1; width: auto; padding: 4px 8px; }
   .table tr:has(.checkboxCell) .contact { padding-right: 0; }
   .table .contact { padding-right: 32px; }
   .pager { padding: 12px; flex-wrap: wrap; }

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ProposalValuationList from "./ProposalValuationList";
 
@@ -58,5 +58,20 @@ describe("ProposalValuationList", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("owner")).toBeInTheDocument();
     expect(screen.getByText("evaluator")).toBeInTheDocument();
+  });
+
+  // Owner, 2026-12-05: "add numbering to all tasks in the App and Web".
+  it("numbers the valuations shown, after the search", async () => {
+    render(<ProposalValuationList />);
+
+    const owned = await screen.findByRole("link", { name: /Owned valuation/ });
+    expect(within(owned).getByRole("img", { name: "1 of 2" })).toHaveTextContent(/^1$/);
+    expect(
+      within(screen.getByRole("link", { name: /Assigned valuation/ })).getByRole("img", { name: "2 of 2" })
+    ).toHaveTextContent(/^2$/);
+
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "assigned" } });
+    const assigned = await screen.findByRole("img", { name: "1 of 1" });
+    expect(assigned.closest("a")).toHaveAttribute("href", "/proposal-valuations/assigned-report");
   });
 });

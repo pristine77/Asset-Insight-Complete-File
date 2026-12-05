@@ -141,8 +141,21 @@
       /* Photographs: four to a page. */
       .photos { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
       .photos figure { margin: 0; border: 1px solid var(--rule); break-inside: avoid; }
-      .photos img { display: block; width: 100%; height: 100mm; object-fit: contain; background: var(--tint); }
+      .photos img { display: block; width: 100%; height: 92mm; object-fit: contain; background: var(--tint); }
       .photos figcaption { padding: 3px 6px; font-size: 8pt; color: var(--muted); border-top: 1px solid var(--rule); }
+      .photos figcaption strong { color: var(--ink); }
+      .photo-head { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 6px; padding-bottom: 3px; border-bottom: 1px solid var(--rule); font-size: 8pt; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      .photo-count { margin: 6px 0 0; text-align: right; font-size: 8pt; color: var(--muted); }
+
+      /* Itemized repair estimate, unit schedule, notes kept as typed. */
+      .itemized, .schedule { table-layout: fixed; font-size: 7.5pt; }
+      /* Money columns fit amounts such as CA$138,500.00; headings wrap (e.g. "Replacement Cost"). */
+      .grid-table.itemized th, .grid-table.schedule th { font-size: 6.5pt; letter-spacing: 0.02em; white-space: normal; vertical-align: bottom; line-height: 1.25; }
+      .grid-table.itemized th, .grid-table.itemized td, .grid-table.schedule th, .grid-table.schedule td { padding: 3px 4px; }
+      .itemized td.minus { color: var(--muted); }
+      .wrap { overflow-wrap: anywhere; }
+      .pre { white-space: pre-line; }
+      .other-value { display: flex; justify-content: space-between; gap: 10px; margin: 4px 0 0; padding: 0 9px; color: var(--muted); }
 
       /* Reserved pages for uploaded PDFs; the renderer draws onto them. */
       .slot { break-before: page; min-height: 1mm; }
@@ -170,6 +183,14 @@
       {{/each}}
     </div>
 
+    {{#if v.reportRows.length}}
+    <h3 class="part">{{v.labels.reportDetails}}</h3>
+    <table class="facts pairs"><tbody>
+      {{#each v.reportRows}}{{#if (isEven @index)}}<tr><th>{{label}}</th><td>{{value}}</td>{{else}}<th>{{label}}</th><td>{{value}}</td></tr>{{/if}}{{/each}}
+      {{#if (isOdd v.reportRows.length)}}<th></th><td></td></tr>{{/if}}
+    </tbody></table>
+    {{/if}}
+
     <h3 class="part">{{v.labels.assignment}}</h3>
     <table class="facts pairs"><tbody>
       {{#each v.assignmentRows}}{{#if (isEven @index)}}<tr><th>{{label}}</th><td>{{value}}</td>{{else}}<th>{{label}}</th><td>{{value}}</td></tr>{{/if}}{{/each}}
@@ -191,6 +212,18 @@
       </tbody>
     </table>
     <p class="muted" style="margin-top:4px">{{v.labels.reserve}}: {{v.labels.lessDeductible}}.</p>
+
+    {{#if v.schedule}}
+    <!-- Several units: one line each, as the company's bin list (owner's samples, 2026-12-05). -->
+    <h3 class="part">{{v.labels.unitSchedule}}</h3>
+    <table class="grid-table schedule">
+      <thead><tr><th style="width:3%">#</th><th>{{v.labels.unit}}</th><th style="width:5.5%">{{v.labels.year}}</th><th style="width:9%">{{v.labels.make}}</th><th style="width:9%">{{v.labels.model}}</th><th style="width:11%">{{v.labels.serial}}</th><th class="num" style="width:12%">{{v.labels.repairCost}}</th><th style="width:8.5%">{{v.labels.limit}}</th><th class="num" style="width:12%">{{v.labels.replacement}}</th><th class="num" style="width:12%">{{v.labels.acv}}</th></tr></thead>
+      <tbody>
+        {{#each v.units}}<tr><td>{{number}}</td><td>{{#if label}}{{label}}{{else}}{{status}}{{/if}}<br /><span class="muted">{{status}}</span></td><td>{{schedule.year}}</td><td>{{schedule.make}}</td><td>{{schedule.model}}</td><td class="wrap">{{schedule.serial}}</td><td class="num">{{#if (eq schedule.repairCost null)}}—{{else}}{{currencyFormat schedule.repairCost}}{{/if}}</td><td>{{schedule.limit}}</td><td class="num">{{#if (eq schedule.replacementCost null)}}—{{else}}{{currencyFormat schedule.replacementCost}}{{/if}}</td><td class="num">{{#if (eq schedule.acv null)}}—{{else}}{{currencyFormat schedule.acv}}{{/if}}</td></tr>{{/each}}
+        <tr class="sum"><td></td><td>{{v.labels.total}}</td><td></td><td></td><td></td><td></td><td class="num">{{#if (eq v.schedule.totals.repairCost null)}}—{{else}}{{currencyFormat v.schedule.totals.repairCost}}{{/if}}</td><td></td><td class="num">{{#if (eq v.schedule.totals.replacementCost null)}}—{{else}}{{currencyFormat v.schedule.totals.replacementCost}}{{/if}}</td><td class="num">{{#if (eq v.schedule.totals.acv null)}}—{{else}}{{currencyFormat v.schedule.totals.acv}}{{/if}}</td></tr>
+      </tbody>
+    </table>
+    {{/if}}
 
     {{#if v.comments}}
     <h3 class="part">{{v.labels.comments}}</h3>
@@ -245,6 +278,7 @@
             {{#each repairLines}}<tr class="{{kind}}"><td>{{label}}</td><td class="amt">{{#if text}}{{text}}{{else}}{{#if (eq kind "minus")}}−{{/if}}{{currencyFormat amount}}{{/if}}</td></tr>{{/each}}
           </tbody></table>
           {{#if repairNote}}<p class="muted" style="margin:4px 8px 6px">{{repairNote}}</p>{{/if}}
+          {{#unless itemized}}{{#if repairNotes}}<p class="muted pre" style="margin:4px 8px 6px"><strong>{{../v.labels.notes}}:</strong> {{repairNotes}}</p>{{/if}}{{/unless}}
         </section>
         <section class="panel">
           <h4>{{../v.labels.valuation}}</h4>
@@ -254,6 +288,7 @@
               <span class="choice{{#if (eq valueBasis "replacement")}} on{{/if}}"><span class="box{{#if (eq valueBasis "replacement")}} on{{/if}}"></span>{{../v.labels.replacement}}</span>
             </div>
             <div class="callout plain"><span>{{../v.labels.ourOpinion}}</span><span class="amt">{{#if (eq valueAmount null)}}{{valueNote}}{{else}}{{currencyFormat valueAmount}}{{/if}}</span></div>
+            {{#if otherValue}}<p class="other-value"><span>{{otherValue.label}}</span><span>{{currencyFormat otherValue.amount}}</span></p>{{/if}}
             {{#if references}}<p class="muted" style="margin-top:5px"><strong>{{../v.labels.references}}:</strong> {{references}}</p>{{/if}}
           </div>
         </section>
@@ -262,6 +297,76 @@
         <div class="callout"><span>{{../v.labels.reserve}} <span class="muted" style="font-weight:400">({{../v.labels.lessDeductible}})</span></span><span class="amt">{{#if (eq reserve null)}}{{reserveText}}{{else}}{{currencyFormat reserve}}{{/if}}</span></div>
         <div class="callout plain"><span>{{../v.labels.salvage}}</span><span class="amt">{{#if (eq salvage null)}}{{salvageText}}{{else}}{{currencyFormat salvage}}{{/if}}</span></div>
       </div>
+
+      {{#if itemized}}
+      <!-- The itemized repair estimate, line by line (owner's samples, 2026-12-05). -->
+      <div class="page-break">
+        <h3 class="part" style="margin-top:0">{{../v.labels.itemized}} — {{../v.labels.unit}} {{number}}</h3>
+        <table class="grid-table itemized">
+          <thead><tr>
+            <th style="width:3.5%">#</th><th>{{../v.labels.description}}</th>
+            {{#if itemized.showPartNumber}}<th style="width:10%">{{../v.labels.partNo}}</th>{{/if}}
+            <th class="num" style="width:5%">{{../v.labels.qty}}</th><th class="num" style="width:12%">{{../v.labels.price}}</th><th class="num" style="width:12%">{{../v.labels.lineTotal}}</th>
+            {{#if itemized.showBetterment}}<th class="num" style="width:12%">{{../v.labels.bettermentPct}} {{itemized.bettermentRateText}}</th>{{/if}}
+            {{#if itemized.showMisc}}<th class="num" style="width:11%">{{../v.labels.misc}}</th>{{/if}}
+            {{#if itemized.showLabour}}<th class="num" style="width:5.5%">{{../v.labels.hours}}</th><th class="num" style="width:12%">{{../v.labels.labour}}</th>{{/if}}
+          </tr></thead>
+          <tbody>
+            {{#each itemized.lines}}<tr>
+              <td>{{number}}</td><td>{{description}}</td>
+              {{#if ../itemized.showPartNumber}}<td class="wrap">{{partNumber}}</td>{{/if}}
+              <td class="num">{{quantity}}</td><td class="num">{{#if (eq price null)}}{{else}}{{currencyFormat price}}{{/if}}</td><td class="num">{{#if (eq total null)}}{{else}}{{currencyFormat total}}{{/if}}</td>
+              {{#if ../itemized.showBetterment}}<td class="num minus">{{#if (eq betterment null)}}{{else}}−{{currencyFormat betterment}}{{/if}}</td>{{/if}}
+              {{#if ../itemized.showMisc}}<td class="num">{{#if (eq misc null)}}{{else}}{{currencyFormat misc}}{{/if}}</td>{{/if}}
+              {{#if ../itemized.showLabour}}<td class="num">{{hours}}</td><td class="num">{{#if (eq labour null)}}{{else}}{{currencyFormat labour}}{{/if}}</td>{{/if}}
+            </tr>{{/each}}
+          </tbody>
+        </table>
+        <div class="two" style="margin-top:8px">
+          <div>
+            {{#if itemized.labourRate}}<p class="muted">{{../v.labels.labourRate}} {{currencyFormat itemized.labourRate}} {{../v.labels.perHour}}.</p>{{/if}}
+            {{#if itemized.showBetterment}}<p class="muted">{{../v.labels.bettermentOnParts}}: {{itemized.bettermentRateText}}.</p>{{/if}}
+            {{#if repairNotes}}<section class="panel"><h4>{{../v.labels.notes}}</h4><p class="pre" style="margin:5px 8px 7px">{{repairNotes}}</p></section>{{/if}}
+          </div>
+          <section class="panel">
+            <h4>{{../v.labels.repairEstimate}}</h4>
+            <table class="ledger"><tbody>
+              {{#each repairLines}}<tr class="{{kind}}"><td>{{label}}</td><td class="amt">{{#if text}}{{text}}{{else}}{{#if (eq kind "minus")}}−{{/if}}{{currencyFormat amount}}{{/if}}</td></tr>{{/each}}
+            </tbody></table>
+          </section>
+        </div>
+      </div>
+      {{/if}}
+
+      {{#if acvWorksheet}}
+      <!-- The declining-balance Actual Cash Value worksheet (owner's sample, file 95229). -->
+      <div class="keep" style="margin-top:12px">
+        <h3 class="part">{{../v.labels.acvWorksheet}} — {{../v.labels.unit}} {{number}}</h3>
+        <div class="callout"><span>{{../v.labels.acv}}{{#if (gt acvWorksheet.ageYears 0)}} <span class="muted" style="font-weight:400">({{../v.labels.age}}: {{acvWorksheet.ageYears}} {{../v.labels.years}})</span>{{/if}}</span><span class="amt">{{#if (eq acvWorksheet.roundedValue null)}}{{../v.labels.notEstablished}}{{else}}{{currencyFormat acvWorksheet.roundedValue}}{{/if}}</span></div>
+        <h4 class="sub">{{../v.labels.decliningBalance}}</h4>
+        <table class="grid-table">
+          <thead><tr><th>{{../v.labels.component}}</th><th class="num" style="width:20%">{{../v.labels.replacement}}</th><th class="num" style="width:14%">{{../v.labels.annualRate}}</th><th class="num" style="width:20%">{{../v.labels.retained}}</th></tr></thead>
+          <tbody>
+            {{#each acvWorksheet.rows}}<tr><td>{{name}}</td><td class="num">{{#if (eq replacementCost null)}}—{{else}}{{currencyFormat replacementCost}}{{/if}}</td><td class="num">{{rateText}}</td><td class="num">{{#if (eq retained null)}}—{{else}}{{currencyFormat retained}}{{/if}}</td></tr>{{/each}}
+            <tr class="sum"><td>{{../v.labels.totalBeforeRounding}}</td><td class="num">{{#if (eq acvWorksheet.totalReplacementCost null)}}—{{else}}{{currencyFormat acvWorksheet.totalReplacementCost}}{{/if}}</td><td></td><td class="num">{{#if (eq acvWorksheet.totalRetained null)}}—{{else}}{{currencyFormat acvWorksheet.totalRetained}}{{/if}}</td></tr>
+          </tbody>
+        </table>
+        <p class="muted" style="margin-top:4px">{{#if (eq acvWorksheet.depreciation null)}}{{else}}{{../v.labels.totalDepreciation}}: {{currencyFormat acvWorksheet.depreciation}}. {{/if}}{{../v.labels.roundedNote}} {{../v.labels.acvMethod}}</p>
+        {{#if acvWorksheet.basisNotes}}<h4 class="sub">{{../v.labels.valuationBasis}}</h4><p class="pre">{{acvWorksheet.basisNotes}}</p>{{/if}}
+        {{#if acvWorksheet.rateSupport}}<h4 class="sub">{{../v.labels.rateSupport}}</h4><p class="pre">{{acvWorksheet.rateSupport}}</p>{{/if}}
+      </div>
+      {{/if}}
+
+      {{#unless researched}}{{#if market.comparables.length}}
+      <!-- Comparable sales for a unit without market research (owner's samples, 2026-12-05). -->
+      <div class="keep" style="margin-top:12px">
+        <h3 class="part">{{../v.labels.comparableSales}} — {{../v.labels.unit}} {{number}}</h3>
+        <table class="grid-table">
+          <thead><tr><th style="width:5%">#</th><th>{{../v.labels.description}}</th><th style="width:24%">{{../v.labels.location}}</th><th class="num" style="width:18%">{{../v.labels.askingPrice}}</th></tr></thead>
+          <tbody>{{#each market.comparables}}<tr><td>{{number}}</td><td>{{#if (safeReportUrl url)}}<a href="{{safeReportUrl url}}">{{title}}</a>{{else}}{{title}}{{/if}}</td><td>{{location}}</td><td class="num">{{#if (eq price null)}}—{{else}}{{currencyFormat price}}{{/if}}</td></tr>{{/each}}</tbody>
+        </table>
+      </div>
+      {{/if}}{{/unless}}
 
       {{#if researched}}
       <div class="page-break">
@@ -319,10 +424,20 @@
       {{/if}}
 
       {{#if photos.length}}
-      <div class="page-break">
-        <h3 class="part" style="margin-top:0">{{../v.labels.photographs}} — {{../v.labels.unit}} {{number}}</h3>
-        <div class="photos">{{#each photos}}<figure><img src="{{src}}" alt="{{../../v.labels.photo}} {{index}}" /><figcaption>{{../../v.labels.photo}} {{index}}</figcaption></figure>{{/each}}</div>
+      <!--
+        Photographs four to a page. Each page carries the company's photo-page
+        header (inspection photographs and date; our file, the insured and the
+        unit), each photo its numbered caption, and the page its "1 / 3"
+        count (owner's samples, 2026-12-05).
+      -->
+      {{#each photoPages}}
+      <div class="page-break photo-page">
+        {{#if @first}}<h3 class="part" style="margin-top:0">{{../../v.labels.photographs}} — {{../../v.labels.unit}} {{../number}}</h3>{{/if}}
+        <div class="photo-head"><span>{{../../v.labels.inspectionPhotographs}}{{#if ../../v.inspectionDate}} / {{../../v.inspectionDate}}{{/if}}</span><span>{{../photoHeader}}</span></div>
+        <div class="photos">{{#each photos}}<figure><img src="{{src}}" alt="{{../../../v.labels.photo}} {{index}}" /><figcaption><strong>{{../../../v.labels.photo}} {{index}}.</strong>{{#if caption}} {{caption}}{{/if}}</figcaption></figure>{{/each}}</div>
+        <p class="photo-count">{{number}} / {{../photoPages.length}}</p>
       </div>
+      {{/each}}
       {{/if}}
     </section>
     {{/each}}

@@ -72,12 +72,15 @@ describe("Salvage full-page review lifecycle", () => {
 
   it("shows the saved data and all photos, saves once with its base revision without generating files", async () => {
     await open();
+    fireEvent.click(screen.getByRole("tab", { name: /Photos/ }));
     expect(screen.getAllByRole("button", { name: /^View photo/ })).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "View photo 2" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("Photo 2 of 2");
     fireEvent.click(screen.getByRole("button", { name: "Close photo" }));
     fireEvent.change(screen.getByLabelText("Appraiser comments"), { target: { value: "Reviewed multiline\nnotes" } });
-    expect(screen.getByRole("button", { name: "Submit report" })).toBeDisabled();
+    // Unsaved edits turn Submit into Save & regenerate.
+    expect(screen.queryByRole("button", { name: "Submit report" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save & regenerate report" })).toBeEnabled();
     const saving = deferred<{ data: SalvageReport }>();
     vi.mocked(SalvageService.savePreview).mockReturnValue(saving.promise);
     const save = screen.getByRole("button", { name: "Save changes" });
@@ -113,12 +116,12 @@ describe("Salvage full-page review lifecycle", () => {
     fireEvent.change(screen.getByLabelText("Hours"), { target: { value: "4" } });
     fireEvent.change(screen.getByLabelText("Taxes"), { target: { value: "25" } });
     fireEvent.change(screen.getByLabelText("Damage description"), { target: { value: "Reviewed damage" } });
-    fireEvent.change(screen.getByLabelText("Actual cash value"), { target: { value: "1200" } });
-    expect(screen.getAllByLabelText("Line total").map((input) => (input as HTMLInputElement).value)).toEqual(["300", "200"]);
+    fireEvent.change(screen.getByLabelText("Actual Cash Value"), { target: { value: "1200" } });
+    expect(screen.getAllByLabelText("Line total").map((input) => (input as HTMLInputElement).value)).toEqual(["$300.00", "$200.00"]);
     for (const input of screen.getAllByLabelText("Line total")) expect(input).toHaveAttribute("readonly");
-    expect(screen.getByLabelText("Parts subtotal")).toHaveValue(300);
-    expect(screen.getByLabelText("Labour total")).toHaveValue(200);
-    expect(screen.getByLabelText("Total repair estimate")).toHaveValue(525);
+    expect(screen.getByLabelText("Parts subtotal")).toHaveValue("$300.00");
+    expect(screen.getByLabelText("Labour total")).toHaveValue("$200.00");
+    expect(screen.getByLabelText("Total repair estimate")).toHaveValue("$525.00");
     expect(screen.getByLabelText("Fair market value")).toHaveValue("CA$10,000");
     vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: report({ revision: 3 }) });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));

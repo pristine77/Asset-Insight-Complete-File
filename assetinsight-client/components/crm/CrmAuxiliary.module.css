@@ -28,7 +28,9 @@
 .transferRow { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 14px; padding: 18px 0; border-bottom: 1px solid var(--app-border); }
 .transferMain { min-width: 0; display: grid; gap: 4px; overflow-wrap: anywhere; font-size: .82rem; }
 .transferMain strong { color: var(--app-text-strong); font-size: .9rem; }
-.transferMain span, .transferMain time { color: var(--app-text-muted); }
+/* The request's number badge, then the task's name. */
+.transferTitle { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.transferMain > span, .transferMain time { color: var(--app-text-muted); }
 .transferMain time { font-size: .75rem; }
 .transferMain p { white-space: pre-wrap; margin: 5px 0; line-height: 1.5; }
 .transferActions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }

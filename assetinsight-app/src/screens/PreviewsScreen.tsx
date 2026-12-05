@@ -17,6 +17,7 @@ import api from '../services/api';
 import { assetService } from '../services/assetService';
 import reportDraftService, { type ReportDraft } from '../services/reportDraftService';
 import AssetMergeSheet from '../components/AssetMergeSheet';
+import ListNumberBadge from '../components/ListNumberBadge';
 import { useAppTheme, type AppThemeColors } from '../context/ThemeContext';
 import salvageService from '../services/salvageService';
 import { salvageDisplayText } from '../utils/salvageDisplayText';
@@ -325,6 +326,7 @@ const PreviewsScreen = ({
       : activeTab === 'submitted'
         ? submittedItems
         : mappedDraftItems;
+  const visibleCount = visibleItems.length;
   const activeJobCount = items.filter(
     (item) =>
       item.workflowStage === 'preparing_preview' ||
@@ -550,7 +552,7 @@ const PreviewsScreen = ({
   );
 
   const renderItem = useCallback(
-    ({ item }: { item: PreviewItem }) => {
+    ({ item, index }: { item: PreviewItem; index: number }) => {
       const statusBadge = getStatusBadge(item);
       const typeBadge = getTypeBadge(item.type);
       const isDeclined = item.status === 'declined';
@@ -581,8 +583,12 @@ const PreviewsScreen = ({
       return (
         <View style={[styles.card, { borderLeftColor: statusBadge.text }]}>
           <View style={styles.cardHeader}>
-            <View style={[styles.typeIcon, { backgroundColor: typeBadge.bg }]}>
-              <Feather name={typeBadge.icon} size={20} color={typeBadge.text} />
+            {/* The preview's number in the list, on the icon's corner (owner, 2026-12-05). */}
+            <View>
+              <View style={[styles.typeIcon, { backgroundColor: typeBadge.bg }]}>
+                <Feather name={typeBadge.icon} size={20} color={typeBadge.text} />
+              </View>
+              <ListNumberBadge index={index} total={visibleCount} style={styles.typeIconNumber} />
             </View>
             <View style={styles.cardTitleWrap}>
               <Text style={styles.cardTitle} numberOfLines={2}>{item.title}</Text>
@@ -842,6 +848,7 @@ const PreviewsScreen = ({
       draftActionId,
       retryingId,
       styles,
+      visibleCount,
     ]
   );
 
@@ -1202,6 +1209,7 @@ const createStyles = (colors: AppThemeColors, isTablet: boolean) =>
     },
     cardHeader: { flexDirection: 'row', alignItems: 'center' },
     typeIcon: { width: 42, height: 42, borderRadius: 9, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+    typeIconNumber: { position: 'absolute', top: -9, left: -9, borderWidth: 2, borderColor: colors.surface },
     cardTitleWrap: { flex: 1, minWidth: 0, paddingRight: 8 },
     cardTitle: { color: colors.text, fontSize: 14, lineHeight: 18, fontWeight: '900' },
     cardDate: { color: colors.textMuted, fontSize: 10.5, marginTop: 3 },

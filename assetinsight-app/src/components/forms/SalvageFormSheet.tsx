@@ -454,7 +454,8 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 </View>
               </View>
 
-              <DateField label="Next report due" optional value={nextReportDue} onChange={setNextReportDue} />
+              {/* The server needs this date to create the report. */}
+              <DateField label="Next report due" required value={nextReportDue} onChange={setNextReportDue} />
             </View>
 
             <View style={styles.section}>

@@ -44,6 +44,7 @@ describe("damage loops in the Salvage preview", () => {
     vi.mocked(SalvageService.getPreview).mockResolvedValue({ data: report() });
     render(<SalvagePreviewWorkspace reportId="salvage-1" />);
     await screen.findByDisplayValue("CLAIM-157");
+    fireEvent.click(screen.getByRole("tab", { name: /Photos/ }));
     expect(screen.getByText("1 damage area")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "View photo 1" }));
@@ -56,6 +57,7 @@ describe("damage loops in the Salvage preview", () => {
     vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: { ...report(), revision: 3 } });
     render(<SalvagePreviewWorkspace reportId="salvage-1" />);
     await screen.findByDisplayValue("CLAIM-157");
+    fireEvent.click(screen.getByRole("tab", { name: /Photos/ }));
 
     fireEvent.click(screen.getByRole("button", { name: "View photo 2" }));
     fireEvent.click(screen.getByRole("button", { name: /Mark damage/ }));

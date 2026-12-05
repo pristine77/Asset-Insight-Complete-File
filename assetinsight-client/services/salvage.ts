@@ -29,7 +29,30 @@ export type SalvageUnitFields = {
   hours?: string; pre_existing_damage?: string; damage_comments?: string; loss_status?: string;
   repair_estimate_appendix?: string; value_basis?: "" | "acv" | "replacement"; appraiser_reserve?: number | null;
   salvage_value?: string; repair_summary?: SalvageRepairSummary;
+  /*
+    From the owner's sample reports (2026-12-05): notes printed under the
+    itemized estimate, a betterment % taken off each itemized part, one caption
+    per photo (in photo order), and the declining-balance ACV worksheet.
+  */
+  repair_notes?: string; betterment_rate?: number | null; photo_captions?: string[]; acv_worksheet?: SalvageAcvWorksheet | null;
 };
+export type SalvageAcvComponent = { name?: string; replacement_cost?: number | null; annual_rate?: number | null };
+export type SalvageAcvWorksheet = { age_years?: number | null; components?: SalvageAcvComponent[]; basis_notes?: string; rate_support?: string };
+const finite = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+const cents = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+/** Mirrors the report: each component's cost × (1 − rate)^age, totalled, then rounded to the nearest 100. */
+export function salvageAcvWorksheetTotals(sheet: SalvageAcvWorksheet | null | undefined) {
+  const age = finite(sheet?.age_years);
+  const rows = (sheet?.components || []).filter((c) => (c.name || "").trim() || finite(c.replacement_cost) !== null).map((c) => {
+    const cost = finite(c.replacement_cost);
+    const rate = finite(c.annual_rate);
+    return { cost, retained: cost !== null && rate !== null && age !== null ? cents(cost * (1 - rate / 100) ** age) : null };
+  });
+  if (!rows.length) return null;
+  const replacement = rows.some((r) => r.cost !== null) ? rows.reduce((sum, r) => sum + (r.cost ?? 0), 0) : null;
+  const retained = rows.every((r) => r.retained !== null) ? cents(rows.reduce((sum, r) => sum + (r.retained ?? 0), 0)) : null;
+  return { replacement, retained, rounded: retained === null ? null : Math.round(retained / 100) * 100 };
+}
 export type SalvageUnit = SalvageUnitFields & {
   /** Server-assigned; absent on a unit added in the preview until it is saved. */
   id?: string;
@@ -51,6 +74,8 @@ export type SalvageAppendix = {
 
 export type SalvageDetails = SalvageUnitFields & {
   report_number?: number;
+  /** yyyy-mm-dd; printed in the report's opening block. */
+  inspection_date?: string;
   cause_of_loss_comments?: string;
   follow_up?: string;
   additional_units?: SalvageUnit[];
@@ -198,6 +223,8 @@ const EDITABLE_FIELDS = [
   "report_number", "cause_of_loss_comments", "follow_up", "unit_label", "licence_plate", "limit_of_insurance", "coverage",
   "deductible", "hours", "pre_existing_damage", "damage_comments", "loss_status", "repair_estimate_appendix", "value_basis",
   "appraiser_reserve", "salvage_value", "repair_summary", "additional_units",
+  // From the owner's sample reports (2026-12-05).
+  "inspection_date", "repair_notes", "betterment_rate", "photo_captions", "acv_worksheet", "replacement_cost_references",
 ] as const;
 
 export function salvageEditableData(data: SalvagePreviewData): SalvagePreviewData {

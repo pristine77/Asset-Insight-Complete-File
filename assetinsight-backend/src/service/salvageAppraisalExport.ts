@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
 import { loadSalvageAppendixImage, loadSalvageAppendixPdf, SALVAGE_APPENDIX_LIMITS } from "./salvageAppendixPages.js";
-import { SALVAGE_UNIT_APPRAISAL_FIELDS } from "./salvageAppraisalFields.js";
+import { SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_UNIT_APPRAISAL_FIELDS } from "./salvageAppraisalFields.js";
 
 type Json = Record<string, any>;
 export type SalvageExportPage = { buffer: Buffer; width: number; height: number; type?: "png" | "jpg" };
@@ -16,7 +16,7 @@ const exec = promisify(execFile);
 /** Old single-unit files keep their established editable layout and worksheets. */
 export function hasSalvageAppraisalFields(report: Json): boolean {
   return Boolean(report.additional_units?.length || report.appendices?.length || report.appraiser_profile
-    || ["report_number", "cause_of_loss_comments", "follow_up", ...SALVAGE_UNIT_APPRAISAL_FIELDS]
+    || [...SALVAGE_REPORT_APPRAISAL_FIELDS, ...SALVAGE_UNIT_APPRAISAL_FIELDS]
       .some((key) => Object.prototype.hasOwnProperty.call(report, key)));
 }
 

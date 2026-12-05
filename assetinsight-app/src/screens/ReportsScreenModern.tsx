@@ -27,6 +27,7 @@ import { captureAuthOperation, getAuthOperationEpoch } from '../services/authSes
 import { deliveryMatchesReport } from '../services/auctioneerDeliveryService';
 import AuctioneerDeliveryAction from '../components/auction/AuctioneerDeliveryAction';
 import useReportDeliveries from '../components/auction/useReportDeliveries';
+import ListNumberBadge from '../components/ListNumberBadge';
 
 // Expo SDK 54 keeps downloadAsync in the legacy file-system surface.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -371,6 +372,7 @@ const ReportsScreenModern = ({
         .some((value) => String(value || '').toLowerCase().includes(normalizedQuery));
     });
   }, [activeTab, query, reports]);
+  const reportCount = visibleReports.length;
 
   const summary = useMemo(
     () => ({
@@ -448,7 +450,7 @@ const ReportsScreenModern = ({
   );
 
   const renderReport = useCallback(
-    ({ item: report }: { item: ReportItem }) => {
+    ({ item: report, index }: { item: ReportItem; index: number }) => {
       const status = getStatus(report, colors);
       const isPreparingPreview = report.workflowStage === 'preparing_preview' || report.status === 'processing';
       const isActive =
@@ -468,17 +470,21 @@ const ReportsScreenModern = ({
       return (
         <View style={styles.reportCard}>
           <View style={styles.reportTopRow}>
-            {report.thumbnail ? (
-              <Image source={{ uri: report.thumbnail }} style={styles.thumbnail} resizeMode="cover" />
-            ) : (
-              <View style={styles.thumbnailFallback}>
-                <Feather
-                  name={report.type === 'Asset' ? 'package' : report.type === 'LotListing' ? 'list' : report.type === 'Salvage' ? 'truck' : 'home'}
-                  size={23}
-                  color={colors.textMuted}
-                />
-              </View>
-            )}
+            {/* The report's number in the list, on the photo's corner (owner, 2026-12-05). */}
+            <View>
+              {report.thumbnail ? (
+                <Image source={{ uri: report.thumbnail }} style={styles.thumbnail} resizeMode="cover" />
+              ) : (
+                <View style={styles.thumbnailFallback}>
+                  <Feather
+                    name={report.type === 'Asset' ? 'package' : report.type === 'LotListing' ? 'list' : report.type === 'Salvage' ? 'truck' : 'home'}
+                    size={23}
+                    color={colors.textMuted}
+                  />
+                </View>
+              )}
+              <ListNumberBadge index={index} total={reportCount} style={styles.thumbnailNumber} />
+            </View>
             <View style={styles.reportIdentity}>
               <Text style={styles.reportName} numberOfLines={2}>
                 {report.type === 'LotListing' ? 'Lot Listing' : report.type === 'RealEstate' ? 'Real Estate' : report.type}
@@ -616,7 +622,7 @@ const ReportsScreenModern = ({
         </View>
       );
     },
-    [colors, onOpenPreview, renderFileButton, styles, deliveries, updateDelivery]
+    [colors, onOpenPreview, renderFileButton, styles, deliveries, updateDelivery, reportCount]
   );
 
   const header = (
@@ -806,6 +812,7 @@ const createStyles = (colors: AppThemeColors, isTablet: boolean) =>
     reportTopRow: { flexDirection: 'row', alignItems: 'center' },
     thumbnail: { width: 64, height: 64, borderRadius: 8, backgroundColor: colors.surfaceMuted, marginRight: 10 },
     thumbnailFallback: { width: 64, height: 64, borderRadius: 8, backgroundColor: colors.surfaceMuted, alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+    thumbnailNumber: { position: 'absolute', top: -7, left: -7, borderWidth: 2, borderColor: colors.surface },
     reportIdentity: { flex: 1, minWidth: 0, paddingRight: 7 },
     reportName: { color: colors.text, fontSize: 13.5, lineHeight: 18, fontWeight: '900' },
     reportClient: { color: colors.textSecondary, fontSize: 10.5, marginTop: 3 },
