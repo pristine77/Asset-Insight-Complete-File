@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  BackHandler,
   Image,
   ScrollView,
   StyleSheet,
@@ -362,6 +363,17 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
       { text: 'Discard', style: 'destructive', onPress: () => { setData(report?.preview_data || {}); setDirty(false); setPreviewOpen(false); } },
     ]);
   };
+  // Android Back does what the screen's Back does, unsaved-changes question
+  // included (App.tsx leaves a Salvage preview's Back to this screen).
+  const backRef = useRef(back);
+  backRef.current = back;
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      backRef.current();
+      return true;
+    });
+    return () => subscription.remove();
+  }, []);
   const download = async (key: string, fileId: string) => {
     if (downloadKey) return;
     setDownloadKey(key);

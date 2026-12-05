@@ -15,11 +15,21 @@ jest.mock('../../context/AuthContext', () => {
 jest.mock('../../services/salvageService', () => ({ __esModule: true, default: { create: jest.fn(), getProgress: jest.fn() } }));
 jest.mock('expo-localization', () => ({ getLocales: jest.fn(() => [{ languageTag: 'en-US', regionCode: 'US' }]) }));
 jest.mock('expo-image-picker', () => ({ MediaTypeOptions: { Images: 'Images' }, launchImageLibraryAsync: jest.fn() }));
+// A press on an open picker chooses Oct 20, 2099.
+jest.mock('@react-native-community/datetimepicker', () => {
+  const { createElement } = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
+  return {
+    __esModule: true,
+    default: ({ onChange }: any) =>
+      createElement(Text, { testID: 'date-picker', onPress: () => onChange({ type: 'set' }, new Date(2099, 9, 20)) }, 'date picker'),
+  };
+});
 
 beforeEach(() => { jest.clearAllMocks(); jest.spyOn(Alert, 'alert').mockImplementation(() => {}); });
 
 const fillForm = async () => {
-  const fields = { 'Enter file number': 'FILE42', 'Claim #': 'CLAIM42', 'Policy #': 'POLICY42', 'Enter insured name': 'Insured person', 'Enter adjuster name': 'Adjuster', Phone: '555-0100', 'Enter company name': 'Appraisal', 'Enter company address': 'Test address', 'Enter detailed comments about the salvage...': 'Inspect front damage.' };
+  const fields = { 'Enter file number': 'FILE42', 'Enter claim number': 'CLAIM42', 'Enter policy number': 'POLICY42', 'Enter insured name': 'Insured person', 'Enter adjuster name': 'Adjuster', Phone: '555-0100', 'Enter company name': 'Appraisal', 'Enter company address': 'Test address', 'Enter detailed comments about the salvage...': 'Inspect front damage.' };
   for (const [placeholder, value] of Object.entries(fields)) await fireEvent.changeText(screen.getByPlaceholderText(placeholder), value);
   jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///test.jpg', width: 100, height: 100 }] });
   await fireEvent.press(screen.getByText('Add Images (0/50)'));
@@ -71,13 +81,16 @@ it('collects only Canadian assessment context and leaves vehicle identity to the
   }
   expect(screen.getByText(/Vehicle details are read from your uploaded photos/)).toBeTruthy();
   for (const [label, value] of [
-    ['Market province / territory', 'on'], ['City / local market', 'Ottawa'], ['Effective valuation date', '2026-09-08'],
+    ['Market province / territory', 'on'], ['City / local market', 'Ottawa'],
     ['Type / cause of loss', 'Collision'], ['Documented vehicle brand', 'Salvage'], ['Brand document province / territory', 'ON'],
     ['Observed damage', 'Front bumper damaged'],
   ]) await fireEvent.changeText(screen.getByLabelText(label), value);
+  // The valuation date is chosen from the calendar now.
+  await fireEvent.press(screen.getByLabelText(/^Effective valuation date, /));
+  await fireEvent.press(screen.getByTestId('date-picker'));
   await fireEvent.press(screen.getByText('Upload & prepare preview'));
   expect(salvageService.create).toHaveBeenCalledWith(expect.objectContaining({ currency: 'CAD', assessment_inputs: expect.objectContaining({
-    province: 'ON', market: 'Ottawa', effectiveDate: '2026-09-08', lossType: 'Collision',
+    province: 'ON', market: 'Ottawa', effectiveDate: '2099-10-20', lossType: 'Collision',
     documentedBrand: 'Salvage', brandProvince: 'ON', condition: null, damageDescription: 'Front bumper damaged', currency: 'CAD',
   }) }), expect.any(Array), expect.any(Function), expect.any(AbortSignal));
   const sentInputs = jest.mocked(salvageService.create).mock.calls[0][0].assessment_inputs;
@@ -95,4 +108,40 @@ it('does not submit an invalid Canadian province code or erase the captured phot
   expect(salvageService.create).not.toHaveBeenCalled();
   expect(screen.getByText('Use a valid Canadian province / territory code, or leave it blank.')).toBeTruthy();
   expect(screen.getByText('Add Images (1/50)')).toBeTruthy();
+});
+
+it('picks every date from the calendar and sends it as YYYY-MM-DD', async () => {
+  jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'dates' });
+  await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+  await fillForm();
+  for (const label of ['Report date', 'Date received', 'Next report due']) {
+    await fireEvent.press(screen.getByLabelText(new RegExp(`^${label}, `)));
+    await fireEvent.press(screen.getByTestId('date-picker'));
+    // iOS keeps its calendar open until Done; Android closes on its own.
+    const done = screen.queryByText('Done');
+    if (done) await fireEvent.press(done);
+    expect(screen.getByLabelText(`${label}, Oct 20, 2099`)).toBeTruthy();
+  }
+  await fireEvent.press(screen.getByText('Upload & prepare preview'));
+  const [details] = jest.mocked(salvageService.create).mock.calls[0];
+  expect(details).toMatchObject({ report_date: '2099-10-20', date_received: '2099-10-20', next_report_due: '2099-10-20' });
+});
+
+it("starts each date on the device's own calendar day, not UTC's", async () => {
+  await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12)
+    .toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  expect(screen.getByLabelText(`Report date, ${today}`)).toBeTruthy();
+});
+
+it('says under each empty required field what is missing instead of only outlining it', async () => {
+  await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+  await fireEvent.press(screen.getByText('Upload & prepare preview'));
+  expect(salvageService.create).not.toHaveBeenCalled();
+  // File, claim and policy number, insured, adjuster, appraiser, email, company,
+  // address and comments (phone is pre-filled only when the profile has one).
+  expect(screen.getAllByText('Required').length).toBeGreaterThanOrEqual(9);
+  await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM42');
+  expect(screen.getAllByText('Required').length).toBeGreaterThanOrEqual(8);
 });

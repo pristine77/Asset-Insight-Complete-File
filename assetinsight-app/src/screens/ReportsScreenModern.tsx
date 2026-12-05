@@ -666,7 +666,11 @@ const ReportsScreenModern = ({
             style={styles.searchInput}
             value={query}
             onChangeText={setQuery}
-            placeholder="Search reports, contracts, or lots"
+            // Short enough for one line on a phone: the longer hint wrapped
+            // and was cut off (owner 2026-12-04). The search still matches
+            // contracts and lots, as the label tells screen readers.
+            placeholder="Search reports"
+            accessibilityLabel="Search reports, contracts or lots"
             placeholderTextColor={colors.textMuted}
             autoCapitalize="none"
             autoCorrect={false}

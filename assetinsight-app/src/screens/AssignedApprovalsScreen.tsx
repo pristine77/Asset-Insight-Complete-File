@@ -16,6 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import KeyboardSafeViewport from "../components/KeyboardSafeViewport";
+import HeaderBellButton from "../components/HeaderBellButton";
 import { useAppTheme, type AppThemeColors } from "../context/ThemeContext";
 import assignedApprovalService, {
   type AssignedApproval,
@@ -28,6 +29,8 @@ interface AssignedApprovalsScreenProps {
     reportType: "Asset" | "RealEstate" | "Salvage",
     source: "assignedApproval"
   ) => void;
+  unreadCount?: number;
+  onOpenNotifications?: () => void;
 }
 
 function formatDate(value?: string) {
@@ -43,6 +46,8 @@ function getTitle(item: AssignedApproval) {
 export default function AssignedApprovalsScreen({
   onOpenDrawer,
   onOpenPreview,
+  unreadCount = 0,
+  onOpenNotifications,
 }: AssignedApprovalsScreenProps) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -174,7 +179,7 @@ export default function AssignedApprovalsScreen({
           <Feather name="menu" size={20} color={colors.text} />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.heading}>Assigned Approvals</Text>
+          <Text style={styles.heading} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Assigned Approvals</Text>
           <Text style={styles.subheading}>{editableItems.length} editable pending report(s)</Text>
         </View>
         <TouchableOpacity
@@ -187,6 +192,9 @@ export default function AssignedApprovalsScreen({
         >
           <Feather name="refresh-cw" size={18} color={colors.text} />
         </TouchableOpacity>
+        {onOpenNotifications ? (
+          <HeaderBellButton unreadCount={unreadCount} onPress={onOpenNotifications} style={styles.iconBtn} color={colors.text} />
+        ) : null}
       </View>
 
       {loading ? (

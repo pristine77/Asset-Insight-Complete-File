@@ -13,11 +13,14 @@ import {
   Platform,
   Image,
   Switch,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useAuth } from '../../context/AuthContext';
+import DatePickerButton, { isoDate } from './DatePickerButton';
+import { TEXT_BOX_BORDER, textBoxDepth } from './textBoxStyle';
 import realEstateService, { RealEstateDetails, FarmlandDetails } from '../../services/realEstateService';
 import { REAL_ESTATE_MAIN_IMAGE_LIMIT, REAL_ESTATE_EXTRA_IMAGE_LIMIT, remainingImageSlots, type ReportUploadImage } from '../../services/reportUploadPolicy';
 import { pollAcceptedReport } from '../../services/reportProgressPolling';
@@ -28,12 +31,21 @@ interface RealEstateFormSheetProps {
   onSuccess?: () => void;
 }
 
-const isoDate = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const initialFarmland = (): FarmlandDetails => ({ use_direct_comparable: true, use_income_approach: false, use_cost_approach: false });
 
 const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onClose, onSuccess }) => {
   const { user } = useAuth();
+  /*
+     On a phone every field takes the full width (owner 2026-12-04, Galaxy
+     S24 Ultra): side by side, "Municipality" was cut off and the email and
+     phone showed only their ends. Pairs stay side by side on wide screens
+     (the Asset and Salvage forms' rule).
+  */
+  const { width, fontScale } = useWindowDimensions();
+  const compactFields = width < 480 || fontScale > 1.3;
+  const pairRow = compactFields ? undefined : styles.row;
+  const pairStart = compactFields ? undefined : styles.pairStart;
+  const pairEnd = compactFields ? undefined : styles.pairEnd;
 
   // Property type
   const [propertyType, setPropertyType] = useState<'residential' | 'commercial' | 'agricultural'>('residential');
@@ -411,9 +423,13 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Property Type</Text>
               <View style={styles.typeRow}>
+                {/* Icon above the word: side by side on a phone, the words
+                    broke mid-word ("Residenti / l") under their icons. */}
                 {(['residential', 'commercial', 'agricultural'] as const).map((type) => (
                   <TouchableOpacity
                     key={type}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: propertyType === type }}
                     style={[styles.typeButton, propertyType === type && styles.typeButtonActive]}
                     onPress={() => setPropertyType(type)}>
                     <Feather
@@ -421,7 +437,11 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                       size={18}
                       color={propertyType === type ? '#fff' : '#6B7280'}
                     />
-                    <Text style={[styles.typeText, propertyType === type && styles.typeTextActive]}>
+                    <Text
+                      style={[styles.typeText, propertyType === type && styles.typeTextActive]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}>
                       {type.charAt(0).toUpperCase() + type.slice(1)}
                     </Text>
                   </TouchableOpacity>
@@ -476,8 +496,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                 />
               </View>
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
+              <View style={pairRow}>
+                <View style={[styles.fieldContainer, pairStart]}>
                   <Text style={styles.fieldLabel}>Municipality</Text>
                   <TextInput
                     style={styles.input}
@@ -487,7 +507,7 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                     placeholderTextColor="#9CA3AF"
                   />
                 </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
+                <View style={[styles.fieldContainer, pairEnd]}>
                   <Text style={styles.fieldLabel}>Land Area (Acres)</Text>
                   <TextInput
                     style={styles.input}
@@ -500,8 +520,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                 </View>
               </View>
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
+              <View style={pairRow}>
+                <View style={[styles.fieldContainer, pairStart]}>
                   <Text style={styles.fieldLabel}>Title Number</Text>
                   <TextInput
                     style={styles.input}
@@ -511,7 +531,7 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                     placeholderTextColor="#9CA3AF"
                   />
                 </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
+                <View style={[styles.fieldContainer, pairEnd]}>
                   <Text style={styles.fieldLabel}>Parcel Number</Text>
                   <TextInput
                     style={styles.input}
@@ -528,38 +548,21 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Report Dates</Text>
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
+              {/* Picked from the device calendar, not typed as YYYY-MM-DD. */}
+              <View style={pairRow}>
+                <View style={[styles.fieldContainer, pairStart]}>
                   <Text style={styles.fieldLabel}>Report Date</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={reportDate}
-                    onChangeText={setReportDate}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor="#9CA3AF"
-                  />
+                  <DatePickerButton label="Report Date" value={reportDate} onChange={setReportDate} accentColor="#2563EB" />
                 </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
+                <View style={[styles.fieldContainer, pairEnd]}>
                   <Text style={styles.fieldLabel}>Effective Date</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={effectiveDate}
-                    onChangeText={setEffectiveDate}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor="#9CA3AF"
-                  />
+                  <DatePickerButton label="Effective Date" value={effectiveDate} onChange={setEffectiveDate} accentColor="#2563EB" />
                 </View>
               </View>
 
               <View style={styles.fieldContainer}>
                 <Text style={styles.fieldLabel}>Inspection Date</Text>
-                <TextInput
-                  style={styles.input}
-                  value={inspectionDate}
-                  onChangeText={setInspectionDate}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor="#9CA3AF"
-                />
+                <DatePickerButton label="Inspection Date" value={inspectionDate} onChange={setInspectionDate} accentColor="#2563EB" />
               </View>
             </View>
 
@@ -568,8 +571,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>House Details</Text>
 
-                <View style={styles.row}>
-                  <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
+                <View style={pairRow}>
+                  <View style={[styles.fieldContainer, pairStart]}>
                     <Text style={styles.fieldLabel}>Year Built</Text>
                     <TextInput
                       style={styles.input}
@@ -580,7 +583,7 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                       keyboardType="number-pad"
                     />
                   </View>
-                  <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
+                  <View style={[styles.fieldContainer, pairEnd]}>
                     <Text style={styles.fieldLabel}>Square Footage</Text>
                     <TextInput
                       style={styles.input}
@@ -593,8 +596,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                   </View>
                 </View>
 
-                <View style={styles.row}>
-                  <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
+                <View style={pairRow}>
+                  <View style={[styles.fieldContainer, pairStart]}>
                     <Text style={styles.fieldLabel}>Lot Size (sqft)</Text>
                     <TextInput
                       style={styles.input}
@@ -605,7 +608,7 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                       keyboardType="number-pad"
                     />
                   </View>
-                  <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
+                  <View style={[styles.fieldContainer, pairEnd]}>
                     <Text style={styles.fieldLabel}>Rooms</Text>
                     <TextInput
                       style={styles.input}
@@ -618,8 +621,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                   </View>
                 </View>
 
-                <View style={styles.row}>
-                  <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
+                <View style={pairRow}>
+                  <View style={[styles.fieldContainer, pairStart]}>
                     <Text style={styles.fieldLabel}>Full Bathrooms</Text>
                     <TextInput
                       style={styles.input}
@@ -630,7 +633,7 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                       keyboardType="number-pad"
                     />
                   </View>
-                  <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
+                  <View style={[styles.fieldContainer, pairEnd]}>
                     <Text style={styles.fieldLabel}>Half Bathrooms</Text>
                     <TextInput
                       style={styles.input}
@@ -687,8 +690,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                 />
               </View>
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
+              <View style={pairRow}>
+                <View style={[styles.fieldContainer, pairStart]}>
                   <Text style={styles.fieldLabel}>Email *</Text>
                   <TextInput
                     style={[styles.input, errors.contactEmail && styles.inputError]}
@@ -703,7 +706,7 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
                     autoCapitalize="none"
                   />
                 </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
+                <View style={[styles.fieldContainer, pairEnd]}>
                   <Text style={styles.fieldLabel}>Phone</Text>
                   <TextInput
                     style={styles.input}
@@ -964,15 +967,16 @@ const styles = StyleSheet.create({
   },
   typeButton: {
     flex: 1,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 4,
+    minHeight: 64,
     borderRadius: 8,
     backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
-    gap: 6,
+    borderWidth: 1.5,
+    borderColor: TEXT_BOX_BORDER,
+    gap: 4,
   },
   typeButtonActive: {
     backgroundColor: '#2563EB',
@@ -989,16 +993,16 @@ const styles = StyleSheet.create({
   fieldContainer: {
     marginBottom: 12,
   },
+  // Bolder labels and deeper text boxes, as on the Salvage form (owner
+  // 2026-12-04); the boxes' look comes from textBoxStyle.ts.
   fieldLabel: {
     fontSize: 14,
-    fontWeight: '500',
-    color: '#374151',
+    fontWeight: '700',
+    color: '#1F2937',
     marginBottom: 6,
   },
   input: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
+    ...textBoxDepth,
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -1020,6 +1024,8 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
   },
+  pairStart: { flex: 1, marginRight: 8 },
+  pairEnd: { flex: 1, marginLeft: 8 },
   languageRow: {
     flexDirection: 'row',
     gap: 8,
@@ -1030,8 +1036,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 8,
     backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
+    borderWidth: 1.5,
+    borderColor: TEXT_BOX_BORDER,
     alignItems: 'center',
   },
   langButtonActive: {

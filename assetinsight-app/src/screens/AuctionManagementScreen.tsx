@@ -5,17 +5,22 @@ import { Feather } from '@expo/vector-icons';
 import { useAppTheme, type AppThemeColors } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import AuctioneerIncoming from '../components/auction/AuctioneerIncoming';
+import HeaderBellButton from '../components/HeaderBellButton';
 import type { AuctioneerReportType } from '../services/auctioneerService';
 
 interface AuctionManagementScreenProps {
   onOpenDrawer: () => void;
   onOpenReport: (reportId: string, reportType: AuctioneerReportType) => void;
+  unreadCount?: number;
+  onOpenNotifications?: () => void;
 }
 
 /** Incoming uses the assigned Auctioneer API, never the retired Auctionsoft proxy. */
 export default function AuctionManagementScreen({
   onOpenDrawer,
   onOpenReport,
+  unreadCount = 0,
+  onOpenNotifications,
 }: AuctionManagementScreenProps) {
   const { colors } = useAppTheme();
   const { user } = useAuth();
@@ -34,7 +39,7 @@ export default function AuctionManagementScreen({
           <Feather name="menu" size={22} color={colors.text} />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.eyebrow}>AUCTIONEER WORKSPACE</Text>
+          <Text style={styles.eyebrow} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>AUCTIONEER WORKSPACE</Text>
           <Text style={styles.title}>Incoming</Text>
         </View>
         <TouchableOpacity
@@ -44,6 +49,9 @@ export default function AuctionManagementScreen({
           onPress={() => setRefreshVersion((value) => value + 1)}>
           <Feather name="refresh-cw" size={20} color={colors.text} />
         </TouchableOpacity>
+        {onOpenNotifications ? (
+          <HeaderBellButton unreadCount={unreadCount} onPress={onOpenNotifications} style={styles.iconButton} color={colors.text} />
+        ) : null}
       </View>
       <AuctioneerIncoming key={owner} refreshVersion={refreshVersion} onOpenReport={onOpenReport} />
     </SafeAreaView>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { REPORT_CURRENCIES } from '../../utils/reportCurrency';
+import { textBoxDepth } from './textBoxStyle';
 
 export default function CurrencySelect({ value, onChange, disabled = false, label = 'Currency code, required' }: {
   value: string; onChange: (value: string) => void; disabled?: boolean; label?: string;
@@ -20,4 +21,5 @@ export default function CurrencySelect({ value, onChange, disabled = false, labe
     </Modal>
   </>;
 }
-const styles = StyleSheet.create({ control: { minHeight: 46, borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 12, flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#FFF' }, disabled: { opacity: .5 }, value: { color: '#111827', fontSize: 15 }, backdrop: { flex: 1, backgroundColor: '#0008', justifyContent: 'center', padding: 24 }, dialog: { backgroundColor: '#FFF', borderRadius: 12, maxHeight: '80%', padding: 12 }, title: { fontSize: 18, fontWeight: '700', color: '#111827', padding: 12 }, options: { maxHeight: 360 }, option: { minHeight: 44, justifyContent: 'center', padding: 12 }, cancel: { color: '#2563EB', fontSize: 15 } });
+// Looks like the forms' text boxes (textBoxStyle.ts, owner 2026-12-04).
+const styles = StyleSheet.create({ control: { minHeight: 46, ...textBoxDepth, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 12, flexDirection: 'row', justifyContent: 'space-between' }, disabled: { opacity: .5 }, value: { color: '#111827', fontSize: 15 }, backdrop: { flex: 1, backgroundColor: '#0008', justifyContent: 'center', padding: 24 }, dialog: { backgroundColor: '#FFF', borderRadius: 12, maxHeight: '80%', padding: 12 }, title: { fontSize: 18, fontWeight: '700', color: '#111827', padding: 12 }, options: { maxHeight: 360 }, option: { minHeight: 44, justifyContent: 'center', padding: 12 }, cancel: { color: '#2563EB', fontSize: 15 } });

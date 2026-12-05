@@ -18,6 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import TextInput from './ListingTextInput';
 import CurrencySelect from './CurrencySelect';
+import { textBoxDepth } from './textBoxStyle';
 import useReportCurrency from './useReportCurrency';
 import { Feather } from '@expo/vector-icons';
 import { randomUUID } from 'expo-crypto';
@@ -1902,7 +1903,7 @@ const LotListingFormSheet = ({
                 <View style={styles.fieldContainerSmall}>
                   <Text style={styles.fieldLabelSmall}>Currency</Text>
                   <CurrencySelect value={currency} onChange={setCurrency} disabled={submitting || savingDraftPreview} />
-                  <Text style={styles.fieldLabelSmall}>{currencyLoading ? 'Detecting currency… Choose it yourself if needed.' : 'Detected from inspection location; choose a currency if it is unknown.'}</Text>
+                  <Text style={styles.fieldHintSmall}>{currencyLoading ? 'Detecting currency… Choose it yourself if needed.' : 'Detected from inspection location; choose a currency if it is unknown.'}</Text>
                   {errors.currency ? <Text style={styles.errorText}>{errors.currency}</Text> : null}
                 </View>
                 ) : null}
@@ -2464,11 +2465,19 @@ const styles = StyleSheet.create({
   fieldContainerSmall: {
     marginBottom: 10,
   },
+  // Bolder labels and deeper text boxes, as on the Asset, Salvage and Real
+  // estate forms (owner 2026-12-04); the boxes' look is in textBoxStyle.ts.
   fieldLabelSmall: {
     fontSize: 12,
-    fontWeight: '600',
-    color: '#374151',
+    fontWeight: '700',
+    color: '#1F2937',
     marginBottom: 4,
+  },
+  // A sentence under a field, not its heading: stays light.
+  fieldHintSmall: {
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 4,
   },
   bankToggleRow: {
     flexDirection: 'row',
@@ -2550,9 +2559,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   inputSmall: {
-    backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
+    ...textBoxDepth,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,

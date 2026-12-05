@@ -13,6 +13,15 @@ jest.mock('../../context/AuthContext', () => {
 });
 jest.mock('../../services/realEstateService', () => ({ __esModule: true, default: { create: jest.fn(), getProgress: jest.fn() } }));
 jest.mock('expo-image-picker', () => ({ MediaTypeOptions: { Images: 'Images' }, launchImageLibraryAsync: jest.fn() }));
+jest.mock('@react-native-community/datetimepicker', () => {
+  const { createElement } = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
+  return {
+    __esModule: true,
+    default: ({ onChange }: any) =>
+      createElement(Text, { testID: 'date-picker', onPress: () => onChange({ type: 'set' }, new Date(2099, 9, 20)) }, 'date picker'),
+  };
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -69,4 +78,33 @@ it('requires at least one agricultural valuation method', async () => {
   await fireEvent.press(screen.getByText('Submit Report'));
   expect(screen.getByText('Select at least one valuation approach.')).toBeTruthy();
   expect(realEstateService.create).not.toHaveBeenCalled();
+});
+
+it('picks every date from the calendar and sends it as YYYY-MM-DD', async () => {
+  jest.mocked(realEstateService.create).mockResolvedValue({ message: 'Accepted', jobId: 'job-dates', phase: 'processing' });
+  await render(<RealEstateFormSheet visible onClose={jest.fn()} />);
+  await fillRequiredFields();
+  expect(screen.queryByPlaceholderText('YYYY-MM-DD')).toBeNull();
+  for (const label of ['Report Date', 'Effective Date', 'Inspection Date']) {
+    await fireEvent.press(screen.getByLabelText(new RegExp(`^${label}, `)));
+    await fireEvent.press(screen.getByTestId('date-picker'));
+    // iOS keeps its calendar open until Done; Android closes on its own.
+    const done = screen.queryByText('Done');
+    if (done) await fireEvent.press(done);
+    expect(screen.getByLabelText(`${label}, Oct 20, 2099`)).toBeTruthy();
+  }
+  await fireEvent.press(screen.getByText('Submit Report'));
+  await waitFor(() => expect(realEstateService.create).toHaveBeenCalledTimes(1));
+  expect(jest.mocked(realEstateService.create).mock.calls[0][0]).toMatchObject({
+    report_dates: { report_date: '2099-10-20', effective_date: '2099-10-20', inspection_date: '2099-10-20' },
+  });
+});
+
+it('marks the chosen property type for screen readers', async () => {
+  await render(<RealEstateFormSheet visible onClose={jest.fn()} />);
+  const selected = () => screen.getAllByRole('radio').filter((option) => option.props.accessibilityState?.selected);
+  expect(selected()).toHaveLength(1);
+  await fireEvent.press(screen.getByText('Commercial'));
+  expect(selected()).toHaveLength(1);
+  expect(screen.getByRole('radio', { name: 'Commercial' }).props.accessibilityState).toEqual({ selected: true });
 });

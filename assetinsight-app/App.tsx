@@ -7,10 +7,11 @@ import {
   StyleSheet,
   Modal,
   Alert,
+  BackHandler,
+  Platform,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Feather } from '@expo/vector-icons';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import './global.css';
 
 import { AuthProvider, useAuth } from './src/context/AuthContext';
@@ -78,7 +79,6 @@ const LISTING_SCREENS: ScreenName[] = ['dashboard', 'auctionManagement', 'savedI
 function MainApp() {
   const { isDark, colors } = useAppTheme();
   const { user } = useAuth();
-  const insets = useSafeAreaInsets();
   const {
     notifications,
     unreadCount,
@@ -213,21 +213,53 @@ function MainApp() {
     await openNotification(item);
   }, [openNotification]);
 
-  const showGlobalNotificationCenter =
-    activeScreen !== 'dashboard' &&
-    activeScreen !== 'support' &&
-    activeScreen !== 'preview' &&
-    activeScreen !== 'reports' &&
-    activeScreen !== 'savedInputs' &&
-    activeScreen !== 'offlineReports' &&
-    crmMode !== 'crm' &&
-    !CRM_SCREENS.includes(activeScreen);
+  /*
+     Each Listings screen draws the notifications bell in its own header
+     and opens this shared list. A bell used to float over the top-right
+     corner of the other screens, where it covered Incoming's, Approvals'
+     and Releases' Refresh and Profile's Back (owner 2026-12-04); those
+     headers now carry the bell themselves, and Profile has none.
+  */
   const canUseGlobalNotificationModal =
-    showGlobalNotificationCenter ||
+    activeScreen === 'auctionManagement' ||
+    activeScreen === 'approvals' ||
+    activeScreen === 'releases' ||
     activeScreen === 'preview' ||
     activeScreen === 'reports' ||
     activeScreen === 'savedInputs' ||
     activeScreen === 'offlineReports';
+  const openNotificationCenter = () => setNotificationCenterOpen(true);
+
+  /*
+     Android Back (owner 2026-12-04): it closed the app from every screen,
+     because screens here are switched in state, not pushed on a navigator.
+     Now it goes where the screen's own Back goes, and leaves the app only
+     from a home screen (Dashboard, the CRM Dashboard, the workspace
+     chooser). Forms, the menu and the notification list are modals and
+     close themselves on Back. A Salvage preview handles Back itself, so its
+     "Leave unsaved changes?" question still comes first. Registered again
+     on every change, so this listener is the newest and is asked first.
+  */
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (drawerOpen) {
+        setDrawerOpen(false);
+        return true;
+      }
+      if (activeScreen === 'preview' && previewTarget) {
+        if (previewTarget.reportType === 'Salvage') return false;
+        setPreviewTarget(null);
+        setActiveScreen(previewTarget.returnScreen);
+        return true;
+      }
+      const home: ScreenName = crmMode === 'crm' ? 'crmDashboard' : 'dashboard';
+      if (activeScreen === home || activeScreen === 'dashboard' || activeScreen === 'crmEntry') return false;
+      setActiveScreen(activeScreen === 'crmCalendar' || activeScreen === 'crmOutlookCalendar' ? 'crmTasks' : home);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [activeScreen, crmMode, drawerOpen, previewTarget]);
 
   useEffect(() => {
     if (!canUseGlobalNotificationModal && notificationCenterOpen) {
@@ -448,7 +480,14 @@ function MainApp() {
           />
         );
       case 'auctionManagement':
-        return <AuctionManagementScreen onOpenDrawer={openDrawer} onOpenReport={(reportId, reportType) => openPreviewScreen(reportId, reportType === 'asset' ? 'Asset' : 'LotListing', 'pending')} />;
+        return (
+          <AuctionManagementScreen
+            onOpenDrawer={openDrawer}
+            onOpenReport={(reportId, reportType) => openPreviewScreen(reportId, reportType === 'asset' ? 'Asset' : 'LotListing', 'pending')}
+            unreadCount={unreadCount}
+            onOpenNotifications={openNotificationCenter}
+          />
+        );
       case 'savedInputs':
         return (
           <OfflineReportsScreen
@@ -514,6 +553,8 @@ function MainApp() {
         return (
           <AssignedApprovalsScreen
             onOpenDrawer={openDrawer}
+            unreadCount={unreadCount}
+            onOpenNotifications={openNotificationCenter}
             onOpenPreview={(reportId, reportType, source) => {
               setPreviewTarget({
                 reportId,
@@ -536,7 +577,7 @@ function MainApp() {
             />
           );
         }
-        return <AssignedReleasesScreen onOpenDrawer={openDrawer} />;
+        return <AssignedReleasesScreen onOpenDrawer={openDrawer} unreadCount={unreadCount} onOpenNotifications={openNotificationCenter} />;
       case 'preview':
         if (!previewTarget) {
           return (
@@ -604,28 +645,6 @@ function MainApp() {
           this column, so the screen ends above it and keeps its own bottom
           controls in view. */}
       <UploadBar onOpenDraft={handleContinueOfflineDraft} />
-
-      {showGlobalNotificationCenter ? (
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel="Open notifications"
-          style={[
-            styles.notificationBell,
-            {
-              top: Math.max(insets.top, 12) + 4,
-            },
-          ]}
-          activeOpacity={0.88}
-          onPress={() => setNotificationCenterOpen(true)}
-        >
-          <Feather name="bell" size={20} color="#FFFFFF" />
-          {unreadCount > 0 ? (
-            <View style={styles.notificationBadge}>
-              <View style={styles.notificationBadgeInner} />
-            </View>
-          ) : null}
-        </TouchableOpacity>
-      ) : null}
 
       {canUseGlobalNotificationModal ? (
         <NotificationCenterModal
@@ -780,38 +799,5 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 10,
     elevation: 10,
-  },
-  notificationBell: {
-    position: 'absolute',
-    right: 16,
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: '#111827',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.24,
-    shadowRadius: 12,
-    elevation: 8,
-    zIndex: 30,
-  },
-  notificationBadge: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  notificationBadgeInner: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#EF4444',
   },
 });

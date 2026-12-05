@@ -18,6 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import TextInput from './ListingTextInput';
 import CurrencySelect from './CurrencySelect';
+import { TEXT_BOX_BORDER, textBoxDepth } from './textBoxStyle';
 import useReportCurrency from './useReportCurrency';
 import { Feather } from '@expo/vector-icons';
 import { randomUUID } from 'expo-crypto';
@@ -2157,8 +2158,10 @@ const AssetFormSheet = ({
         </View>
       </View>
 
-      {/* Action Buttons */}
-      <View style={styles.actionButtonsRow}>
+      {/* Action Buttons. On a phone they stack: side by side, "Next: Add
+          Images" was too narrow and its text was cut off at both ends
+          (owner 2026-12-04, Galaxy S24 Ultra). */}
+      <View style={[styles.actionButtonsRow, compactFields && styles.stackedRow]}>
         {/* Save Inputs Button */}
         <TouchableOpacity
           style={styles.saveInputsButton}
@@ -2175,7 +2178,7 @@ const AssetFormSheet = ({
         </TouchableOpacity>
 
         {/* Next Button */}
-        <TouchableOpacity style={styles.nextButton} onPress={() => setActiveStep('images')}>
+        <TouchableOpacity style={[styles.nextButton, compactFields && styles.stackedButton]} onPress={() => setActiveStep('images')}>
           <Text style={styles.nextButtonText}>Next: Add Images</Text>
           <Feather name="arrow-right" size={20} color="#fff" />
         </TouchableOpacity>
@@ -2754,16 +2757,16 @@ const styles = StyleSheet.create({
   fieldContainer: {
     marginBottom: 10,
   },
+  // Bolder labels and deeper text boxes, as on the Salvage, Real estate and
+  // Lot listing forms (owner 2026-12-04); the boxes' look is in textBoxStyle.ts.
   fieldLabel: {
     fontSize: 13,
-    fontWeight: '600',
-    color: '#374151',
+    fontWeight: '700',
+    color: '#1F2937',
     marginBottom: 5,
   },
   input: {
-    backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
+    ...textBoxDepth,
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -2777,9 +2780,7 @@ const styles = StyleSheet.create({
   datePickerButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
+    ...textBoxDepth,
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 12,
@@ -2857,8 +2858,8 @@ const styles = StyleSheet.create({
   langButton: {
     flex: 1,
     backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
+    borderWidth: 1.5,
+    borderColor: TEXT_BOX_BORDER,
     paddingVertical: 10,
     alignItems: 'center',
     marginRight: 4,
@@ -2973,13 +2974,18 @@ const styles = StyleSheet.create({
     backgroundColor: '#2563EB',
     borderRadius: 14,
     paddingVertical: 14,
+    paddingHorizontal: 14,
     shadowColor: '#2563EB',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.35,
     shadowRadius: 10,
     elevation: 8,
   },
+  // Stacked under Save Inputs: full width, its own height (flex: 1 would
+  // size it from 0 in a column).
+  stackedButton: { flex: 0 },
   nextButtonText: {
+    flexShrink: 1,
     fontSize: 15,
     fontWeight: '800',
     color: '#fff',

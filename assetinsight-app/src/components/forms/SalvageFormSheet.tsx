@@ -12,10 +12,13 @@ import {
   KeyboardAvoidingView,
   Platform,
   Image,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import DatePickerButton, { isoDate, parseDate } from './DatePickerButton';
+import { TEXT_BOX_BORDER, textBoxDepth } from './textBoxStyle';
 import { useAuth } from '../../context/AuthContext';
 import salvageService, { SalvageDetails, SalvageAssessmentInputs } from '../../services/salvageService';
 import { SALVAGE_IMAGE_LIMIT, remainingImageSlots } from '../../services/reportUploadPolicy';
@@ -28,15 +31,61 @@ interface SalvageFormSheetProps {
   onSuccess?: (reportId?: string) => void;
 }
 
-const isoDate = (d: Date) => d.toISOString().slice(0, 10);
+type FeatherName = React.ComponentProps<typeof Feather>['name'];
+
+/*
+   Layout (owner 2026-12-04, "improve this form UI"): on a phone every field
+   takes the full width, so a label never wraps and pushes its box out of line
+   with its neighbour; paired fields sit side by side only on wide screens
+   (the Asset form's rule). Required fields carry a red mark, optional ones say
+   so, and every date opens the device calendar instead of a typed YYYY-MM-DD.
+*/
+const SectionTitle = ({ icon, title }: { icon: FeatherName; title: string }) => (
+  <View style={styles.sectionHeader}>
+    <View style={styles.sectionIcon}>
+      <Feather name={icon} size={16} color="#DC2626" />
+    </View>
+    <Text style={styles.sectionTitle}>{title}</Text>
+  </View>
+);
+
+const FieldLabel = ({ label, required, optional }: { label: string; required?: boolean; optional?: boolean }) => (
+  <Text style={styles.fieldLabel}>
+    {label}
+    {required ? <Text style={styles.requiredMark}> *</Text> : null}
+    {optional ? <Text style={styles.optionalMark}> · Optional</Text> : null}
+  </Text>
+);
+
+const DateField = ({
+  label,
+  value,
+  onChange,
+  required,
+  optional,
+  style,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  required?: boolean;
+  optional?: boolean;
+  style?: object;
+}) => (
+  <View style={[styles.fieldContainer, style]}>
+    <FieldLabel label={label} required={required} optional={optional} />
+    <DatePickerButton label={label} value={value} onChange={onChange} />
+  </View>
+);
 const PROVINCES = ['AB', 'BC', 'MB', 'NB', 'NL', 'NS', 'NT', 'NU', 'ON', 'PE', 'QC', 'SK', 'YT'];
 const ASSESSMENT_CONTEXT_FIELDS = [
-  { key: 'province', label: 'Market province / territory', placeholder: 'Province code, e.g. ON' },
-  { key: 'market', label: 'City / local market', placeholder: 'City / local market' },
+  // Placeholders stay short: a longer one wraps and is cut off in a one-line field on a phone.
+  { key: 'province', label: 'Market province / territory', placeholder: 'e.g. ON' },
+  { key: 'market', label: 'City / local market', placeholder: 'e.g. Regina' },
   { key: 'effectiveDate', label: 'Effective valuation date', placeholder: 'Valuation date YYYY-MM-DD' },
-  { key: 'lossType', label: 'Type / cause of loss', placeholder: 'Type / cause of loss (if known)' },
-  { key: 'documentedBrand', label: 'Documented vehicle brand', placeholder: 'Exact brand from documentation' },
-  { key: 'brandProvince', label: 'Brand document province / territory', placeholder: 'Brand province code, e.g. ON' },
+  { key: 'lossType', label: 'Type / cause of loss', placeholder: 'e.g. Collision, hail, fire' },
+  { key: 'documentedBrand', label: 'Documented vehicle brand', placeholder: 'e.g. Salvage, Rebuilt' },
+  { key: 'brandProvince', label: 'Brand document province / territory', placeholder: 'e.g. ON' },
 ] as const;
 const initialAssessment = (): Partial<SalvageAssessmentInputs> => ({ province: null, market: null,
   effectiveDate: isoDate(new Date()), lossType: null, documentedBrand: null, brandProvince: null,
@@ -44,6 +93,12 @@ const initialAssessment = (): Partial<SalvageAssessmentInputs> => ({ province: n
 
 const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, onSuccess }) => {
   const { user } = useAuth();
+  const { width, fontScale } = useWindowDimensions();
+  // Same rule as the Asset form: side by side only where both labels fit.
+  const compactFields = width < 480 || fontScale > 1.3;
+  const pairRow = compactFields ? undefined : styles.row;
+  const pairStart = compactFields ? undefined : styles.pairStart;
+  const pairEnd = compactFields ? undefined : styles.pairEnd;
 
   // Form fields
   const [reportDate, setReportDate] = useState(isoDate(new Date()));
@@ -126,7 +181,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     if (!companyAddress.trim()) newErrors.companyAddress = 'Required';
     if (!appraiserComments.trim()) newErrors.appraiserComments = 'Required';
     if ([assessmentInputs.province, assessmentInputs.brandProvince].some((province) => province && !PROVINCES.includes(province))) newErrors.assessment = 'Use a valid Canadian province / territory code, or leave it blank.';
-    if (assessmentInputs.effectiveDate && (!/^\d{4}-\d{2}-\d{2}$/.test(assessmentInputs.effectiveDate) || !Number.isFinite(Date.parse(assessmentInputs.effectiveDate)) || isoDate(new Date(assessmentInputs.effectiveDate)) !== assessmentInputs.effectiveDate)) newErrors.assessment = 'Use YYYY-MM-DD for the valuation date, or leave it blank.';
+    if (assessmentInputs.effectiveDate && (!/^\d{4}-\d{2}-\d{2}$/.test(assessmentInputs.effectiveDate) || !Number.isFinite(Date.parse(assessmentInputs.effectiveDate)) || isoDate(parseDate(assessmentInputs.effectiveDate)) !== assessmentInputs.effectiveDate)) newErrors.assessment = 'Use YYYY-MM-DD for the valuation date, or leave it blank.';
     if (images.length === 0) newErrors.images = 'At least one image required';
 
     setErrors(newErrors);
@@ -343,33 +398,15 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
             showsVerticalScrollIndicator={false}>
             {/* Report Details Section */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Report Details</Text>
+              <SectionTitle icon="file-text" title="Report details" />
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
-                  <Text style={styles.fieldLabel}>Report Date *</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={reportDate}
-                    onChangeText={setReportDate}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor="#9CA3AF"
-                  />
-                </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
-                  <Text style={styles.fieldLabel}>Date Received *</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={dateReceived}
-                    onChangeText={setDateReceived}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor="#9CA3AF"
-                  />
-                </View>
+              <View style={pairRow}>
+                <DateField label="Report date" required value={reportDate} onChange={setReportDate} style={pairStart} />
+                <DateField label="Date received" required value={dateReceived} onChange={setDateReceived} style={pairEnd} />
               </View>
 
               <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>File Number *</Text>
+                <FieldLabel label="File number" required />
                 <TextInput
                   style={[styles.input, errors.fileNumber && styles.inputError]}
                   value={fileNumber}
@@ -377,15 +414,16 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                     setFileNumber(t);
                     clearError('fileNumber');
                   }}
+                  accessibilityLabel="File number"
                   placeholder="Enter file number"
                   placeholderTextColor="#9CA3AF"
                 />
                 {errors.fileNumber && <Text style={styles.errorText}>{errors.fileNumber}</Text>}
               </View>
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
-                  <Text style={styles.fieldLabel}>Claim Number *</Text>
+              <View style={pairRow}>
+                <View style={[styles.fieldContainer, pairStart]}>
+                  <FieldLabel label="Claim number" required />
                   <TextInput
                     style={[styles.input, errors.claimNumber && styles.inputError]}
                     value={claimNumber}
@@ -393,12 +431,14 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                       setClaimNumber(t);
                       clearError('claimNumber');
                     }}
-                    placeholder="Claim #"
+                    accessibilityLabel="Claim number"
+                    placeholder="Enter claim number"
                     placeholderTextColor="#9CA3AF"
                   />
+                  {errors.claimNumber && <Text style={styles.errorText}>{errors.claimNumber}</Text>}
                 </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
-                  <Text style={styles.fieldLabel}>Policy Number *</Text>
+                <View style={[styles.fieldContainer, pairEnd]}>
+                  <FieldLabel label="Policy number" required />
                   <TextInput
                     style={[styles.input, errors.policyNumber && styles.inputError]}
                     value={policyNumber}
@@ -406,42 +446,46 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                       setPolicyNumber(t);
                       clearError('policyNumber');
                     }}
-                    placeholder="Policy #"
+                    accessibilityLabel="Policy number"
+                    placeholder="Enter policy number"
                     placeholderTextColor="#9CA3AF"
                   />
+                  {errors.policyNumber && <Text style={styles.errorText}>{errors.policyNumber}</Text>}
                 </View>
               </View>
 
-              <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>Next Report Due</Text>
-                <TextInput
-                  style={styles.input}
-                  value={nextReportDue}
-                  onChangeText={setNextReportDue}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor="#9CA3AF"
-                />
-              </View>
+              <DateField label="Next report due" optional value={nextReportDue} onChange={setNextReportDue} />
             </View>
 
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Canadian assessment context</Text>
-              <Text style={[styles.fieldLabel, { fontWeight: '400', marginBottom: 12 }]}>Vehicle details are read from your uploaded photos. Include clear VIN / serial, engine-label and odometer photos. Review the results and add anything marked “Cannot find from image” in the preview.</Text>
-              <Text style={[styles.fieldLabel, { fontWeight: '400', marginBottom: 12 }]}>Enter known market and loss details below. A documented brand must match registration or inspection evidence, not a guess from photos.</Text>
-              {ASSESSMENT_CONTEXT_FIELDS.map((field) => (
+              <SectionTitle icon="map-pin" title="Canadian assessment context" />
+              <View style={styles.infoNote}>
+                <Feather name="info" size={16} color="#1E40AF" style={styles.infoNoteIcon} />
+                <View style={styles.infoNoteBody}>
+                  <Text style={styles.infoNoteText}>Vehicle details are read from your uploaded photos. Include clear VIN / serial, engine-label and odometer photos. Review the results and add anything marked “Cannot find from image” in the preview.</Text>
+                  <Text style={[styles.infoNoteText, styles.infoNoteGap]}>Enter known market and loss details below. A documented brand must match registration or inspection evidence, not a guess from photos.</Text>
+                </View>
+              </View>
+              {ASSESSMENT_CONTEXT_FIELDS.map((field) => field.key === 'effectiveDate' ? (
+                <DateField key={field.key} label={field.label} value={String(assessmentInputs.effectiveDate || isoDate(new Date()))}
+                  onChange={(value) => changeAssessment('effectiveDate', value)} />
+              ) : (
                 <View key={field.key} style={styles.fieldContainer}>
-                  <Text style={styles.fieldLabel}>{field.label}</Text>
+                  <FieldLabel label={field.label} optional />
                   <TextInput style={styles.input} accessibilityLabel={field.label} placeholder={field.placeholder} placeholderTextColor="#9CA3AF"
                     value={assessmentInputs[field.key] == null ? '' : String(assessmentInputs[field.key])}
                     autoCapitalize={field.key === 'province' || field.key === 'brandProvince' ? 'characters' : 'sentences'}
-                    maxLength={field.key === 'province' || field.key === 'brandProvince' ? 2 : field.key === 'effectiveDate' ? 10 : 300}
+                    maxLength={field.key === 'province' || field.key === 'brandProvince' ? 2 : 300}
                     onChangeText={(value) => changeAssessment(field.key, field.key === 'province' || field.key === 'brandProvince' ? value.toUpperCase() : value)} />
                 </View>
               ))}
-              {([['condition', 'Pre-loss condition (if known)'], ['damageDescription', 'Observed damage']] as const).map(([key, label]) => (
+              {([
+                ['condition', 'Pre-loss condition', 'Condition before the loss, if known'],
+                ['damageDescription', 'Observed damage', 'Describe the damage you saw'],
+              ] as const).map(([key, label, placeholder]) => (
                 <View key={key} style={styles.fieldContainer}>
-                  <Text style={styles.fieldLabel}>{label}</Text>
-                  <TextInput style={[styles.input, styles.textArea]} accessibilityLabel={label} placeholder={label} placeholderTextColor="#9CA3AF"
+                  <FieldLabel label={label} optional />
+                  <TextInput style={[styles.input, styles.textArea]} accessibilityLabel={label} placeholder={placeholder} placeholderTextColor="#9CA3AF"
                     multiline numberOfLines={2} maxLength={key === 'condition' ? 4000 : 8000}
                     value={assessmentInputs[key] || ''} onChangeText={(value) => changeAssessment(key, value)} />
                 </View>
@@ -451,10 +495,10 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
 
             {/* Parties Section */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Parties Information</Text>
+              <SectionTitle icon="users" title="Parties" />
 
               <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>Insured Name *</Text>
+                <FieldLabel label="Insured name" required />
                 <TextInput
                   style={[styles.input, errors.insuredName && styles.inputError]}
                   value={insuredName}
@@ -462,13 +506,16 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                     setInsuredName(t);
                     clearError('insuredName');
                   }}
+                  accessibilityLabel="Insured name"
                   placeholder="Enter insured name"
                   placeholderTextColor="#9CA3AF"
+                  autoCapitalize="words"
                 />
+                {errors.insuredName && <Text style={styles.errorText}>{errors.insuredName}</Text>}
               </View>
 
               <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>Adjuster Name *</Text>
+                <FieldLabel label="Adjuster name" required />
                 <TextInput
                   style={[styles.input, errors.adjusterName && styles.inputError]}
                   value={adjusterName}
@@ -476,18 +523,21 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                     setAdjusterName(t);
                     clearError('adjusterName');
                   }}
+                  accessibilityLabel="Adjuster name"
                   placeholder="Enter adjuster name"
                   placeholderTextColor="#9CA3AF"
+                  autoCapitalize="words"
                 />
+                {errors.adjusterName && <Text style={styles.errorText}>{errors.adjusterName}</Text>}
               </View>
             </View>
 
             {/* Appraiser Section */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Appraiser Information</Text>
+              <SectionTitle icon="user" title="Appraiser" />
 
               <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>Appraiser Name *</Text>
+                <FieldLabel label="Appraiser name" required />
                 <TextInput
                   style={[styles.input, errors.appraiserName && styles.inputError]}
                   value={appraiserName}
@@ -495,14 +545,17 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                     setAppraiserName(t);
                     clearError('appraiserName');
                   }}
+                  accessibilityLabel="Appraiser name"
                   placeholder="Enter appraiser name"
                   placeholderTextColor="#9CA3AF"
+                  autoCapitalize="words"
                 />
+                {errors.appraiserName && <Text style={styles.errorText}>{errors.appraiserName}</Text>}
               </View>
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
-                  <Text style={styles.fieldLabel}>Phone *</Text>
+              <View style={pairRow}>
+                <View style={[styles.fieldContainer, pairStart]}>
+                  <FieldLabel label="Phone" required />
                   <TextInput
                     style={[styles.input, errors.appraiserPhone && styles.inputError]}
                     value={appraiserPhone}
@@ -510,13 +563,15 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                       setAppraiserPhone(t);
                       clearError('appraiserPhone');
                     }}
+                    accessibilityLabel="Phone"
                     placeholder="Phone"
                     placeholderTextColor="#9CA3AF"
                     keyboardType="phone-pad"
                   />
+                  {errors.appraiserPhone && <Text style={styles.errorText}>{errors.appraiserPhone}</Text>}
                 </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
-                  <Text style={styles.fieldLabel}>Email *</Text>
+                <View style={[styles.fieldContainer, pairEnd]}>
+                  <FieldLabel label="Email" required />
                   <TextInput
                     style={[styles.input, errors.appraiserEmail && styles.inputError]}
                     value={appraiserEmail}
@@ -524,16 +579,18 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                       setAppraiserEmail(t);
                       clearError('appraiserEmail');
                     }}
+                    accessibilityLabel="Email"
                     placeholder="Email"
                     placeholderTextColor="#9CA3AF"
                     keyboardType="email-address"
                     autoCapitalize="none"
                   />
+                  {errors.appraiserEmail && <Text style={styles.errorText}>{errors.appraiserEmail}</Text>}
                 </View>
               </View>
 
               <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>Company Name *</Text>
+                <FieldLabel label="Company name" required />
                 <TextInput
                   style={[styles.input, errors.companyName && styles.inputError]}
                   value={companyName}
@@ -541,13 +598,15 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                     setCompanyName(t);
                     clearError('companyName');
                   }}
+                  accessibilityLabel="Company name"
                   placeholder="Enter company name"
                   placeholderTextColor="#9CA3AF"
                 />
+                {errors.companyName && <Text style={styles.errorText}>{errors.companyName}</Text>}
               </View>
 
               <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>Company Address *</Text>
+                <FieldLabel label="Company address" required />
                 <TextInput
                   style={[styles.input, styles.textArea, errors.companyAddress && styles.inputError]}
                   value={companyAddress}
@@ -555,32 +614,34 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                     setCompanyAddress(t);
                     clearError('companyAddress');
                   }}
+                  accessibilityLabel="Company address"
                   placeholder="Enter company address"
                   placeholderTextColor="#9CA3AF"
                   multiline
                   numberOfLines={2}
                 />
+                {errors.companyAddress && <Text style={styles.errorText}>{errors.companyAddress}</Text>}
               </View>
             </View>
 
             {/* Settings Section */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Settings</Text>
+              <SectionTitle icon="sliders" title="Settings" />
 
-              <View style={styles.row}>
-                <View style={[styles.fieldContainer, { flex: 1, marginRight: 8 }]}>
-                  <Text style={styles.fieldLabel}>Assessment currency</Text>
+              <View style={pairRow}>
+                <View style={[styles.fieldContainer, pairStart]}>
+                  <FieldLabel label="Assessment currency" />
                   <View style={styles.currencyContainer}>
                     <TextInput
-                      style={[styles.input, styles.currencyInput]}
+                      style={[styles.input, styles.currencyInput, styles.inputReadOnly]}
                       value="CAD"
                       accessibilityLabel="Assessment currency"
                       editable={false}
                     />
                   </View>
                 </View>
-                <View style={[styles.fieldContainer, { flex: 1, marginLeft: 8 }]}>
-                  <Text style={styles.fieldLabel}>Language</Text>
+                <View style={[styles.fieldContainer, pairEnd]}>
+                  <FieldLabel label="Report language" />
                   <View style={styles.languageRow}>
                     {(['en', 'fr', 'es'] as const).map((lang) => (
                       <TouchableOpacity
@@ -599,10 +660,10 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
 
             {/* Comments Section */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Comments</Text>
+              <SectionTitle icon="message-square" title="Comments" />
 
               <View style={styles.fieldContainer}>
-                <Text style={styles.fieldLabel}>Appraiser Comments *</Text>
+                <FieldLabel label="Appraiser comments" required />
                 <TextInput
                   style={[styles.input, styles.textAreaLarge, errors.appraiserComments && styles.inputError]}
                   value={appraiserComments}
@@ -610,20 +671,28 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                     setAppraiserComments(t);
                     clearError('appraiserComments');
                   }}
+                  accessibilityLabel="Appraiser comments"
                   placeholder="Enter detailed comments about the salvage..."
                   placeholderTextColor="#9CA3AF"
                   multiline
                   numberOfLines={5}
                 />
+                {errors.appraiserComments && <Text style={styles.errorText}>{errors.appraiserComments}</Text>}
               </View>
             </View>
 
             {/* Images Section */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Images</Text>
+              <SectionTitle icon="camera" title="Photos" />
+              <Text style={styles.sectionHint}>Include the VIN / serial plate, engine label and odometer, plus every side of the damage.</Text>
 
               <TouchableOpacity
-                style={[styles.addImageButton, errors.images && styles.addImageButtonError]}
+                style={[
+                  styles.addImageButton,
+                  errors.images && styles.addImageButtonError,
+                  images.length >= SALVAGE_IMAGE_LIMIT && styles.addImageButtonFull,
+                ]}
+                accessibilityRole="button"
                 disabled={images.length >= SALVAGE_IMAGE_LIMIT}
                 onPress={pickImages}>
                 <Feather name="image" size={24} color="#DC2626" />
@@ -638,6 +707,9 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                       <Image source={{ uri: img.uri }} style={styles.imagePreview} />
                       <TouchableOpacity
                         style={styles.removeImageButton}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove photo ${index + 1}`}
+                        hitSlop={8}
                         onPress={() => removeImage(index)}>
                         <Feather name="x" size={14} color="#fff" />
                       </TouchableOpacity>
@@ -716,41 +788,107 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
   },
   section: {
-    marginBottom: 24,
+    marginBottom: 16,
     backgroundColor: '#F9FAFB',
+    borderWidth: 1,
+    borderColor: '#F1F2F4',
     borderRadius: 12,
     padding: 16,
   },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 14,
+  },
+  sectionIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#FEE2E2',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   sectionTitle: {
+    flex: 1,
     fontSize: 16,
     fontWeight: 'bold',
     color: '#1F2937',
+  },
+  sectionHint: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#6B7280',
+    marginTop: -6,
     marginBottom: 12,
   },
   fieldContainer: {
-    marginBottom: 12,
+    marginBottom: 14,
   },
+  // Bolder labels (owner 2026-12-04: "text box heading more thicker"); the
+  // boxes' outline and depth come from textBoxStyle.ts.
   fieldLabel: {
     fontSize: 14,
-    fontWeight: '500',
-    color: '#374151',
+    fontWeight: '700',
+    color: '#1F2937',
     marginBottom: 6,
   },
+  requiredMark: {
+    color: '#DC2626',
+    fontWeight: '700',
+  },
+  optionalMark: {
+    color: '#9CA3AF',
+    fontWeight: '400',
+  },
   input: {
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
-    borderRadius: 8,
+    ...textBoxDepth,
+    borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
+    minHeight: 48,
     fontSize: 15,
     color: '#1F2937',
+  },
+  inputReadOnly: {
+    backgroundColor: '#F3F4F6',
+    color: '#6B7280',
   },
   inputError: {
     borderColor: '#EF4444',
   },
+  pairStart: {
+    flex: 1,
+    marginRight: 6,
+  },
+  pairEnd: {
+    flex: 1,
+    marginLeft: 6,
+  },
+  infoNote: {
+    flexDirection: 'row',
+    backgroundColor: '#EFF6FF',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+  },
+  infoNoteIcon: {
+    marginRight: 8,
+    marginTop: 1,
+  },
+  infoNoteBody: {
+    flex: 1,
+  },
+  infoNoteText: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#1E3A8A',
+  },
+  infoNoteGap: {
+    marginTop: 6,
+  },
   textArea: {
-    minHeight: 60,
+    minHeight: 80,
     textAlignVertical: 'top',
   },
   textAreaLarge: {
@@ -781,12 +919,14 @@ const styles = StyleSheet.create({
   },
   langButton: {
     flex: 1,
+    minHeight: 48,
+    justifyContent: 'center',
     paddingVertical: 10,
     paddingHorizontal: 12,
     borderRadius: 8,
     backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
+    borderWidth: 1.5,
+    borderColor: TEXT_BOX_BORDER,
     alignItems: 'center',
   },
   langButtonActive: {
@@ -815,6 +955,9 @@ const styles = StyleSheet.create({
   },
   addImageButtonError: {
     borderColor: '#EF4444',
+  },
+  addImageButtonFull: {
+    opacity: 0.5,
   },
   addImageText: {
     fontSize: 15,

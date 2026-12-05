@@ -11,11 +11,14 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
+import HeaderBellButton from "../components/HeaderBellButton";
 import { useAppTheme, type AppThemeColors } from "../context/ThemeContext";
 import assignedReleaseService, { type AssignedRelease } from "../services/assignedReleaseService";
 
 interface AssignedReleasesScreenProps {
   onOpenDrawer: () => void;
+  unreadCount?: number;
+  onOpenNotifications?: () => void;
 }
 
 function formatDate(value?: string) {
@@ -28,7 +31,11 @@ function getTitle(item: AssignedRelease) {
   return item.address || item.filename || item.contract_no || "Assigned report";
 }
 
-export default function AssignedReleasesScreen({ onOpenDrawer }: AssignedReleasesScreenProps) {
+export default function AssignedReleasesScreen({
+  onOpenDrawer,
+  unreadCount = 0,
+  onOpenNotifications,
+}: AssignedReleasesScreenProps) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [items, setItems] = useState<AssignedRelease[]>([]);
@@ -104,7 +111,7 @@ export default function AssignedReleasesScreen({ onOpenDrawer }: AssignedRelease
           <Feather name="menu" size={20} color={colors.text} />
         </TouchableOpacity>
         <View style={styles.headerText}>
-          <Text style={styles.heading}>Assigned Releases</Text>
+          <Text style={styles.heading} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Assigned Releases</Text>
           <Text style={styles.subheading}>{items.length} report(s) waiting for release</Text>
         </View>
         <TouchableOpacity
@@ -117,6 +124,9 @@ export default function AssignedReleasesScreen({ onOpenDrawer }: AssignedRelease
         >
           <Feather name="refresh-cw" size={18} color={colors.text} />
         </TouchableOpacity>
+        {onOpenNotifications ? (
+          <HeaderBellButton unreadCount={unreadCount} onPress={onOpenNotifications} style={styles.iconBtn} color={colors.text} />
+        ) : null}
       </View>
 
       {loading ? (

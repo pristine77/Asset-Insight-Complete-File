@@ -12,6 +12,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { useAppTheme, type AppThemeColors } from '../context/ThemeContext';
+import { getAppVersionLabel } from '../services/appVersion';
 
 // The wordmark cropped tight with a transparent background (862 x 294). The old
 // square logo on black showed as a small black box with unreadable text.
@@ -98,6 +99,8 @@ const DrawerContent = ({
   const isCrmAgent = Boolean(user?.isCrmAgent);
   const isCrmMode = isCrmAgent && crmMode === 'crm';
   const accent = isCrmMode ? '#0284C7' : colors.accent;
+  // The installed app's own version (was a fixed "v1.0.0" while 1.0.3 was installed).
+  const versionLabel = useMemo(() => getAppVersionLabel(), []);
 
   const navigate = (screen: ScreenName) => {
     onNavigate(screen);
@@ -236,19 +239,22 @@ const DrawerContent = ({
           colors={colors}
           styles={styles}
         />
-      </ScrollView>
 
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 10) }]}>
-        <TouchableOpacity onPress={toggleTheme} style={styles.footerButton} activeOpacity={0.72}>
-          <Feather name={isDark ? 'sun' : 'moon'} size={17} color={colors.textSecondary} />
-          <Text style={styles.footerButtonText}>{isDark ? 'Light theme' : 'Dark theme'}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={handleLogout} style={styles.footerButton} activeOpacity={0.72}>
-          <Feather name="log-out" size={17} color={colors.danger} />
-          <Text style={[styles.footerButtonText, { color: colors.danger }]}>Logout</Text>
-        </TouchableOpacity>
-        <Text style={styles.version}>Asset Insight v1.0.0</Text>
-      </View>
+        {/* Theme, Logout and the version end the list instead of a fixed
+            footer: on a phone the footer covered Drafts, Switch to CRM, Help
+            and Profile, and Logout sat where those were (owner 2026-12-04). */}
+        <View style={styles.footer}>
+          <TouchableOpacity onPress={toggleTheme} style={styles.footerButton} activeOpacity={0.72} accessibilityRole="button">
+            <Feather name={isDark ? 'sun' : 'moon'} size={17} color={colors.textSecondary} />
+            <Text style={styles.footerButtonText}>{isDark ? 'Light theme' : 'Dark theme'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={handleLogout} style={styles.footerButton} activeOpacity={0.72} accessibilityRole="button">
+            <Feather name="log-out" size={17} color={colors.danger} />
+            <Text style={[styles.footerButtonText, { color: colors.danger }]}>Logout</Text>
+          </TouchableOpacity>
+          <Text style={styles.version}>{versionLabel ? `Asset Insight v${versionLabel}` : 'Asset Insight'}</Text>
+        </View>
+      </ScrollView>
     </SafeAreaView>
   );
 };
@@ -293,7 +299,7 @@ const createStyles = (colors: AppThemeColors) =>
     accountName: { color: colors.text, fontSize: 13, fontWeight: '900' },
     accountEmail: { color: colors.textMuted, fontSize: 10.5, marginTop: 2 },
     navScroll: { flex: 1 },
-    navContent: { padding: 10, paddingBottom: 18 },
+    navContent: { padding: 10 },
     sectionLabel: {
       color: colors.textMuted,
       fontSize: 9,
@@ -323,7 +329,7 @@ const createStyles = (colors: AppThemeColors) =>
       marginRight: 8,
     },
     navLabel: { flex: 1, color: colors.textSecondary, fontSize: 12.5, fontWeight: '700' },
-    footer: { padding: 10, borderTopWidth: 1, borderTopColor: colors.border, gap: 4 },
+    footer: { marginTop: 14, paddingTop: 8, paddingBottom: 8, borderTopWidth: 1, borderTopColor: colors.border, gap: 4 },
     footerButton: {
       height: 42,
       borderRadius: 8,
