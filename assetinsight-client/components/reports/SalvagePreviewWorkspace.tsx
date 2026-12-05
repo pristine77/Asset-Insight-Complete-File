@@ -11,6 +11,7 @@ import { isSalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import SalvageAssessmentEditor from "./SalvageAssessmentEditor";
 import SalvageReportEnrichment from "./SalvageReportEnrichment";
 import SalvageReportContextEditor from "./SalvageReportContextEditor";
+import AppraiserSignaturePad from "./AppraiserSignaturePad";
 import styles from "./SalvagePreviewWorkspace.module.css";
 import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal";
 import { DamageLoopOverlay, marksWithLoops, photoLoops } from "./SalvageDamageLoops";
@@ -507,6 +508,11 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
             <SalvageUnitsPreview number={4} units={units} onChange={(next) => update("additional_units", next)} disabled={editOff} appendices={appendices} currency={currency} />
             <PreviewCard id="salvage-section-contacts" number={5} title="Appraiser & contacts" description="Who appraised, and who the report is for.">
               <div className={styles.fields}>{fields(CONTACT_FIELDS)}</div>
+              <div className={styles.signature}><AppraiserSignaturePad value={scalar(draft.appraiser_signature_data_url) || undefined} disabled={editOff}
+                onChange={(value) => update("appraiser_signature_data_url", value ?? "")}
+                description="Signs the Report Summary and the Certification in the PDF and Word report."
+                signedText="Printed in the report once the preview is saved."
+                emptyText="Left empty, the signature uploaded in Settings → Appraiser profile is used." /></div>
             </PreviewCard>
           </> : null}
           {!hasDraft ? <PreviewCard id="salvage-section-photos" title={`Photos (${photos.length})`}>{photoTab}</PreviewCard> : null}

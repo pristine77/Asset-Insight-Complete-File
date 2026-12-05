@@ -167,6 +167,8 @@ const EDITABLE_FIELDS = [
   // Report parts the preview edits (owner, 2026-12-05: "user can edit every section / money values").
   'replacement_cost_references', 'inspection_date', 'repair_notes', 'betterment_rate', 'shop_supplies_rate', 'tax_rate',
   'photo_captions',
+  // The signature drawn in the preview (owner, 2026-12-05); '' clears it.
+  'appraiser_signature_data_url',
 ] as const;
 
 export function salvageEditableData(data: SalvageSnapshot): SalvageSnapshot {

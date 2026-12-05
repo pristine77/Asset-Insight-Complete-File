@@ -230,3 +230,5 @@
   .bar { margin: 0 -.65rem; } .barActions { margin-left: 0; flex: 1; } .barActions button { flex: 1 1 auto; } .totals { max-width: none; }
 }
 @media (max-width: 380px) { .fourUp { grid-template-columns: minmax(0, 1fr); } }
+/* The drawn e-signature under the contact boxes (owner, 2026-12-05). */
+.signature { margin-top: .9rem; max-width: 42rem; }

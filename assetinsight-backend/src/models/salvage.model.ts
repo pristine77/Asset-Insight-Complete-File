@@ -264,6 +264,8 @@ const SalvageReportSchema: Schema = new Schema(
     // photo pages, a caption per photo, betterment by line and repair notes on
     // the itemized estimate, and the declining-balance ACV worksheet.
     inspection_date: { type: String },
+    // A signature drawn in the preview (owner, 2026-12-05); empty uses the appraiser profile's.
+    appraiser_signature_data_url: { type: String },
     photo_captions: { type: [String], default: undefined },
     betterment_rate: { type: Number },
     repair_notes: { type: String },

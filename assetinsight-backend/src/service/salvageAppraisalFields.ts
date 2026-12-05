@@ -182,6 +182,29 @@ export function salvageAcvWorksheet(value: unknown): SalvageAcvWorksheet | null 
   };
 }
 
+/*
+   A signature drawn in the preview (owner, 2026-12-05: "E-signature like Asset
+   Appraisal"), kept with the report as the Asset preview keeps its own. It
+   signs this report in place of the profile's uploaded signature; empty means
+   the profile's is used. Kept apart from SALVAGE_REPORT_APPRAISAL_FIELDS so
+   signing never moves an older report to the appraisal layout.
+*/
+export const SALVAGE_SIGNATURE_FIELD = "appraiser_signature_data_url";
+/** The Asset preview's limit for a drawn signature (utils/assetPreviewSignature.ts). */
+export const SALVAGE_SIGNATURE_MAX_BYTES = 300 * 1024;
+
+/** A drawn signature as a PNG or JPEG data URL, or "" to clear it. */
+export function salvageSignatureDataUrl(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  const match = typeof value === "string" ? value.trim().match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=\s]+)$/i) : null;
+  if (!match) throw new SalvageAppraisalFieldError("The drawn signature must be a PNG or JPEG image.");
+  const base64 = match[2].replace(/\s+/g, "");
+  const bytes = Buffer.from(base64, "base64").length;
+  if (!bytes) throw new SalvageAppraisalFieldError("The drawn signature is empty. Sign again.");
+  if (bytes > SALVAGE_SIGNATURE_MAX_BYTES) throw new SalvageAppraisalFieldError("The drawn signature is too large. Clear it and sign again.");
+  return `data:image/${match[1].toLowerCase()};base64,${base64}`;
+}
+
 /** Normalize one report/unit field from SALVAGE_REPORT_APPRAISAL_FIELDS or SALVAGE_UNIT_APPRAISAL_FIELDS. */
 export function normalizeSalvageAppraisalField(key: string, value: unknown): unknown {
   if (key === "report_number") return salvageReportNumber(value);

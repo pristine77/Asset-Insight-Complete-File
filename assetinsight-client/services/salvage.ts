@@ -237,6 +237,8 @@ const EDITABLE_FIELDS = [
   "appraiser_reserve", "salvage_value", "repair_summary", "additional_units",
   // From the owner's sample reports (2026-12-05).
   "inspection_date", "repair_notes", "betterment_rate", "shop_supplies_rate", "tax_rate", "photo_captions", "acv_worksheet", "replacement_cost_references",
+  // The signature drawn in the preview (owner, 2026-12-05); "" clears it.
+  "appraiser_signature_data_url",
 ] as const;
 
 // What the software drafted is server-owned: a unit's copy is not sent back either.

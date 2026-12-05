@@ -65,6 +65,30 @@ export async function loadSalvageAppendixImage(url: string, name: string, option
 }
 
 /**
+ * The signature that signs this report, as a PNG data URI: the one drawn in the
+ * preview (owner, 2026-12-05), trimmed to its ink like an uploaded one, else
+ * the appraiser profile's uploaded image, else "". A drawn signature that
+ * cannot be read falls back to the profile's, so it never stops the report.
+ */
+export async function salvageReportSignature(report: Record<string, any>): Promise<string> {
+  const drawn = typeof report?.appraiser_signature_data_url === "string" ? report.appraiser_signature_data_url.trim() : "";
+  const match = drawn.match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (match) {
+    try {
+      const png = await sharp(Buffer.from(match[2].replace(/\s+/g, ""), "base64"), { limitInputPixels: 4_000_000 })
+        .flatten({ background: "#ffffff" }).trim({ threshold: 20 })
+        .resize({ width: 900, height: 300, fit: "inside", withoutEnlargement: true }).png().toBuffer();
+      return `data:image/png;base64,${png.toString("base64")}`;
+    } catch {
+      console.warn("[Salvage] The drawn signature could not be read; the profile signature is used instead.");
+    }
+  }
+  const profile = report?.appraiser_profile && typeof report.appraiser_profile === "object" ? report.appraiser_profile : {};
+  return typeof profile.signatureUrl === "string" && profile.signatureUrl
+    ? loadSalvageAppendixImage(profile.signatureUrl, "The appraiser's signature", { png: true, maxSide: 900 }) : "";
+}
+
+/**
  * Draw every page of `source` onto the report's reserved pages, starting at
  * 1-based page `startPage`. The first page leaves room for the heading.
  */

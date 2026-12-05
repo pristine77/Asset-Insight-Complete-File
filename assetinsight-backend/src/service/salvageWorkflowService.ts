@@ -17,7 +17,8 @@ import { normalizeSalvageReportContext, validateSalvageReportContext } from "./s
 import { normalizeSalvageDamageMarks, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
 import { softwareDrafts } from "./salvageSoftwareDrafts.js";
 import { createSalvageUnitsFromClient, mergeSalvageUnitsFromClient, normalizeSalvageAppraisalField, normalizeStoredSalvageUnits,
-  SalvageAppraisalFieldError, SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_UNIT_APPRAISAL_FIELDS } from "./salvageAppraisalFields.js";
+  SalvageAppraisalFieldError, SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_SIGNATURE_FIELD, SALVAGE_UNIT_APPRAISAL_FIELDS,
+  salvageSignatureDataUrl } from "./salvageAppraisalFields.js";
 
 export const SALVAGE_EDITABLE_FIELDS = [
   "report_date", "file_number", "date_received", "claim_number", "policy_number", "date_of_loss",
@@ -35,6 +36,8 @@ export const SALVAGE_EDITABLE_FIELDS = [
   // The full MCD Appraisals report (owner, 2026-11-01; service/salvageAppraisalFields.ts):
   // report-level fields, unit 1's new fields, and units 2 onward.
   ...SALVAGE_REPORT_APPRAISAL_FIELDS, ...SALVAGE_UNIT_APPRAISAL_FIELDS, "additional_units",
+  // A signature drawn in the preview, like the Asset preview's (owner, 2026-12-05).
+  SALVAGE_SIGNATURE_FIELD,
 ] as const;
 const appraisalFields = new Set<string>([...SALVAGE_REPORT_APPRAISAL_FIELDS, ...SALVAGE_UNIT_APPRAISAL_FIELDS]);
 /** Appraisal-field checks speak the workflow's error type (HTTP 400). */
@@ -111,6 +114,10 @@ export function editableSalvageData(input: unknown): Record<string, any> {
     }
     if (appraisalFields.has(key)) {
       output[key] = appraisal(() => normalizeSalvageAppraisalField(key, value));
+      continue;
+    }
+    if (key === SALVAGE_SIGNATURE_FIELD) {
+      output[key] = appraisal(() => salvageSignatureDataUrl(value));
       continue;
     }
     if (key === "damage_marks") {

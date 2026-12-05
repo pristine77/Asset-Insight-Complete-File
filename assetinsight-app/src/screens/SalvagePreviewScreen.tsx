@@ -33,6 +33,7 @@ import SalvageAssessmentEditor from '../components/reports/SalvageAssessmentEdit
 import SalvageProcessStatus from '../components/reports/SalvageProcessStatus';
 import SalvageReportEnrichment from '../components/reports/SalvageReportEnrichment';
 import SalvageReportContextEditor from '../components/reports/SalvageReportContextEditor';
+import AppraiserSignaturePad from '../components/reports/AppraiserSignaturePad';
 import { salvageDisplayText } from '../utils/salvageDisplayText';
 
 interface Props {
@@ -679,6 +680,14 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                             <Text style={styles.link}>{openSection === title ? '−' : '+'}</Text>
                           </TouchableOpacity>
                           {openSection === title && shown.map((key) => field(key, data[key], (value) => update(key, value)))}
+                          {openSection === title && title === 'Report & contacts' && (
+                            <AppraiserSignaturePad value={typeof data.appraiser_signature_data_url === 'string' ? data.appraiser_signature_data_url : ''}
+                              disabled={!editable} themeColor={colors.accent}
+                              onChange={(value) => update('appraiser_signature_data_url', value ?? '')}
+                              description="Signs the Report Summary and the Certification in the PDF and Word report."
+                              signedText="Printed in the report once you save."
+                              emptyText="Left empty, the signature uploaded on the website (Settings → Appraiser profile) is used." />
+                          )}
                           {openSection === title && title === 'Values & repair notes' && Array.isArray(data.acv_worksheet?.components) && data.acv_worksheet.components.length > 0 && (
                             <Text style={styles.muted}>This report has an Actual Cash Value worksheet. Edit it in the report preview on the website.</Text>
                           )}

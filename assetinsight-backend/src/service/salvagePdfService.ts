@@ -20,7 +20,7 @@ import { damageMarksByPhoto } from "../utils/salvageDamageMarks.js";
 import { renderSalvagePdfWithContents, salvagePdfPrintOptions } from "./salvagePdfLayout.js";
 import { PDFDocument } from "pdf-lib";
 import { buildSalvageAppraisalView, salvageCoverIndexes, salvageReportUnits, SALVAGE_COVER_BRAND, SALVAGE_REPORT_BRAND } from "./salvageAppraisalView.js";
-import { drawSalvageAppendixPages, loadSalvageAppendixImage, loadSalvageAppendixPdf, SALVAGE_APPENDIX_LIMITS } from "./salvageAppendixPages.js";
+import { drawSalvageAppendixPages, loadSalvageAppendixImage, loadSalvageAppendixPdf, SALVAGE_APPENDIX_LIMITS, salvageReportSignature } from "./salvageAppendixPages.js";
 
 // Helper to format dates using the current context language (en/fr/es)
 handlebars.registerHelper("formatDate", function (this: any, dateString: any, options: any) {
@@ -226,10 +226,10 @@ async function renderSalvageAppraisalReport(reportData: any): Promise<Buffer> {
       if (unitIndex === 0) coverPhotos = clean.map((index) => ({ src: dataUri(prepared[index].cleanBuffer ?? prepared[index].buffer), index: index + 1 }));
     }
 
-    // The appraiser's profile (set once): signature image and CV PDF.
+    // The appraiser's profile (set once): signature image and CV PDF. A
+    // signature drawn in the preview signs this report instead (2026-12-05).
     const profile = data.appraiser_profile && typeof data.appraiser_profile === "object" ? data.appraiser_profile : {};
-    const signatureSrc = typeof profile.signatureUrl === "string" && profile.signatureUrl
-      ? await loadSalvageAppendixImage(profile.signatureUrl, "The appraiser's signature", { png: true, maxSide: 900 }) : "";
+    const signatureSrc = await salvageReportSignature(data);
     const pdfSlots: { anchor: string; bytes: Buffer }[] = [];
     const cv: { slots: unknown[] } = { slots: [] };
     if (typeof profile.cvUrl === "string" && profile.cvUrl) {

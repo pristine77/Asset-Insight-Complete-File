@@ -267,4 +267,28 @@ describe("Software drafts and repair rates in the preview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Mark checked labour 1" }));
     expect(note()).not.toBeInTheDocument();
   });
+
+  it("signs the report with a drawn signature, and Clear goes back to the uploaded one (owner, 2026-12-05)", async () => {
+    const ink = { clearRect: vi.fn(), beginPath: vi.fn(), arc: vi.fn(), fill: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), drawImage: vi.fn() };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ink as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,U0lHTkVE");
+    Object.defineProperty(HTMLCanvasElement.prototype, "setPointerCapture", { configurable: true, value: () => undefined });
+    await open();
+    expect(screen.getByText(/Left empty, the signature uploaded in Settings → Appraiser profile is used/)).toBeVisible();
+    const pad = screen.getByLabelText("Draw appraiser signature");
+    fireEvent.pointerDown(pad, { clientX: 10, clientY: 10, pointerId: 1 });
+    fireEvent.pointerMove(pad, { clientX: 40, clientY: 20, pointerId: 1 });
+    fireEvent.pointerUp(pad, { pointerId: 1 });
+    vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: report({ revision: 3, preview_data: { ...report().preview_data, appraiser_signature_data_url: "data:image/png;base64,U0lHTkVE" } }) });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
+    expect(SalvageService.savePreview).toHaveBeenLastCalledWith("salvage-1", expect.objectContaining({ appraiser_signature_data_url: "data:image/png;base64,U0lHTkVE" }), 2);
+    expect(await screen.findByText("Printed in the report once the preview is saved.")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: report({ revision: 4 }) });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
+    expect(SalvageService.savePreview).toHaveBeenLastCalledWith("salvage-1", expect.objectContaining({ appraiser_signature_data_url: "" }), 3);
+    expect(salvageEditableData({ appraiser_signature_data_url: "data:image/png;base64,U0lHTkVE" })).toEqual({ appraiser_signature_data_url: "data:image/png;base64,U0lHTkVE" });
+    vi.restoreAllMocks();
+  });
 });

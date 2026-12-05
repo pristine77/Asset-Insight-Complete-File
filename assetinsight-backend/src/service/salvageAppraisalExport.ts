@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
-import { loadSalvageAppendixImage, loadSalvageAppendixPdf, SALVAGE_APPENDIX_LIMITS } from "./salvageAppendixPages.js";
+import { loadSalvageAppendixImage, loadSalvageAppendixPdf, SALVAGE_APPENDIX_LIMITS, salvageReportSignature } from "./salvageAppendixPages.js";
 import { SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_UNIT_APPRAISAL_FIELDS } from "./salvageAppraisalFields.js";
 
 type Json = Record<string, any>;
@@ -73,7 +73,9 @@ export async function prepareSalvageExportAttachments(report: Json): Promise<Sal
     if (totalBytes > 256 * 1024 * 1024) throw new Error("Prepared report attachments exceed 256 MB. The originals are retained; reduce the attached documents before retrying.");
     return pages;
   };
-  if (profile.signatureUrl) result.signature = await imagePage(await loadSalvageAppendixImage(profile.signatureUrl, "The appraiser's signature", { png: true, maxSide: 900 }));
+  // The signature drawn in the preview, else the profile's (2026-12-05).
+  const signature = await salvageReportSignature(report);
+  if (signature) result.signature = await imagePage(signature);
   if (profile.cvUrl) {
     const loaded = await loadSalvageAppendixPdf(profile.cvUrl, "The appraiser's CV");
     result.cv = { title: "Appraiser Profile", url: profile.cvUrl, note: "", pages: retain(await rasterSalvageAttachmentPdf(loaded.bytes, loaded.pageCount)) };

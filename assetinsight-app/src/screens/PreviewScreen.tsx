@@ -15,7 +15,6 @@ import {
   KeyboardAvoidingView,
   Keyboard,
   Platform,
-  PanResponder,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ResizeMode, Video } from "expo-av";
@@ -26,14 +25,6 @@ import { Feather } from "@expo/vector-icons";
 import * as Sharing from "expo-sharing";
 import * as ImagePicker from "expo-image-picker";
 import { ensurePhotoPickerAccess } from "../utils/photoPickerAccess";
-import {
-  Canvas,
-  drawAsImage,
-  Group,
-  ImageFormat,
-  Path as SkiaPathNode,
-  Skia,
-} from "@shopify/react-native-skia";
 import api from "../services/api";
 import { getAuthOperationEpoch } from "../services/authSessionOperation";
 import { API_ENDPOINTS } from "../config/api";
@@ -69,6 +60,7 @@ import { applyPreviewSpecEdit, previewSpecFieldKey } from "../utils/previewSpecE
 import { getPreviewLotPhotoEntries } from "../utils/previewLotPhotos";
 import { countPreviewLotVideos, videoCountLabel } from "../utils/videoCounts";
 import FarmlandValuationSummary from "../components/FarmlandValuationSummary";
+import AppraiserSignaturePad from "../components/reports/AppraiserSignaturePad";
 import { realEstateSubmissionPath, shouldResubmitRealEstate } from "../utils/realEstateSubmission";
 import {
   applyLotConditionSelection,
@@ -83,10 +75,6 @@ import {
 
 const FileSystem = require("expo-file-system/legacy");
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
-const SIGNATURE_OUTPUT_WIDTH = 900;
-const SIGNATURE_OUTPUT_HEIGHT = 260;
-type SignaturePoint = { x: number; y: number };
-type SignatureStroke = SignaturePoint[];
 type SpecFieldEditorState = {
   lotIndex: number;
   fieldName: string;
@@ -105,226 +93,6 @@ type GalleryEntry = {
   globalIndex: number | null;
   lotIndex: number | null;
   context: "lot" | "report";
-};
-
-const clampSignaturePoint = (value: number) => Math.max(0, Math.min(1, value));
-
-const buildSignaturePath = (
-  stroke: SignatureStroke,
-  width: number,
-  height: number
-) => {
-  const path = Skia.Path.Make();
-  const [firstPoint] = stroke;
-  if (!firstPoint) return path;
-
-  path.moveTo(firstPoint.x * width, firstPoint.y * height);
-  if (stroke.length === 1) {
-    path.lineTo(firstPoint.x * width + 0.1, firstPoint.y * height + 0.1);
-    return path;
-  }
-
-  for (let i = 1; i < stroke.length; i += 1) {
-    const point = stroke[i];
-    path.lineTo(point.x * width, point.y * height);
-  }
-  return path;
-};
-
-interface SignaturePadProps {
-  value?: string;
-  disabled?: boolean;
-  themeColor: string;
-  onChange: (value: string | null) => void;
-}
-
-const AppraiserSignaturePad = ({
-  value,
-  disabled,
-  themeColor,
-  onChange,
-}: SignaturePadProps) => {
-  const [strokes, setStrokes] = useState<SignatureStroke[]>([]);
-  const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
-  const strokesRef = useRef<SignatureStroke[]>([]);
-  const drawingRef = useRef(false);
-
-  useEffect(() => {
-    strokesRef.current = strokes;
-  }, [strokes]);
-
-  const exportSignature = useCallback(
-    async (nextStrokes: SignatureStroke[]) => {
-      const usefulStrokes = nextStrokes.filter((stroke) => stroke.length > 0);
-      if (usefulStrokes.length === 0) {
-        onChange(null);
-        return;
-      }
-
-      try {
-        const rendered = await drawAsImage(
-          <Group>
-            {usefulStrokes.map((stroke, index) => (
-              <SkiaPathNode
-                key={`export-${index}`}
-                path={buildSignaturePath(
-                  stroke,
-                  SIGNATURE_OUTPUT_WIDTH,
-                  SIGNATURE_OUTPUT_HEIGHT
-                )}
-                color="#111827"
-                style="stroke"
-                strokeWidth={9}
-                strokeCap="round"
-                strokeJoin="round"
-              />
-            ))}
-          </Group>,
-          { width: SIGNATURE_OUTPUT_WIDTH, height: SIGNATURE_OUTPUT_HEIGHT }
-        );
-
-        if (!rendered) {
-          throw new Error("Unable to render signature.");
-        }
-
-        const base64 = rendered.encodeToBase64(ImageFormat.PNG, 100);
-        onChange(`data:image/png;base64,${base64}`);
-      } catch (error) {
-        console.error("[PreviewSignature] Export failed:", error);
-        Alert.alert("Signature", "Unable to save the signature. Please try again.");
-      }
-    },
-    [onChange]
-  );
-
-  const getPoint = useCallback(
-    (locationX: number, locationY: number): SignaturePoint => ({
-      x: clampSignaturePoint(locationX / Math.max(canvasSize.width, 1)),
-      y: clampSignaturePoint(locationY / Math.max(canvasSize.height, 1)),
-    }),
-    [canvasSize.height, canvasSize.width]
-  );
-
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => !disabled,
-        onMoveShouldSetPanResponder: () => !disabled,
-        onPanResponderGrant: (event) => {
-          if (disabled) return;
-          drawingRef.current = true;
-          const point = getPoint(
-            event.nativeEvent.locationX,
-            event.nativeEvent.locationY
-          );
-          const nextStrokes = [...(value ? [] : strokesRef.current), [point]];
-          strokesRef.current = nextStrokes;
-          setStrokes(nextStrokes);
-        },
-        onPanResponderMove: (event) => {
-          if (disabled || !drawingRef.current) return;
-          const point = getPoint(
-            event.nativeEvent.locationX,
-            event.nativeEvent.locationY
-          );
-          const nextStrokes = [...strokesRef.current];
-          const lastStroke = [...(nextStrokes[nextStrokes.length - 1] || [])];
-          const previous = lastStroke[lastStroke.length - 1];
-          if (
-            previous &&
-            Math.abs(previous.x - point.x) < 0.002 &&
-            Math.abs(previous.y - point.y) < 0.002
-          ) {
-            return;
-          }
-          lastStroke.push(point);
-          nextStrokes[nextStrokes.length - 1] = lastStroke;
-          strokesRef.current = nextStrokes;
-          setStrokes(nextStrokes);
-        },
-        onPanResponderRelease: () => {
-          if (!drawingRef.current) return;
-          drawingRef.current = false;
-          void exportSignature(strokesRef.current);
-        },
-        onPanResponderTerminate: () => {
-          if (!drawingRef.current) return;
-          drawingRef.current = false;
-          void exportSignature(strokesRef.current);
-        },
-      }),
-    [disabled, exportSignature, getPoint, value]
-  );
-
-  const handleClear = () => {
-    if (disabled) return;
-    strokesRef.current = [];
-    setStrokes([]);
-    onChange(null);
-  };
-
-  return (
-    <View style={styles.signatureCard}>
-      <View style={styles.signatureHeader}>
-        <View style={styles.signatureHeaderText}>
-          <Text style={styles.signatureTitle}>Appraiser Signature</Text>
-          <Text style={styles.signatureSubtitle}>
-            Added to the DOCX appraisal signature areas.
-          </Text>
-        </View>
-        <TouchableOpacity
-          style={[
-            styles.signatureClearBtn,
-            (!value || disabled) && styles.signatureClearBtnDisabled,
-          ]}
-          onPress={handleClear}
-          disabled={!value || disabled}
-          activeOpacity={0.85}
-        >
-          <Feather name="x" size={14} color="#374151" />
-          <Text style={styles.signatureClearText}>Clear</Text>
-        </TouchableOpacity>
-      </View>
-      <View
-        style={styles.signatureCanvasWrap}
-        onLayout={(event) => {
-          const { width, height } = event.nativeEvent.layout;
-          setCanvasSize({
-            width: Math.max(width, 1),
-            height: Math.max(height, 1),
-          });
-        }}
-        {...panResponder.panHandlers}
-      >
-        {value && strokes.length === 0 ? (
-          <Image
-            source={{ uri: value }}
-            resizeMode="contain"
-            style={styles.signaturePreviewImage}
-          />
-        ) : null}
-        <Canvas style={styles.signatureCanvas}>
-          {strokes.map((stroke, index) => (
-            <SkiaPathNode
-              key={`signature-${index}`}
-              path={buildSignaturePath(stroke, canvasSize.width, canvasSize.height)}
-              color="#111827"
-              style="stroke"
-              strokeWidth={4}
-              strokeCap="round"
-              strokeJoin="round"
-            />
-          ))}
-        </Canvas>
-        {!value && strokes.length === 0 ? (
-          <Text style={styles.signaturePlaceholder}>Draw signature here</Text>
-        ) : null}
-      </View>
-      <Text style={[styles.signatureStatus, value ? { color: themeColor } : null]}>
-        {value ? "Signature ready. Save changes to keep it." : "Draw, then tap Save."}
-      </Text>
-    </View>
-  );
 };
 
 interface PreviewScreenProps {
@@ -3756,35 +3524,6 @@ const styles = StyleSheet.create({
     color: "#4B5563",
     marginTop: 4,
   },
-  signatureCard: {
-    borderRadius: 16,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#E5E7EB",
-    padding: 12,
-    marginBottom: 14,
-  },
-  signatureHeader: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    gap: 10,
-    marginBottom: 10,
-  },
-  signatureHeaderText: {
-    flex: 1,
-  },
-  signatureTitle: {
-    fontSize: 14,
-    fontWeight: "800",
-    color: "#111827",
-  },
-  signatureSubtitle: {
-    fontSize: 12,
-    color: "#6B7280",
-    lineHeight: 17,
-    marginTop: 2,
-  },
   mergeBanner: {
     marginTop: 14,
     flexDirection: "row",
@@ -3796,56 +3535,6 @@ const styles = StyleSheet.create({
   mergeBannerText: { flex: 1 },
   mergeBannerTitle: { color: "#0F172A", fontSize: 13, fontWeight: "800" },
   mergeBannerBody: { color: "#475569", fontSize: 12, lineHeight: 17, marginTop: 2 },
-  signatureClearBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "#D1D5DB",
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    gap: 4,
-    backgroundColor: "#F9FAFB",
-  },
-  signatureClearBtnDisabled: {
-    opacity: 0.45,
-  },
-  signatureClearText: {
-    fontSize: 12,
-    fontWeight: "800",
-    color: "#374151",
-  },
-  signatureCanvasWrap: {
-    height: 150,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderStyle: "dashed",
-    borderColor: "#CBD5E1",
-    backgroundColor: "#F8FAFC",
-    overflow: "hidden",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  signatureCanvas: {
-    ...StyleSheet.absoluteFillObject,
-  },
-  signaturePreviewImage: {
-    ...StyleSheet.absoluteFillObject,
-    width: "100%",
-    height: "100%",
-  },
-  signaturePlaceholder: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#94A3B8",
-  },
-  signatureStatus: {
-    marginTop: 8,
-    fontSize: 12,
-    color: "#6B7280",
-    fontWeight: "700",
-  },
   input: {
     backgroundColor: "#F9FAFB",
     borderWidth: 1,
