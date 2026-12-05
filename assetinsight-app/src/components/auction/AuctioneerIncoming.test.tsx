@@ -348,13 +348,13 @@ it('matches Pristine web Outstanding and Completed without hiding unsent or rele
       },
     ]);
   await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-  expect(await screen.findByText('Outstanding (3)')).toBeTruthy();
-  expect(screen.getByText('Completed (1)')).toBeTruthy();
+  expect(await screen.findByRole('tab', { name: 'Outstanding contracts, 3' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Completed contracts, 1' })).toBeTruthy();
   expect(screen.getByText('Contract 90003')).toBeTruthy();
   expect(screen.getByText('Contract 90004')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Open contract 90004' })).toBeNull();
   expect(screen.queryByText('Contract 90002')).toBeNull();
-  await fireEvent.press(screen.getByRole('tab', { name: 'Completed contracts' }));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Completed contracts, 1' }));
   expect(screen.getByText('Contract 90002')).toBeTruthy();
   expect(screen.getByText('Sent to Auctioneer')).toBeTruthy();
   expect(screen.queryByText('Contract 90003')).toBeNull();
@@ -382,6 +382,77 @@ it('shows contract description and explicit contact roles from the API', async (
   expect(await screen.findByText('Description: Farm equipment')).toBeTruthy();
   expect(screen.getByText('Consignor: Consignor name')).toBeTruthy();
   expect(screen.getByText('Salesperson: Salesperson name')).toBeTruthy();
+});
+
+// Owner, 2026-12-04: "fix the Incoming contract cards" (phone screenshots).
+describe('compact contract card', () => {
+  it('names a customer who is also the consignor once, in normal case and with a plural that fits', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      {
+        ...available,
+        customerName: 'Test Dummy-one-oh-one',
+        consignorName: ' test dummy-one-oh-one ',
+        eventTitle: 'LINKED EVENT FOR C#826062 - LINKED TO EVENT REGINA WEEKLY AUCTION SALE (REMARKETING TRAINING) R0310',
+        lotCount: 1,
+      },
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('Test Dummy-one-oh-one')).toBeTruthy();
+    expect(screen.queryByText(/^Consignor:/)).toBeNull();
+    expect(
+      screen.getByText('Linked Event for C#826062 - Linked to Event Regina Weekly Auction Sale (Remarketing Training) R0310')
+    ).toBeTruthy();
+    expect(screen.getByText('1 imported lot')).toBeTruthy();
+    expect(screen.getByText('Available')).toBeTruthy();
+  });
+
+  it('leaves out an event given as N/A', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([{ ...available, eventTitle: 'N/A' }]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('Contract 93530')).toBeTruthy();
+    expect(screen.queryByText('N/A')).toBeNull();
+    expect(screen.getByText('Regina')).toBeTruthy();
+  });
+
+  // Owner, 2026-12-04: "can you number the files in incoming?"
+  it('numbers the cards of the shown list from 1', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      available,
+      { ...available, cycleKey: 'cycle-2', contractId: 'contract-2', contractNo: '93531' },
+      { ...completed, cycleKey: 'cycle-3', contractId: 'contract-3', contractNo: '93532' },
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByLabelText('1 of 2')).toBeTruthy();
+    expect(screen.getByLabelText('2 of 2')).toBeTruthy();
+    await fireEvent.press(screen.getByRole('tab', { name: 'Completed contracts, 1' }));
+    expect(await screen.findByLabelText('1 of 1')).toBeTruthy();
+    expect(screen.queryByLabelText('2 of 2')).toBeNull();
+  });
+
+  it('says nothing about Re-Open on an unsent contract that cannot be re-opened', async () => {
+    jest.mocked(auctioneerService.getCapturePermission).mockResolvedValue({
+      reopen: { allowed: false, reason: 'LOTS_CLOSING_STARTED', reopenUntil: '2026-12-04T19:00:00.000Z' },
+    });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByRole('button', { name: 'Open contract 93530 as Asset' })).toBeTruthy();
+    await act(async () => Promise.resolve());
+    expect(auctioneerService.getCapturePermission).toHaveBeenCalledWith('contract-1');
+    expect(screen.queryByText(/Re-open until/)).toBeNull();
+    expect(screen.queryByText(/Lots have started closing/)).toBeNull();
+    expect(screen.queryByText(/Checking Re-Open/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Re-Open/ })).toBeNull();
+  });
+
+  it('explains a refused Re-Open on a sent contract, without a deadline', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([completed]);
+    jest.mocked(auctioneerService.getCapturePermission).mockResolvedValue({
+      reopen: { allowed: false, reason: 'EVENT_CLOSED', reopenUntil: '2026-09-15T18:00:00.000Z' },
+    });
+    await showCompleted();
+    expect(await screen.findByText(/This event is closed or cancelled/)).toBeTruthy();
+    expect(screen.queryByText(/Re-open until/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Re-Open/ })).toBeNull();
+  });
 });
 
 it('shows Retry instead of an empty success state or internal URL when the provider fails', async () => {
@@ -468,8 +539,7 @@ it('retains receipt revision 42 while waiting but lets fresh server revision 43 
 const canReopen = { reopen: { allowed: true, reason: null, reopenUntil: '2026-10-27T15:00:00.000Z' }, accessRevision: 3 };
 const showCompleted = async () => {
   await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-  await screen.findByText('Completed (1)');
-  await fireEvent.press(screen.getByRole('tab', { name: 'Completed contracts' }));
+  await fireEvent.press(await screen.findByRole('tab', { name: 'Completed contracts, 1' }));
 };
 
 it('offers Re-Open for fresh upstream permission even when the local row is still unsent', async () => {
@@ -483,9 +553,9 @@ it('offers Re-Open for fresh upstream permission even when the local row is stil
 it('loads Re-Open permission only for rendered Completed cards and never infers it from the deadline', async () => {
   jest.mocked(auctioneerService.getIncoming).mockResolvedValue([{ ...completed, reopenUntil: '2099-10-27T15:00:00.000Z' }]);
   await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-  await screen.findByText('Completed (1)');
+  await screen.findByRole('tab', { name: 'Completed contracts, 1' });
   expect(auctioneerService.getCapturePermission).not.toHaveBeenCalled();
-  await fireEvent.press(screen.getByRole('tab', { name: 'Completed contracts' }));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Completed contracts, 1' }));
   await screen.findByText('Contract 93530');
   expect(auctioneerService.getCapturePermission).toHaveBeenCalledWith('contract-1');
   expect(screen.queryByRole('button', { name: 'Re-Open contract 93530' })).toBeNull();
@@ -617,7 +687,7 @@ describe('Arrival Photos tab', () => {
   it('lists the requests and opens Lot Listing for the chosen one', async () => {
     jest.mocked(auctioneerService.getArrivalPhotoRequests).mockResolvedValue([request]);
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-    await fireEvent.press(await screen.findByRole('tab', { name: 'Arrival photo requests' }));
+    await fireEvent.press(await screen.findByRole('tab', { name: /^Arrival photo requests, \d+$/ }));
     expect(await screen.findByText('Lot 3012')).toBeTruthy();
     expect(screen.getByText('S/N 1RW8360R')).toBeTruthy();
     await fireEvent.press(screen.getByRole('button', { name: 'Take arrival photos for lot 3012' }));
@@ -631,16 +701,21 @@ describe('Arrival Photos tab', () => {
   it('lays Waiting and Completed out as one row of equal halves, and never splits a tab word', async () => {
     jest.mocked(auctioneerService.getArrivalPhotoRequests).mockResolvedValue([request]);
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-    await fireEvent.press(await screen.findByRole('tab', { name: 'Arrival photo requests' }));
+    await fireEvent.press(await screen.findByRole('tab', { name: /^Arrival photo requests, \d+$/ }));
     const waiting = await screen.findByRole('tab', { name: 'Waiting arrival photo requests, 1' });
     const completed = screen.getByRole('tab', { name: /^Completed arrival photo requests/ });
     expect(StyleSheet.flatten(waiting.props.style)).toMatchObject({ flex: 1 });
     expect(StyleSheet.flatten(completed.props.style)).toMatchObject({ flex: 1 });
     expect(screen.queryByText('Arrival photos')).toBeNull();
-    const outstanding = screen.getByText(/^Outstanding \(\d+\)$/);
-    expect(outstanding.props.numberOfLines).toBe(2);
-    expect(outstanding.props.adjustsFontSizeToFit).toBe(true);
-    expect(outstanding.props.children).toContain('\n');
+    // 2026-12-04: each tab name sits on one line that shrinks to fit, so a
+    // word is never split; the count is a separate pill.
+    for (const name of ['Outstanding', 'Completed', 'Arrival Photos']) {
+      for (const label of screen.getAllByText(name)) {
+        expect(label.props.numberOfLines).toBe(1);
+        expect(label.props.adjustsFontSizeToFit).toBe(true);
+      }
+    }
+    expect(screen.getByRole('tab', { name: 'Outstanding contracts, 1' })).toBeTruthy();
   });
 
   it('still loads the contracts when the arrival list cannot be read', async () => {
@@ -659,7 +734,7 @@ describe('Arrival Photos tab', () => {
       { ...rest, requestId: 'done-1', lotNumber: '0563', receivedAt: '2026-11-04T19:20:00Z', photoCount: 12 },
     ]);
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-    await fireEvent.press(await screen.findByRole('tab', { name: 'Arrival photo requests' }));
+    await fireEvent.press(await screen.findByRole('tab', { name: /^Arrival photo requests, \d+$/ }));
     expect(await screen.findByRole('tab', { name: 'Waiting arrival photo requests, 1' })).toBeTruthy();
     await fireEvent.press(screen.getByRole('tab', { name: 'Completed arrival photo requests, 1' }));
     expect(await screen.findByText('Lot 0563')).toBeTruthy();
@@ -670,7 +745,7 @@ describe('Arrival Photos tab', () => {
   it('shows failed Completed history as unavailable and retries without false empty history', async () => {
     jest.mocked(auctioneerService.getCompletedArrivalPhotoRequests).mockRejectedValueOnce(new Error('offline'));
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-    await fireEvent.press(await screen.findByRole('tab', { name: 'Arrival photo requests' }));
+    await fireEvent.press(await screen.findByRole('tab', { name: /^Arrival photo requests, \d+$/ }));
     await fireEvent.press(screen.getByRole('tab', { name: 'Completed arrival photo requests, 0' }));
     expect(screen.queryByText(/No arrival photos sent yet/)).toBeNull();
     const retry = screen.getByRole('button', { name: 'Retry completed arrival photos' });
@@ -683,7 +758,7 @@ describe('Arrival Photos tab', () => {
   it('moves to Completed only after successful Arrival Send, not cancellation', async () => {
     jest.mocked(auctioneerService.getArrivalPhotoRequests).mockResolvedValue([request]);
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
-    await fireEvent.press(await screen.findByRole('tab', { name:'Arrival photo requests' }));
+    await fireEvent.press(await screen.findByRole('tab', { name: /^Arrival photo requests, \d+$/ }));
     await fireEvent.press(screen.getByRole('button', { name:'Take arrival photos for lot 3012' }));
     await fireEvent.press(screen.getByRole('button', { name:'Cancel arrival capture' }));
     expect(screen.getByRole('tab', { name:'Waiting arrival photo requests, 1' }).props.accessibilityState.selected).toBe(true);

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { useAppTheme } from '../../context/ThemeContext';
 import offlineCaptureStore from '../../services/offlineCaptureStore';
 import { getAuthOperationEpoch } from '../../services/authSessionOperation';
@@ -16,6 +17,12 @@ interface Props {
   contractNo: string;
   busy: boolean;
   blocked: boolean;
+  /**
+   * An unsent (Outstanding) contract shows nothing here unless Re-Open can be
+   * used: its refusal reasons ("Lots have started closing…") are noise on a
+   * contract still open for capture. Completed contracts always explain.
+   */
+  onlyWhenOffered?: boolean;
   onReopen: (confirmationRecovery: boolean) => void;
 }
 
@@ -42,6 +49,7 @@ export default function AuctioneerReopenAction({
   contractNo,
   busy,
   blocked,
+  onlyWhenOffered = false,
   onReopen,
 }: Props) {
   const { colors } = useAppTheme();
@@ -95,17 +103,21 @@ export default function AuctioneerReopenAction({
 
   const pending = permission?.confirmationPending === true;
   const allowed = permission?.reopen.allowed === true && !blocked;
-  const deadline = permission ? reopenDeadline(permission.reopen.reopenUntil) : null;
-  const reason = auctioneerReopenReason(permission?.reopen.reason);
   const actionable = pending || allowed;
+  // The deadline only beside a Re-Open that can be used: a card had said
+  // "Re-open until Sep 15" over "This contract cannot be re-opened" (2026-12-04).
+  const deadline = allowed && permission ? reopenDeadline(permission.reopen.reopenUntil) : null;
+  const reason = auctioneerReopenReason(permission?.reopen.reason);
   const buttonText = pending ? 'Check Re-Open' : allowed ? 'Re-Open' : 'Check Re-Open availability';
+  // Once this card has offered a Re-Open, keep its state visible (expired,
+  // refused, checking), so the button never vanishes without a word.
+  const [offered, setOffered] = useState(false);
+  useEffect(() => {
+    if (actionable) setOffered(true);
+  }, [actionable]);
+  if (onlyWhenOffered && !actionable && !offered) return null;
   return (
-    <View style={styles.container}>
-      {!!deadline && (
-        <Text style={[styles.meta, { color: colors.textSecondary }]}>
-          Re-open until {deadline} Saskatchewan time
-        </Text>
-      )}
+    <View style={[styles.container, { borderTopColor: colors.border }]}>
       {!!reason && !pending && (
         <Text style={[styles.meta, { color: colors.textSecondary }]}>{reason}</Text>
       )}
@@ -124,29 +136,46 @@ export default function AuctioneerReopenAction({
           Checking Re-Open availability…
         </Text>
       ) : actionable || !permission ? (
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel={`${buttonText} contract ${contractNo}`}
-          accessibilityState={{ disabled: busy }}
-          disabled={busy}
-          style={[styles.button, { backgroundColor: colors.accent, opacity: busy ? 0.55 : 1 }]}
-          onPress={() => (actionable ? onReopen(pending) : void check())}>
-          <Text style={[styles.buttonText, { color: colors.accentText }]}>{buttonText}</Text>
-        </TouchableOpacity>
+        <View style={styles.row}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={`${buttonText} contract ${contractNo}`}
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            style={[
+              styles.button,
+              { borderColor: colors.accent, backgroundColor: colors.surface, opacity: busy ? 0.55 : 1 },
+            ]}
+            onPress={() => (actionable ? onReopen(pending) : void check())}>
+            <Feather name={allowed ? 'rotate-ccw' : 'refresh-cw'} size={15} color={colors.accent} />
+            <Text style={[styles.buttonText, { color: colors.accent }]}>{buttonText}</Text>
+          </TouchableOpacity>
+          {!!deadline && (
+            <Text style={[styles.deadline, { color: colors.textSecondary }]}>
+              Re-open until {deadline} Saskatchewan time
+            </Text>
+          )}
+        </View>
       ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { gap: 8, marginTop: 8 },
-  meta: { fontSize: 13, lineHeight: 20 },
+  container: { gap: 8, marginTop: 6, paddingTop: 10, borderTopWidth: 1 },
+  meta: { fontSize: 13, lineHeight: 19 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 },
   button: {
+    flexDirection: 'row',
+    gap: 7,
     minHeight: 44,
-    padding: 12,
-    borderRadius: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    borderWidth: 1.5,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  buttonText: { fontSize: 13, fontWeight: '700' },
+  buttonText: { fontSize: 14, fontWeight: '700' },
+  deadline: { flex: 1, minWidth: 140, fontSize: 12, lineHeight: 17 },
 });

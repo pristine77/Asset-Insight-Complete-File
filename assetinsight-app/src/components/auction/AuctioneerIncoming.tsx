@@ -27,6 +27,51 @@ import auctioneerService, {
 import AssetFormSheet from '../forms/AssetFormSheet';
 import LotListingFormSheet from '../forms/LotListingFormSheet';
 import AuctioneerReopenAction from './AuctioneerReopenAction';
+import { hasValue, plural, readableCase, sameName } from './incomingText';
+
+type ChipTone = 'info' | 'warning' | 'violet' | 'success' | 'neutral';
+
+// Each queue tab's share of the row, by the width of its name as drawn
+// (Outstanding 218, Completed 178, Arrival Photos 221 on the test phone), so
+// all three names shrink alike on a narrow phone; equal thirds left
+// "Completed" full size beside a much smaller "Arrival Photos".
+const TAB_WEIGHT = { outstanding: 12, completed: 10, arrival: 12 } as const;
+
+/** The status chip on a contract card: blue to start, amber in progress, violet report, green sent. */
+function statusChip(status: AuctioneerIncomingItem['status']): { label: string; tone: ChipTone } {
+  switch (status) {
+    case 'sent':
+      return { label: 'Sent to Auctioneer', tone: 'success' };
+    case 'available':
+      return { label: 'Available', tone: 'info' };
+    case 'claimed':
+      return { label: 'Capture in progress', tone: 'warning' };
+    case 'abandoned':
+      return { label: 'Claim released', tone: 'neutral' };
+    default:
+      return { label: 'Report created', tone: 'violet' };
+  }
+}
+
+/**
+ * Each card's place in its list, 1 to n (owner, 2026-12-04: "number the files
+ * in incoming"), so a contract can be found and talked about by number.
+ */
+function CardNumber({
+  styles,
+  index,
+  total,
+}: {
+  styles: ReturnType<typeof createStyles>;
+  index: number;
+  total: number;
+}) {
+  return (
+    <View style={styles.numberBadge} accessible accessibilityLabel={`${index + 1} of ${total}`}>
+      <Text style={styles.numberText}>{index + 1}</Text>
+    </View>
+  );
+}
 
 interface Props {
   refreshVersion?: number;
@@ -273,11 +318,12 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   }, [load]);
 
   const renderArrivalRequest = useCallback(
-    ({ item }: { item: ArrivalPhotoRequest }) => {
+    ({ item, index, total }: { item: ArrivalPhotoRequest; index: number; total: number }) => {
       const what = item.description || [item.year, item.make, item.model].filter(Boolean).join(' ');
       return (
         <View style={styles.card} testID="arrival-photo-request">
           <View style={styles.row}>
+            <CardNumber styles={styles} index={index} total={total} />
             <Text style={styles.lotTag}>Lot {item.lotNumber || '—'}</Text>
           </View>
           {!!what && <Text style={styles.meta}>{what}</Text>}
@@ -311,11 +357,12 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   );
   // A sent request (owner, 2026-11-04): when, and how many photos, in green.
   const renderCompletedArrival = useCallback(
-    ({ item }: { item: CompletedArrivalPhotoRequest }) => {
+    ({ item, index, total }: { item: CompletedArrivalPhotoRequest; index: number; total: number }) => {
       const what = item.description || [item.year, item.make, item.model].filter(Boolean).join(' ');
       return (
         <View style={styles.card} testID="completed-arrival-photo-request">
           <View style={styles.row}>
+            <CardNumber styles={styles} index={index} total={total} />
             <Text style={styles.lotTag}>Lot {item.lotNumber || '—'}</Text>
             <View style={styles.photoPill} accessibilityLabel={`${item.photoCount} photo${item.photoCount === 1 ? '' : 's'}`}>
               <Feather name="camera" size={12} color={colors.success} />
@@ -345,52 +392,82 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
     [load]
   );
 
+  /*
+    One contract per card, sized to scan (owner, 2026-12-04: "fix the
+    Incoming contract cards"; a card had grown to fill the phone screen).
+    The card's number and a coloured status chip on top, then the contract
+    number; the customer once (the
+    consignor line only when it is someone else); event, location and lots as
+    short lines with icons; then the actions. Re-Open shows only when it can
+    be used (AuctioneerReopenAction).
+  */
   const renderItem = useCallback(
-    ({ item }: { item: AuctioneerIncomingItem }) => {
+    ({ item, index, total }: { item: AuctioneerIncomingItem; index: number; total: number }) => {
       const busy = opening !== null;
       const claimedElsewhere =
         item.status !== 'available' && !isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId());
       const unavailable = claimedElsewhere || item.status === 'abandoned';
+      const status = statusChip(item.status);
+      const lots =
+        item.kind === 'scheduleA'
+          ? plural(item.lotCount, 'imported lot')
+          : item.proposalList
+            ? // owner 2026-10-28: lotCount is this user's listed items still to capture.
+              `Proposal list · ${item.lotCount} listed ${item.lotCount === 1 ? 'item' : 'items'} to capture`
+            : 'New lot capture';
+      const details: { icon: React.ComponentProps<typeof Feather>['name']; text: string }[] = [
+        ...(hasValue(item.eventTitle) ? [{ icon: 'calendar' as const, text: readableCase(item.eventTitle) }] : []),
+        ...(hasValue(item.location) ? [{ icon: 'map-pin' as const, text: item.location }] : []),
+        { icon: 'layers', text: lots },
+      ];
       return (
         <View style={styles.card}>
-          <View style={styles.row}>
-            <Text style={styles.title}>Contract {item.contractNo}</Text>
+          <View style={styles.cardHeader}>
+            <CardNumber styles={styles} index={index} total={total} />
+            <View style={[styles.chip, styles[`${status.tone}Chip`]]}>
+              <View style={[styles.chipDot, styles[`${status.tone}Dot`]]} />
+              <Text style={[styles.chipText, styles[`${status.tone}ChipText`]]} numberOfLines={1}>
+                {status.label}
+              </Text>
+            </View>
             {opening === item.cycleKey && (
-              <ActivityIndicator accessibilityLabel="Opening contract" color={colors.accent} />
+              <ActivityIndicator
+                accessibilityLabel="Opening contract"
+                color={colors.accent}
+                style={styles.headerEnd}
+              />
             )}
           </View>
-          {!!item.customerName && <Text style={styles.meta}>{item.customerName}</Text>}
-          {!!item.consignorName && <Text style={styles.meta}>Consignor: {item.consignorName}</Text>}
-          {!!item.salespersonName && (
-            <Text style={styles.meta}>Salesperson: {item.salespersonName}</Text>
+          <Text style={styles.title}>Contract {item.contractNo}</Text>
+          {!!item.customerName && (
+            <Text style={styles.customer} numberOfLines={2}>{item.customerName}</Text>
           )}
-          {!!item.description && <Text style={styles.meta}>Description: {item.description}</Text>}
-          {!!item.eventTitle && <Text style={styles.meta}>{item.eventTitle}</Text>}
-          {!!item.location && <Text style={styles.meta}>{item.location}</Text>}
-          <Text style={styles.meta}>
-            {item.kind === 'scheduleA'
-              ? `${item.lotCount} imported lots`
-              : item.proposalList
-                ? // owner 2026-10-28: lotCount is this user's listed items still to capture.
-                  `Proposal list · ${item.lotCount} listed ${item.lotCount === 1 ? 'item' : 'items'} to capture`
-                : 'New lot capture'}
-          </Text>
-          <Text style={styles.status}>
-            {item.status === 'sent'
-              ? 'Sent to Auctioneer'
-              : item.status === 'available'
-                ? 'Available'
-                : item.status === 'claimed'
-                  ? 'Capture in progress'
-                  : item.status === 'abandoned'
-                    ? 'Claim released'
-                    : 'Report created'}
-          </Text>
+          {!!item.description && (
+            <Text style={styles.description} numberOfLines={3}>
+              Description: {readableCase(item.description)}
+            </Text>
+          )}
+          {!!item.consignorName && !sameName(item.consignorName, item.customerName) && (
+            <Text style={styles.meta} numberOfLines={2}>Consignor: {item.consignorName}</Text>
+          )}
+          {!!item.salespersonName && (
+            <Text style={styles.meta} numberOfLines={1}>Salesperson: {item.salespersonName}</Text>
+          )}
+          <View style={styles.details}>
+            {details.map((detail) => (
+              <View key={detail.icon} style={styles.detailRow}>
+                <Feather name={detail.icon} size={14} color={colors.textMuted} style={styles.detailIcon} />
+                <Text style={styles.detailText} numberOfLines={2}>{detail.text}</Text>
+              </View>
+            ))}
+          </View>
           {unavailable ? (
-            <Text style={styles.meta}>This work is not available to open.</Text>
+            <Text style={styles.unavailable}>This work is not available to open.</Text>
           ) : (
             <View style={styles.actions}>
               {item.status === 'available' ? (
+                // Two equal choices, as on the website's Report type radio:
+                // tinted so a page of available contracts is not a wall of red.
                 (['asset', 'lotListing'] as const).map((type) => (
                   <TouchableOpacity
                     key={type}
@@ -398,9 +475,14 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
                     accessibilityLabel={`Open contract ${item.contractNo} as ${type === 'asset' ? 'Asset' : 'Lot Listing'}`}
                     accessibilityState={{ disabled: busy }}
                     disabled={busy}
-                    style={[styles.button, busy && styles.disabled]}
+                    style={[styles.choiceButton, busy && styles.disabled]}
                     onPress={() => void open(item, type)}>
-                    <Text style={styles.buttonText}>
+                    <Feather name={type === 'asset' ? 'file-text' : 'list'} size={16} color={colors.accent} />
+                    <Text
+                      style={styles.choiceButtonText}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}>
                       {type === 'asset' ? 'Asset Listing' : 'Lot Listing'}
                     </Text>
                   </TouchableOpacity>
@@ -413,6 +495,11 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
                   disabled={busy}
                   style={[styles.button, busy && styles.disabled]}
                   onPress={() => void open(item, item.selectedReportType || 'asset')}>
+                  <Feather
+                    name={item.status === 'claimed' ? 'edit-3' : 'file-text'}
+                    size={16}
+                    color={colors.accentText}
+                  />
                   <Text style={styles.buttonText}>
                     {item.status === 'claimed' ? 'Continue capture' : 'View report'}
                   </Text>
@@ -426,12 +513,13 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
             contractNo={item.contractNo}
             busy={busy}
             blocked={uncertainReopens.current.has(item.contractId)}
+            onlyWhenOffered={item.status !== 'sent'}
             onReopen={(recovery) => void reopen(item, recovery)}
           />
         </View>
       );
     },
-    [colors.accent, open, opening, permissionRevision, reopen, styles]
+    [colors.accent, colors.accentText, colors.textMuted, open, opening, permissionRevision, reopen, styles]
   );
 
   const completedItems = items.filter((item) => item.status === 'sent');
@@ -439,11 +527,13 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   const visibleItems = queueTab === 'completed' ? completedItems : outstandingItems;
   const showingArrival = queueTab === 'arrival';
   const showingSent = showingArrival && arrivalView === 'completed';
+  const listData: (AuctioneerIncomingItem | ArrivalPhotoRequest | CompletedArrivalPhotoRequest)[] =
+    enabled ? (showingSent ? completedArrival : showingArrival ? arrivalRequests : visibleItems) : [];
 
   return (
     <View style={styles.container}>
       <FlatList<AuctioneerIncomingItem | ArrivalPhotoRequest | CompletedArrivalPhotoRequest>
-        data={enabled ? (showingSent ? completedArrival : showingArrival ? arrivalRequests : visibleItems) : []}
+        data={listData}
         keyExtractor={(item) =>
           'receivedAt' in item
             ? `sent-${item.requestId}`
@@ -451,12 +541,12 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
               ? `arrival-${item.requestId}`
               : item.workItemId || item.cycleKey
         }
-        renderItem={({ item }) =>
+        renderItem={({ item, index }) =>
           'receivedAt' in item
-            ? renderCompletedArrival({ item })
+            ? renderCompletedArrival({ item, index, total: listData.length })
             : 'requestId' in item
-              ? renderArrivalRequest({ item })
-              : renderItem({ item })
+              ? renderArrivalRequest({ item, index, total: listData.length })
+              : renderItem({ item, index, total: listData.length })
         }
         contentContainerStyle={styles.content}
         initialNumToRender={8}
@@ -475,40 +565,56 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
               report.
             </Text>
             <View style={styles.tabs} accessibilityRole="tablist">
-              {(['outstanding', 'completed', 'arrival'] as const).map((tab) => (
-                <TouchableOpacity
-                  key={tab}
-                  accessibilityRole="tab"
-                  accessibilityLabel={
-                    tab === 'arrival'
-                      ? 'Arrival photo requests'
-                      : `${tab === 'outstanding' ? 'Outstanding' : 'Completed'} contracts`
-                  }
-                  accessibilityState={{ selected: queueTab === tab }}
-                  onPress={() => setQueueTab(tab)}
-                  style={[styles.tab, queueTab === tab && styles.selectedTab]}>
-                  {/*
-                    The count on a line of its own, and a line budget (two, or
-                    three for the two-word "Arrival Photos") the text shrinks to
-                    fit: on a narrow phone "Outstanding" was split mid-word as
-                    "Outsta / nding" (owner's screenshot, 2026-11-04).
-                  */}
-                  <Text
-                    numberOfLines={tab === 'arrival' ? 3 : 2}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.7}
-                    style={[styles.tabText, queueTab === tab && styles.selectedTabText]}>
-                    {tab === 'outstanding' ? 'Outstanding' : tab === 'completed' ? 'Completed' : 'Arrival Photos'}
-                    {'\n'}(
-                    {tab === 'outstanding'
-                      ? outstandingItems.length
-                      : tab === 'completed'
-                        ? completedItems.length
-                        : arrivalRequests.length}
-                    )
-                  </Text>
-                </TouchableOpacity>
-              ))}
+              {(['outstanding', 'completed', 'arrival'] as const).map((tab) => {
+                const selected = queueTab === tab;
+                const count =
+                  tab === 'outstanding'
+                    ? outstandingItems.length
+                    : tab === 'completed'
+                      ? completedItems.length
+                      : arrivalRequests.length;
+                return (
+                  <TouchableOpacity
+                    key={tab}
+                    accessibilityRole="tab"
+                    accessibilityLabel={`${
+                      tab === 'arrival'
+                        ? 'Arrival photo requests'
+                        : `${tab === 'outstanding' ? 'Outstanding' : 'Completed'} contracts`
+                    }, ${count}`}
+                    accessibilityState={{ selected }}
+                    onPress={() => setQueueTab(tab)}
+                    style={[
+                      styles.tab,
+                      styles[`${tab}Tab`],
+                      { flexGrow: TAB_WEIGHT[tab] },
+                      selected && styles.selectedTab,
+                      selected && styles[`${tab}TabSelected`],
+                    ]}>
+                    {/*
+                      One segmented row (2026-12-04): the name on one line that
+                      shrinks to fit, so it is never split mid-word ("Outsta /
+                      nding", owner's screenshot, 2026-11-04), and the count in a
+                      pill under it. The three boxes had been nearly 100 high.
+                    */}
+                    <Text
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                      style={[styles.tabText, styles[`${tab}TabText`]]}>
+                      {tab === 'outstanding' ? 'Outstanding' : tab === 'completed' ? 'Completed' : 'Arrival Photos'}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.tabCount,
+                        styles[`${tab}TabCount`],
+                        selected && styles[`${tab}TabCountSelected`],
+                      ]}>
+                      {count}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
             {/*
               Waiting / Completed as one row of two equal halves (owner,
@@ -717,48 +823,147 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
     content: { padding: 16, paddingBottom: 32, width: '100%', maxWidth: 920, alignSelf: 'center' },
     intro: { gap: 8, marginBottom: 16 },
     heading: { fontSize: 17, fontWeight: '700', color: colors.text },
-    tabs: { flexDirection: 'row', gap: 8, marginVertical: 8 },
+    /*
+      Three tabs, each with its own light colour (owner, 2026-12-04: "add a
+      nice light color on the three tabs"): rose for Outstanding, green for
+      Completed and violet for Arrival Photos, the colours the cards and the
+      arrival list already use. The chosen tab gets a border in its colour, a
+      lift and a solid count.
+    */
+    tabs: { flexDirection: 'row', gap: 6, marginVertical: 6 },
     tab: {
-      flex: 1,
-      minHeight: 44,
-      paddingVertical: 10,
+      flexBasis: 0,
+      minHeight: 52,
+      paddingVertical: 6,
       paddingHorizontal: 4,
       justifyContent: 'center',
       alignItems: 'center',
-      borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: 8,
-      backgroundColor: colors.surface,
+      gap: 3,
+      borderRadius: 10,
+      borderWidth: 1.5,
+      borderColor: 'transparent',
     },
-    selectedTab: { borderColor: colors.accent, backgroundColor: colors.accent },
-    tabText: { fontSize: 13, fontWeight: '700', color: colors.textSecondary, textAlign: 'center' },
-    selectedTabText: { color: colors.accentText },
-    status: { fontSize: 12, fontWeight: '700', color: colors.textSecondary },
+    selectedTab: { boxShadow: '0px 2px 5px rgba(17, 24, 39, 0.14)' },
+    tabText: { fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
+    tabCount: {
+      minWidth: 22,
+      paddingHorizontal: 7,
+      borderRadius: 999,
+      overflow: 'hidden',
+      fontSize: 11,
+      lineHeight: 16,
+      fontWeight: '800',
+      textAlign: 'center',
+      backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 255, 255, 0.85)',
+    },
+    outstandingTab: { backgroundColor: isDark ? colors.accentSoft : '#FFEDF0' },
+    outstandingTabSelected: { borderColor: colors.accent },
+    outstandingTabText: { color: isDark ? '#FDA4AF' : '#BE123C' },
+    outstandingTabCount: { color: isDark ? '#FDA4AF' : '#BE123C' },
+    outstandingTabCountSelected: { color: '#FFFFFF', backgroundColor: colors.accent },
+    completedTab: { backgroundColor: isDark ? colors.successSoft : '#E2F6EC' },
+    completedTabSelected: { borderColor: colors.success },
+    completedTabText: { color: isDark ? '#6EE7B7' : '#047857' },
+    completedTabCount: { color: isDark ? '#6EE7B7' : '#047857' },
+    completedTabCountSelected: { color: '#FFFFFF', backgroundColor: isDark ? '#059669' : colors.success },
+    arrivalTab: { backgroundColor: isDark ? 'rgba(139, 92, 246, 0.16)' : '#ECE7FE' },
+    arrivalTabSelected: { borderColor: isDark ? '#A78BFA' : '#7C3AED' },
+    arrivalTabText: { color: isDark ? '#DDD6FE' : '#6D28D9' },
+    arrivalTabCount: { color: isDark ? '#DDD6FE' : '#6D28D9' },
+    arrivalTabCountSelected: { color: '#FFFFFF', backgroundColor: '#7C3AED' },
     card: {
       padding: 14,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 10,
+      borderRadius: 12,
       backgroundColor: colors.surface,
       marginBottom: 12,
       gap: 6,
+      boxShadow: isDark ? undefined : '0px 2px 6px rgba(17, 24, 39, 0.06)',
     },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    title: { flex: 1, fontSize: 16, fontWeight: '700', color: colors.text },
+    // The status chip sits above the contract number on every card: beside
+    // it, a long chip ("Capture in progress") cut the number short on a
+    // phone ("Contract 825…", 2026-12-04).
+    cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    headerEnd: { marginLeft: 'auto' },
+    numberBadge: {
+      minWidth: 28,
+      height: 28,
+      paddingHorizontal: 7,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: isDark ? colors.borderStrong : colors.graphite,
+    },
+    numberText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' },
+    title: { fontSize: 17, fontWeight: '800', color: colors.text },
+    chip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      flexShrink: 1,
+      paddingHorizontal: 9,
+      paddingVertical: 3,
+      borderRadius: 999,
+    },
+    chipDot: { width: 7, height: 7, borderRadius: 4 },
+    chipText: { flexShrink: 1, fontSize: 12, fontWeight: '700' },
+    infoChip: { backgroundColor: colors.infoSoft },
+    infoDot: { backgroundColor: colors.info },
+    infoChipText: { color: colors.info },
+    warningChip: { backgroundColor: colors.warningSoft },
+    warningDot: { backgroundColor: colors.warning },
+    warningChipText: { color: colors.warning },
+    violetChip: { backgroundColor: isDark ? 'rgba(139, 92, 246, 0.18)' : '#EDE9FE' },
+    violetDot: { backgroundColor: isDark ? '#C4B5FD' : '#7C3AED' },
+    violetChipText: { color: isDark ? '#DDD6FE' : '#5B21B6' },
+    successChip: { backgroundColor: colors.successSoft },
+    successDot: { backgroundColor: colors.success },
+    successChipText: { color: colors.success },
+    neutralChip: { backgroundColor: colors.surfaceMuted },
+    neutralDot: { backgroundColor: colors.textMuted },
+    neutralChipText: { color: colors.textSecondary },
+    customer: { fontSize: 15, lineHeight: 21, fontWeight: '600', color: colors.text },
+    description: { fontSize: 13, lineHeight: 19, color: colors.text },
     meta: { fontSize: 13, lineHeight: 20, color: colors.textSecondary },
-    actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+    details: { gap: 4, marginTop: 2 },
+    detailRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+    detailIcon: { marginTop: 2 },
+    detailText: { flex: 1, fontSize: 13, lineHeight: 18, color: colors.textSecondary },
+    unavailable: { fontSize: 13, lineHeight: 19, fontWeight: '600', color: colors.textMuted, marginTop: 4 },
+    actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 },
     button: {
       flexGrow: 1,
       minWidth: 116,
       minHeight: 44,
+      flexDirection: 'row',
+      gap: 8,
       justifyContent: 'center',
       alignItems: 'center',
-      paddingVertical: 12,
+      paddingVertical: 11,
       paddingHorizontal: 14,
-      borderRadius: 8,
+      borderRadius: 10,
       backgroundColor: colors.accent,
     },
-    buttonText: { fontSize: 13, fontWeight: '700', color: colors.accentText, textAlign: 'center' },
+    buttonText: { fontSize: 14, fontWeight: '700', color: colors.accentText, textAlign: 'center' },
+    choiceButton: {
+      flexGrow: 1,
+      flexBasis: 0,
+      minWidth: 116,
+      minHeight: 44,
+      flexDirection: 'row',
+      gap: 6,
+      justifyContent: 'center',
+      alignItems: 'center',
+      paddingVertical: 10,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      borderWidth: 1.5,
+      borderColor: colors.accent,
+      backgroundColor: colors.accentSoft,
+    },
+    choiceButtonText: { flexShrink: 1, fontSize: 14, fontWeight: '700', color: colors.accent },
     disabled: { opacity: 0.55 },
     error: { padding: 12, backgroundColor: colors.dangerSoft, borderRadius: 8, gap: 10 },
     errorText: { color: colors.danger, fontSize: 13, lineHeight: 20 },
