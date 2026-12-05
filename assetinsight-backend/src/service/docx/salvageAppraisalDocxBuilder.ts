@@ -15,7 +15,8 @@ type Json = Record<string, any>;
 type Block = Paragraph | Table;
 const width = 9865; // A4, 18 mm margins.
 const border = { style: BorderStyle.SINGLE, size: 4, color: "D9DDE3" };
-const p = (text: unknown, bold = false) => new Paragraph({ spacing: { after: 90 }, children: String(text ?? "").split(/\r?\n/)
+// A bold line is a heading over the table or text after it, so it stays on that page.
+const p = (text: unknown, bold = false) => new Paragraph({ spacing: { after: 90 }, keepNext: bold || undefined, children: String(text ?? "").split(/\r?\n/)
   .flatMap((line, index) => [...(index ? [new TextRun({ break: 1 })] : []), new TextRun({ text: line, bold })]) });
 // Compact cells (8 pt, narrow margins) let wide tables keep amounts such as
 // $138,500.00 on one line: the itemized estimate and the unit schedule.
@@ -100,8 +101,8 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
       ["", L.total, "", "", "", "", amountOr(view.schedule.totals.repairCost, "—"), "", amountOr(view.schedule.totals.replacementCost, "—"), amountOr(view.schedule.totals.acv, "—")]],
     true, [3.5, 15, 5.5, 9, 8.5, 12, 11.5, 9, 12.5, 11.5], true));
   }
-  body.push(p(`${L.nextReport}: ${view.followUp}`));
-  if (view.comments) body.push(p(view.comments));
+  // The next report date is a row of Report Details; the comments keep their paragraphs (owner sample 95596, 2026-12-05).
+  if (view.comments) body.push(p(L.comments, true), ...view.commentParagraphs.map((paragraph) => p(paragraph)));
   profile();
   for (const [index, unit] of view.units.entries()) {
     heading(unit.heading, unit.anchor, true);
@@ -139,7 +140,13 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
       if (sheet.rateSupport) body.push(p(L.rateSupport, true), p(sheet.rateSupport));
     }
     const market = unit.market;
-    if (unit.researched || market.comparables.length || market.groups.length) {
+    // As the PDF: a unit without market research lists its comparable sales only (owner sample 95596, 2026-12-05).
+    if (!unit.researched && market.comparables.length) {
+      body.push(p(`${L.comparableSales} — ${L.unit} ${unit.number}`, true), table([[L.description, L.location, L.askingPrice],
+        ...market.comparables.map((comp) => [comp.title, comp.location, comp.price === null ? "—" : money(comp.price)])], true, [55, 25, 20]));
+      for (const comp of market.comparables) if (comp.url) body.push(p(comp.title), link(comp.url));
+    }
+    if (unit.researched) {
       body.push(p(L.marketAnalysis, true));
       for (const group of market.groups) body.push(p(group.heading, true), table([[market.labels.description, market.labels.clientVehicle, market.comparableHeading, market.labels.adjustments], ...group.rows.map((row) => [row.label, row.client, row.comparable, row.adjustment === null ? "—" : money(row.adjustment)])], true));
       body.push(p(market.labels.ledgerHeading, true), table(market.ledger.map((line) => [line.label, line.detail || "", line.amount === null ? line.text || L.notEstablished : money(line.amount)])),
@@ -153,10 +160,13 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     }
     // Preserve all saved assessment references, repair inputs and scoped notes,
     // including content which is more detailed than the concise PDF market view.
-    const enrichment = salvageReportSections(normalizeSalvageReportData(units[index]));
-    for (const section of [...enrichment.body, ...enrichment.references]) {
-      body.push(p(section.title, true), ...section.paragraphs.map((value) => p(value)));
-      for (const item of section.tables) body.push(table([item.headers, ...item.rows], true));
+    // A unit without research has none: its tables would only read "Not reported".
+    if (unit.researched) {
+      const enrichment = salvageReportSections(normalizeSalvageReportData(units[index]));
+      for (const section of [...enrichment.body, ...enrichment.references]) {
+        body.push(p(section.title, true), ...section.paragraphs.map((value) => p(value)));
+        for (const item of section.tables) body.push(table([item.headers, ...item.rows], true));
+      }
     }
     if (photos[index].length) {
       heading(`${L.photographs} — ${L.unit} ${index + 1}`, undefined, true);
@@ -166,7 +176,8 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
         const caption = unit.photoCaptions[photoIndex];
         body.push(new Paragraph({ keepNext: true, children: [new TextRun({ text: `${L.photo} ${photoIndex + 1} / ${photos[index].length}`, bold: true }),
           ...(caption ? [new TextRun({ text: `. ${caption}` })] : [])] }),
-          picture(photo, `${L.unit} ${index + 1} ${L.photo} ${photoIndex + 1}`, 640, 520));
+          // Two photos to a page, as on the company's photo pages (owner sample 95596, 2026-12-05).
+          picture(photo, `${L.unit} ${index + 1} ${L.photo} ${photoIndex + 1}`, 560, 380));
       }
     }
   }

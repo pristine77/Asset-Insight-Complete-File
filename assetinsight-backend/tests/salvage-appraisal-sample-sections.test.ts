@@ -31,6 +31,8 @@ describe("Salvage report sections from the sample reports", () => {
     expect(view.reportRows).toEqual([
       { label: "Report", value: "One" }, { label: "Appraiser", value: "Curt" }, { label: "Telephone", value: "306-570-1447" },
       { label: "Email", value: "curt@example.test" }, { label: "Date of Inspection", value: "November 24, 2026" },
+      // The follow-up joins this block so the summary and signature fit on one page (sample 95596).
+      { label: "Next report due", value: "Upon Request" },
     ]);
     expect(view.inspectionDate).toBe("November 24, 2026");
     // The assignment block is unchanged.
@@ -48,6 +50,20 @@ describe("Salvage report sections from the sample reports", () => {
     const lines = Object.fromEntries(unit.repairLines.map((l) => [l.label, l.amount]));
     expect(lines).toMatchObject({ Parts: 2152.21, "Less Betterment": 129.13, Labour: 4106.25, TOTAL: 6129.33 });
     expect(unit.repairNotes).toBe("GST is the responsibility of the insured.");
+  });
+
+  it("leaves an unpriced line's total blank rather than $0.00 (sample 95596)", () => {
+    const unit = buildSalvageAppraisalView(report({ repair_items: [
+      { name: "Bearings - unpriced", sku: "", quantity: null, unit_price: null, line_total: 0 },
+      { name: "Free bracket", sku: "B1", quantity: 1, unit_price: 0, line_total: 0 },
+    ] })).units[0];
+    expect(unit.itemized?.lines.slice(0, 2).map((l) => [l.description, l.price, l.total])).toEqual([["Bearings - unpriced", null, null], ["Free bracket", 0, 0]]);
+  });
+
+  it("keeps the appraiser's comment paragraphs apart (sample 95596)", () => {
+    expect(buildSalvageAppraisalView(report({ appraiser_comments: "One.\n\n  Two.\nStill two.\n\n\nThree." })).commentParagraphs)
+      .toEqual(["One.", "Two.\nStill two.", "Three."]);
+    expect(buildSalvageAppraisalView(report()).commentParagraphs).toEqual([]);
   });
 
   it("keeps a betterment amount the appraiser typed over the rate", () => {

@@ -141,4 +141,19 @@ describe("Salvage DOCX layout and navigation", () => {
     expect(xml).toContain('<w:gridSpan w:val="3"/>');
     expect(zip.file("word/_rels/document.xml.rels")!.asText()).not.toContain("javascript:");
   });
+
+  // Owner sample 95596 redone through the builder (2026-12-05).
+  it("prints an appraisal without research as the company's report: comparable sales, separate comments and one next-report line", async () => {
+    const data = { ...fixture(), appraiser_profile: { name: "Fixture Appraiser" }, follow_up: "Upon Request",
+      appraiser_comments: "First opinion.\n\nSecond opinion.\n\nThird opinion.",
+      comparableItems: [{ title: "2020 Fixture extractor", location: "Nisku, AB", price_numeric: 41900 }] };
+    const xml = await documentXml(data);
+    expect(xml).not.toContain("Not reported");
+    expect(xml.match(/Next report due/g)).toHaveLength(1);
+    for (const text of ["First opinion.", "Second opinion.", "Third opinion."]) expect(xml).toMatch(new RegExp(`<w:t[^>]*>${text}</w:t></w:r></w:p>`));
+    const comparables = xml.match(/<w:p>(?:(?!<w:p>).)*?Comparable Sales — Unit 1.*?<\/w:p>/)?.[0] || "";
+    expect(comparables).toContain("<w:keepNext/>");
+    expect(xml).toContain("2020 Fixture extractor");
+    expect(xml).toContain("$41,900.00");
+  });
 });

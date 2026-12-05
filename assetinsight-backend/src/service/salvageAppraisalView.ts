@@ -161,6 +161,8 @@ export interface SalvageAppraisalView {
   assignmentRows: Row[];
   opinion: { type: string; comments: string };
   comments: string;
+  /** The comments in paragraphs, as typed (a blank line starts a new one). */
+  commentParagraphs: string[];
   followUp: string;
   figures: { label: string; amount: number | null; note?: string; accent?: boolean; count?: number }[];
   units: UnitView[];
@@ -350,7 +352,11 @@ function buildItemized(unit: Json, researched: boolean, repairs: Json, bettermen
   const estimated = (line: any) => line?.estimate === "software";
   const parts = (researched
     ? list(repairs.parts).map((p: any) => ({ description: text(p.description), partNumber: first(p.partNumber, p.part_number, p.sku), quantity: money(p.quantity), price: money(p.unitPrice), total: money(p.total), estimate: estimated(p) }))
-    : list(unit.repair_items).map((p: any) => ({ description: text(p.name), partNumber: first(p.sku, p.part_number), quantity: money(p.quantity), price: money(p.unit_price), total: money(p.line_total), estimate: estimated(p) })))
+    : list(unit.repair_items).map((p: any) => {
+      // An unpriced line ("Bearings - unpriced") prints no total, as the company's sheet does, not $0.00.
+      const price = money(p.unit_price), total = money(p.line_total);
+      return { description: text(p.name), partNumber: first(p.sku, p.part_number), quantity: money(p.quantity), price, total: price === null && total === 0 ? null : total, estimate: estimated(p) };
+    }))
     .filter((p) => p.description || p.total);
   const labour = (researched
     ? list(repairs.labour).map((l: any) => ({ description: text(l.description), hours: money(l.hours), rate: money(l.rate), total: money(l.total), estimate: estimated(l) }))
@@ -502,7 +508,8 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
     number: index + 1,
     anchor: `salvage-unit-${index + 1}`,
     heading: `${L.unit} ${index + 1}${unitLabel ? ` — ${unitLabel}` : ""}`,
-    label: unitLabel, name, status, detailsRows, inspectionRows, damageRows, repairable, repairLines, repairNote,
+    // The vehicle name prints under the label only when it adds something.
+    label: unitLabel, name: name.toLowerCase().replace(/\s+/g, " ") === unitLabel.toLowerCase().replace(/\s+/g, " ") ? "" : name, status, detailsRows, inspectionRows, damageRows, repairable, repairLines, repairNote,
     valueBasis, valueAmount, valueNote, references,
     reserve, reserveText: reserve === null ? L.notEstablished : "",
     salvage, salvageText: salvage === null ? first(unit.salvage_value, "N/A") : "",
@@ -562,6 +569,9 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
     { label: L.telephone, value: appraiser.phone },
     { label: L.email, value: appraiser.email },
     { label: L.inspectionDate, value: inspectionDate },
+    // The follow-up sits here rather than in its own block, so the summary and
+    // signature fit on the front sheet (owner sample 95596, 2026-12-05).
+    { label: L.nextReport, value: first(report.follow_up, report.next_report_due ? dateText(report.next_report_due, lang) : "", "Upon Request") },
   ].filter((row) => row.value);
   const schedule = units.length > 1 ? {
     totals: {
@@ -654,6 +664,7 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
     assignmentRows,
     opinion: { type: first(report.cause_of_loss_summary, L.notEstablished), comments: first(report.cause_of_loss_comments, "None") },
     comments: first(report.appraiser_comments),
+    commentParagraphs: first(report.appraiser_comments).split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean),
     followUp: first(report.follow_up, report.next_report_due ? dateText(report.next_report_due, lang) : "", "Upon Request"),
     figures, units, totals, appraiser, definitions, certification, limitations, appendices,
     labels: L,

@@ -59,7 +59,7 @@
       /* Headings */
       h2.sec { margin: 16px 0 6px; padding-bottom: 3px; font-size: 12pt; border-bottom: 1.5px solid var(--red); break-after: avoid; }
       h2.sec.first, .page-break > h2.sec:first-child, h2.sec.page-break { margin-top: 0; }
-      h3.part { margin: 14px 0 5px; padding: 3px 7px; font-size: 9.5pt; background: var(--tint); border-left: 3px solid var(--red); break-after: avoid; }
+      h3.part { margin: 11px 0 5px; padding: 3px 7px; font-size: 9.5pt; background: var(--tint); border-left: 3px solid var(--red); break-after: avoid; }
       h4.sub { margin: 9px 0 3px; font-size: 8pt; color: var(--red); text-transform: uppercase; letter-spacing: 0.06em; break-after: avoid; }
 
       /* Key figures */
@@ -131,9 +131,10 @@
       ol.cert li { margin: 0 0 4px; }
 
       /* Signature block */
-      .signature { display: grid; grid-template-columns: 70mm 1fr; gap: 10mm; align-items: end; margin-top: 10px; break-inside: avoid; }
-      .signature .line { min-height: 20mm; display: flex; align-items: flex-end; border-bottom: 1px solid var(--ink); }
-      .signature .line img { max-height: 18mm; max-width: 66mm; object-fit: contain; }
+      /* Compact enough to sit under the comments on the summary page (owner sample 95596, 2026-12-05). */
+      .signature { display: grid; grid-template-columns: 70mm 1fr; gap: 10mm; align-items: end; margin-top: 6px; break-inside: avoid; }
+      .signature .line { min-height: 12mm; display: flex; align-items: flex-end; border-bottom: 1px solid var(--ink); }
+      .signature .line img { max-height: 11.5mm; max-width: 66mm; object-fit: contain; }
       .signature .who strong { display: block; font-size: 10.5pt; }
       .signature .who span { display: block; color: var(--muted); }
       .signature .caption { margin-top: 2px; font-size: 7.5pt; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
@@ -150,6 +151,8 @@
       /* Itemized repair estimate, unit schedule, notes kept as typed. */
       .itemized, .schedule { table-layout: fixed; font-size: 7.5pt; }
       /* Money columns fit amounts such as CA$138,500.00; headings wrap (e.g. "Replacement Cost"). */
+      .grid-table.units { table-layout: fixed; }
+      .grid-table.units th { white-space: normal; vertical-align: bottom; line-height: 1.25; }
       .grid-table.itemized th, .grid-table.schedule th { font-size: 6.5pt; letter-spacing: 0.02em; white-space: normal; vertical-align: bottom; line-height: 1.25; }
       .grid-table.itemized th, .grid-table.itemized td, .grid-table.schedule th, .grid-table.schedule td { padding: 3px 4px; }
       .itemized td.minus { color: var(--muted); }
@@ -200,11 +203,11 @@
     <h3 class="part">{{v.labels.opinion}}</h3>
     <table class="facts"><tbody>
       <tr><th>{{v.labels.type}}</th><td>{{v.opinion.type}}</td></tr>
-      <tr><th>{{v.labels.comments}}</th><td>{{v.opinion.comments}}</td></tr>
+      <tr><th>{{v.labels.comments}}</th><td class="pre">{{v.opinion.comments}}</td></tr>
     </tbody></table>
 
     <h3 class="part">{{v.labels.units}}</h3>
-    <table class="grid-table">
+    <table class="grid-table units">
       <thead><tr><th style="width:6%">#</th><th>{{v.labels.unit}}</th><th style="width:18%">{{v.labels.status}}</th><th class="num" style="width:15%">{{v.labels.value}}</th><th class="num" style="width:15%">{{v.labels.reserve}}</th><th class="num" style="width:14%">{{v.labels.salvage}}</th></tr></thead>
       <tbody>
         {{#each v.units}}<tr><td>{{number}}</td><td><strong>{{label}}</strong>{{#if name}}<br /><span class="muted">{{name}}</span>{{/if}}</td><td>{{status}}</td><td class="num">{{#if (eq valueAmount null)}}—{{else}}{{currencyFormat valueAmount}}{{/if}}</td><td class="num">{{#if (eq reserve null)}}{{reserveText}}{{else}}{{currencyFormat reserve}}{{/if}}</td><td class="num">{{#if (eq salvage null)}}{{salvageText}}{{else}}{{currencyFormat salvage}}{{/if}}</td></tr>{{/each}}
@@ -227,12 +230,11 @@
 
     {{#if v.comments}}
     <h3 class="part">{{v.labels.comments}}</h3>
-    <p>{{v.comments}}</p>
+    {{#each v.commentParagraphs}}<p class="pre">{{this}}</p>{{/each}}
     {{/if}}
 
-    <h3 class="part">{{v.labels.followUp}}</h3>
-    <table class="facts"><tbody><tr><th>{{v.labels.nextReport}}</th><td>{{v.followUp}}</td></tr></tbody></table>
-
+    <!-- The next report date, telephone and email are in Report Details above, so the
+         signature fits under the comments on this page (owner sample 95596, 2026-12-05). -->
     <div class="signature">
       <div>
         <div class="line">{{#if signature_src}}<img src="{{signature_src}}" alt="{{v.labels.signed}}" />{{/if}}</div>
@@ -241,8 +243,6 @@
       <div class="who">
         <strong>{{v.appraiser.name}}{{#if v.appraiser.designation}}, {{v.appraiser.designation}}{{/if}}</strong>
         <span>{{v.appraiser.title}} · {{v.appraiser.company}}</span>
-        {{#if v.appraiser.phone}}<span>{{v.appraiser.phone}}</span>{{/if}}
-        {{#if v.appraiser.email}}<span>{{v.appraiser.email}}</span>{{/if}}
       </div>
     </div>
 
@@ -259,16 +259,16 @@
       </tbody></table>
 
       <h3 class="part">{{../v.labels.inspection}}</h3>
-      <table class="facts"><tbody>{{#each inspectionRows}}<tr><th>{{label}}</th><td>{{value}}</td></tr>{{/each}}</tbody></table>
+      <table class="facts"><tbody>{{#each inspectionRows}}<tr><th>{{label}}</th><td class="pre">{{value}}</td></tr>{{/each}}</tbody></table>
 
       <h3 class="part">{{../v.labels.damage}}</h3>
       <table class="facts"><tbody>
-        {{#each damageRows}}{{#if @first}}<tr><th>{{label}}</th><td>{{value}}</td></tr>
+        {{#each damageRows}}{{#if @first}}<tr><th>{{label}}</th><td class="pre">{{value}}</td></tr>
         <tr><th>{{../../v.labels.repairable}}</th><td><div class="choices">
           <span class="choice{{#if (eq ../repairable "yes")}} on{{/if}}"><span class="box{{#if (eq ../repairable "yes")}} on{{/if}}"></span>{{../../v.labels.yes}}</span>
           <span class="choice{{#if (eq ../repairable "no")}} on{{/if}}"><span class="box{{#if (eq ../repairable "no")}} on{{/if}}"></span>{{../../v.labels.no}}</span>
           <span class="choice{{#if (eq ../repairable "tbd")}} on{{/if}}"><span class="box{{#if (eq ../repairable "tbd")}} on{{/if}}"></span>{{../../v.labels.tbd}}</span>
-        </div></td></tr>{{else}}<tr><th>{{label}}</th><td>{{value}}</td></tr>{{/if}}{{/each}}
+        </div></td></tr>{{else}}<tr><th>{{label}}</th><td class="pre">{{value}}</td></tr>{{/if}}{{/each}}
       </tbody></table>
 
       <div class="two" style="margin-top:12px">
