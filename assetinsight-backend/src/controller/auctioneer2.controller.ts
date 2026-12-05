@@ -193,8 +193,9 @@ export async function deleteAuctioneerClaim(req: AuthRequest, res: Response) {
 }
 
 /**
- * Retry of a Salvage Appraisal's approved report PDF to Auctioneer (owner
- * 2026-12-03). Answers with the outcome; a failure stays on the work item.
+ * Send (owner 2026-12-05) or Retry (owner 2026-12-03) of an Appraisal's
+ * approved report PDF to Auctioneer. Answers with the outcome; a failure stays
+ * on the work item.
  */
 export async function retryAuctioneerSalvageReturnController(req: AuthRequest, res: Response) {
   try {

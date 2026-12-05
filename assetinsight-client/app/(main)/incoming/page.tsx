@@ -15,6 +15,7 @@ import {
   PackageOpen,
   RefreshCw,
   RotateCcw,
+  Send,
   UserRound,
   X,
 } from "lucide-react";
@@ -112,7 +113,10 @@ function formKindFor(reportType: AuctioneerReportType): ReportFormHandoffKind {
 function salvageReturnText(item: AuctioneerIncomingItem): string | null {
   switch (item.salvageReturn?.state) {
     case "awaiting_approval":
-      return "The report goes back to Auctioneer 2.0 once it is approved and released. If several people work this Appraisal, merge their reports first.";
+      return "You can send the report to Auctioneer 2.0 once it is approved and released. If several people work this Appraisal, merge their reports first.";
+    // Owner 2026-12-05: sent by the user, like Lot Listing and Asset reports.
+    case "ready":
+      return "The report is approved and released. Send it to Auctioneer 2.0 when you are ready; it finishes the Appraisal for everyone it was pushed to.";
     case "pending":
     case "sending":
       return "Sending the approved report to Auctioneer 2.0…";
@@ -528,16 +532,19 @@ function IncomingContent() {
 
   /*
      Owner 2026-12-03: the approved report "comes back to the contract as
-     others". A send that failed is kept and shown with Retry; Auctioneer
-     files the same PDF once, so retrying is always safe. A report merged into
-     another is retried as the merged report (2026-12-04).
+     others". Owner 2026-12-05: the user sends it, like Lot Listing and Asset
+     reports, once it is approved and released (Send); a send that failed is
+     kept and shown with Retry. Auctioneer files the same PDF once, so either
+     is always safe. A report merged into another goes as the merged report
+     (2026-12-04).
   */
-  const retrySalvageReturn = useCallback(async () => {
-    if (!selected?.workItemId || !isSalvageAppraisal(selected) || selected.salvageReturn?.state !== "failed" || !isMine(selected)) return;
-    const action = beginSelectedAction(selected, `salvage-retry:${selected.workItemId}`);
+  const sendSalvageReturn = useCallback(async () => {
+    const state = selected?.salvageReturn?.state;
+    if (!selected?.workItemId || !isSalvageAppraisal(selected) || (state !== "ready" && state !== "failed") || !isMine(selected)) return;
+    const action = beginSelectedAction(selected, `salvage-send:${selected.workItemId}`);
     if (!action) return;
     try {
-      const result = await AuctioneerService.retrySalvageReturn(selected.workItemId);
+      const result = await AuctioneerService.sendSalvageReturn(selected.workItemId);
       if (!action.isCurrent()) return;
       await mutate((previous) => previous ? {
         ...previous,
@@ -1106,11 +1113,20 @@ function IncomingContent() {
                     role={selected.salvageReturn?.state === "failed" ? "alert" : "status"}
                   >
                     <span>{salvageReturnText(selected)}</span>
-                    {selected.salvageReturn?.state === "failed" ? (
+                    {selected.salvageReturn?.state === "ready" ? (
+                      <button
+                        className="app-button app-button--primary"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => void sendSalvageReturn()}
+                      >
+                        <Send size={15} aria-hidden />
+                        Send to Auctioneer 2.0
+                      </button>
+                    ) : selected.salvageReturn?.state === "failed" ? (
                       <button
                         className="app-button app-button--secondary"
                         disabled={Boolean(busyAction)}
-                        onClick={() => void retrySalvageReturn()}
+                        onClick={() => void sendSalvageReturn()}
                       >
                         <RefreshCw size={15} aria-hidden />
                         Retry sending to Auctioneer

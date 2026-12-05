@@ -33,9 +33,11 @@
         The merged report has no work item of its own; its source reports
         lead to each person's work item (appraisalTargetForAssetReport).
      5. When the report (a person's own, or the merged one) is approved and
-        released, its current Asset PDF is uploaded ONCE to POST
-        /salvage-appraisals/:contractId/report-pdf by one work item, the
-        "carrier". Auctioneer finishes the Appraisal for everyone when the
+        released, Incoming shows it ready and the user sends it (owner
+        2026-12-05, "we need to send them back like lot listing, Asset":
+        nothing goes back by itself any more). Its current Asset PDF is
+        uploaded ONCE to POST /salvage-appraisals/:contractId/report-pdf by
+        one work item, the "carrier". Auctioneer finishes the Appraisal for everyone when the
         first report comes back, so every other person's open work item on
         the contract is then marked sent with it (sentWithWorkItemId) and
         never uploads by itself. A report that was merged into another goes
@@ -285,8 +287,11 @@ function publicStatus(work: any): "claimed" | "report_created" | "sent" {
 }
 
 export type PublicSalvageReturn = {
-  /** awaiting_approval: the report exists but is not approved and released yet. */
-  state: "awaiting_approval" | "pending" | "sending" | "failed" | "sent";
+  /**
+   * awaiting_approval: the report exists but is not approved and released yet.
+   * ready: approved and released, waiting for the user to send it.
+   */
+  state: "awaiting_approval" | "ready" | "pending" | "sending" | "failed" | "sent";
   error?: string;
   sentAt?: string;
   attempts?: number;
@@ -297,9 +302,10 @@ export type PublicSalvageReturn = {
   withAnotherReport?: true;
 };
 
-export function publicSalvageReturn(work: any): PublicSalvageReturn | undefined {
+/** `ready`: the work item's report is approved and released, and nothing was sent yet (readyToSend). */
+export function publicSalvageReturn(work: any, ready = false): PublicSalvageReturn | undefined {
   const value: IAuctioneerSalvageReturn | undefined = work?.salvageReturn;
-  if (!value) return work?.linkedReportId && !isSentSalvageWork(work) ? { state: "awaiting_approval" } : undefined;
+  if (!value) return work?.linkedReportId && !isSentSalvageWork(work) ? { state: ready ? "ready" : "awaiting_approval" } : undefined;
   return {
     state: value.status,
     ...(value.status === "failed" && value.lastError ? { error: value.lastError } : {}),
@@ -318,10 +324,10 @@ function publicClaimedBy(value: unknown): { id: string; name: string } | undefin
   return { id, name: typeof name === "string" ? name.trim() : "Another user" };
 }
 
-function rowFromWork(work: any, userId: string, live?: Auctioneer2SalvageAppraisal) {
+function rowFromWork(work: any, userId: string, live?: Auctioneer2SalvageAppraisal, ready = false) {
   const contract = work.contract || {};
   const claimedBy = publicClaimedBy(work.claimedBy);
-  const salvageReturn = publicSalvageReturn(work);
+  const salvageReturn = publicSalvageReturn(work, ready);
   return {
     cycleKey: String(work.cycleKey),
     contractId: String(contract.id),
@@ -426,6 +432,10 @@ export async function salvageAppraisalIncomingRows(userId: string, force: boolea
       if (state === "pending" || leaseExpired) sendInBackground(String(work._id));
     }
 
+    // Reports approved and released but not sent yet: the user sends them from here.
+    const ready = new Set<string>();
+    for (const work of own) if (await readyToSend(work)) ready.add(String(work._id));
+
     const rows: any[] = [];
     const listed = new Set<string>();
     for (const appraisal of read.appraisals) {
@@ -433,7 +443,7 @@ export async function salvageAppraisalIncomingRows(userId: string, force: boolea
       const work = own.find((item) => item.cycleKey === cycleKey);
       if (work) {
         listed.add(String(work._id));
-        rows.push(rowFromWork(work, userId, appraisal));
+        rows.push(rowFromWork(work, userId, appraisal, ready.has(String(work._id))));
         continue;
       }
       if (appraisal.status !== "assigned") continue;
@@ -445,7 +455,7 @@ export async function salvageAppraisalIncomingRows(userId: string, force: boolea
     // Open work Auctioneer no longer lists (or could not be read just now)
     // stays visible so the user can finish or release it.
     for (const work of own) {
-      if (!listed.has(String(work._id)) && isOpenSalvageWork(work)) rows.push(rowFromWork(work, userId));
+      if (!listed.has(String(work._id)) && isOpenSalvageWork(work)) rows.push(rowFromWork(work, userId, undefined, ready.has(String(work._id))));
     }
     return rows;
   } catch (error) {
@@ -729,7 +739,7 @@ const MERGE_DEPTH_MAX = 4;
 /** At most this many reports are read for one merged report's sources. */
 const MERGE_SOURCES_MAX = 100;
 
-const MERGED_AWAY = "This report was merged into another report. The merged report goes back to Auctioneer 2.0 once it is approved and released.";
+const MERGED_AWAY = "This report was merged into another report. Send the merged report to Auctioneer 2.0 once it is approved and released.";
 const ALREADY_RETURNED = "This Appraisal already went back to Auctioneer 2.0 with another report.";
 
 /**
@@ -873,12 +883,12 @@ async function currentApprovedAssetPdf(report: any): Promise<{ pdfUrl: string; g
   const access = getReportDownloadAccessForProfile("asset", report, report.preview_files, report.files);
   if (!access.allowed) {
     if (access.approval_status !== "approved") {
-      return { reason: "The Asset report is not approved yet. It goes back to Auctioneer 2.0 once it is approved and released." };
+      return { reason: "The Asset report is not approved yet. You can send it to Auctioneer 2.0 once it is approved and released." };
     }
     if (access.release_status !== "released") {
-      return { reason: "The Asset report is approved but not released yet. It goes back to Auctioneer 2.0 once it is released." };
+      return { reason: "The Asset report is approved but not released yet. You can send it to Auctioneer 2.0 once it is released." };
     }
-    return { reason: "The Asset report's files are not ready yet. It goes back to Auctioneer 2.0 once they are." };
+    return { reason: "The Asset report's files are not ready yet. You can send it to Auctioneer 2.0 once they are." };
   }
   // The Asset report's PDF (its schedule), the one the Reports page offers.
   const pdfUrl = String(report.preview_files?.pdf || report.files?.pdf || "").trim();
@@ -921,7 +931,7 @@ async function currentApprovedSalvagePdf(reportId: unknown): Promise<CurrentPdf 
   const { getReportDownloadAccess, isCurrentSalvagePdfArtifact } = await releaseChecks();
   if (!pdfRow || pdfRow.reportModel !== "SalvageReport" || pdfRow.reportType !== "Salvage" || pdfRow.fileType !== "pdf" ||
     String(pdfRow.report) !== String(parent._id) || !isCurrentSalvagePdfArtifact(pdfRow, parent)) {
-    return { reason: "The Salvage report was changed after approval. It is sent again once the new version is approved." };
+    return { reason: "The Salvage report was changed after approval. Send it once the new version is approved." };
   }
   if (pdfRow.approvalStatus !== "approved" || !getReportDownloadAccess(pdfRow).allowed) {
     return { reason: "The Salvage report is not approved yet. It is sent to Auctioneer 2.0 once an admin approves it." };
@@ -982,11 +992,27 @@ async function returnTargetForReport(reportId: string): Promise<{ carrier: any; 
 }
 
 /**
- * Called when an Asset report (or, for work claimed on 2026-12-03, a Salvage
- * report group) is approved or released. A report made from an Appraisal, or
- * merged from reports made from one, has its current PDF queued for
- * Auctioneer on one work item and the send started in the background; every
- * other report is left alone. Never throws.
+ * True when the work item's report (or the merged report it went into) is
+ * approved, released and current, and nothing was sent for it yet: Incoming
+ * then offers Send. Never throws.
+ */
+async function readyToSend(work: any): Promise<boolean> {
+  if (!work?.linkedReportId || work.salvageReturn || isSentSalvageWork(work) || !isOpenSalvageWork(work)) return false;
+  try {
+    const target = await returnTargetForReport(await retryReportId(work));
+    return Boolean(target && !("reason" in target));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Called when the user sends an Appraisal's report (Send or Retry in
+ * Incoming); approval and release no longer send it (owner 2026-12-05). A
+ * report made from an Appraisal (or, for work claimed on 2026-12-03, a Salvage
+ * report group), or merged from reports made from one, has its current PDF
+ * queued for Auctioneer on one work item and the send started (awaited with
+ * awaitSend); every other report is left alone. Never throws.
  */
 export async function queueSalvageAppraisalReturnForReport(reportId: string, options: { awaitSend?: boolean } = {}) {
   try {
@@ -1012,7 +1038,7 @@ export async function queueSalvageAppraisalReturnForReport(reportId: string, opt
     const reportObjectId = new Types.ObjectId(reportId);
     // A newer approved generation (or the merged report replacing a
     // person's own) is sent again; the same one only when its last attempt
-    // failed (approving or releasing again acts as a retry). A work item
+    // failed (sending again acts as a retry). A work item
     // finished by another report is never sent again.
     await AuctioneerWorkItem.updateOne(
       {
@@ -1369,15 +1395,16 @@ async function retryReportId(work: any): Promise<string> {
 }
 
 /**
- * The user's Retry: sends the approved PDF again now and answers with the
- * outcome. A report not approved and released yet is refused with the reason.
+ * The user's Send, and Retry after a failure: sends the approved PDF now and
+ * answers with the outcome. A report not approved and released yet is refused
+ * with the reason.
  */
 export async function retrySalvageAppraisalReturn(workItemId: string, userId: string) {
   if (!Types.ObjectId.isValid(workItemId)) throw domainError("Work item not found.", 404, "work_item_not_found");
   const work: any = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId, kind: SALVAGE_APPRAISAL_KIND }).lean();
   if (!work) throw domainError("Work item not found.", 404, "work_item_not_found");
   if (!work.linkedReportId) {
-    throw domainError("Create the report first. It goes back to Auctioneer 2.0 once it is approved and released.", 409, "salvage_report_missing");
+    throw domainError("Create the report first. You can send it to Auctioneer 2.0 once it is approved and released.", 409, "salvage_report_missing");
   }
   const state = work.salvageReturn?.status;
   if (!state || state === "failed") {

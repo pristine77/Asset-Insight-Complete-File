@@ -176,12 +176,26 @@ describe("AuctioneerService Salvage Appraisal reads", () => {
     expect(setup).toMatchObject({ reportType: "salvage", alsoWith: [{ id: "user-2", name: "Jordan Lee" }] });
   });
 
+  it("reads a report that is ready for its user to send (owner 2026-12-05)", async () => {
+    vi.mocked(API.get).mockResolvedValueOnce({
+      data: { success: true, data: { items: [{
+        cycleKey: "cycle-salvage", contractId: "contract-77", contractNo: "C-77", kind: "salvageAppraisal", lotCount: 2,
+        status: "report_created", claimedByMe: true, workItemId: "work-salvage", selectedReportType: "asset", reportId: "report-1",
+        salvageReturn: { state: "ready" },
+      }] } },
+    });
+
+    const [row] = await AuctioneerService.getIncoming(true);
+
+    expect(row.salvageReturn).toEqual({ state: "ready" });
+  });
+
   it("reads a return finished by another report", async () => {
     vi.mocked(API.post).mockResolvedValueOnce({
       data: { success: true, data: { workItemId: "work-salvage", status: "sent", salvageReturn: { state: "sent", withAnotherReport: true } } },
     });
 
-    await expect(AuctioneerService.retrySalvageReturn("work-salvage")).resolves.toMatchObject({
+    await expect(AuctioneerService.sendSalvageReturn("work-salvage")).resolves.toMatchObject({
       status: "sent", salvageReturn: { state: "sent", withAnotherReport: true },
     });
   });
@@ -191,10 +205,10 @@ describe("AuctioneerService Salvage Appraisal reads", () => {
       data: { success: true, data: { workItemId: "work-salvage", status: "sent", salvageReturn: { state: "sent", sentAt: "2026-12-03T19:00:00.000Z" } } },
     });
 
-    const result = await AuctioneerService.retrySalvageReturn("work-salvage");
+    const result = await AuctioneerService.sendSalvageReturn("work-salvage");
 
     expect(API.post).toHaveBeenCalledWith(
-      "/auctioneer/work-items/work-salvage/salvage-report/retry",
+      "/auctioneer/work-items/work-salvage/salvage-report/send",
       {},
       expect.objectContaining({ timeout: 120_000 })
     );
@@ -204,6 +218,6 @@ describe("AuctioneerService Salvage Appraisal reads", () => {
   it("refuses a retry answer for another work item", async () => {
     vi.mocked(API.post).mockResolvedValueOnce({ data: { success: true, data: { workItemId: "someone-else", status: "sent" } } });
 
-    await expect(AuctioneerService.retrySalvageReturn("work-salvage")).rejects.toThrow(/did not confirm/);
+    await expect(AuctioneerService.sendSalvageReturn("work-salvage")).rejects.toThrow(/did not confirm/);
   });
 });

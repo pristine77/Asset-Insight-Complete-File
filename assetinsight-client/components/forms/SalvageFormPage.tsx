@@ -107,7 +107,7 @@ export default function SalvageFormPage() {
         ) : salvageAppraisal.reportId ? (
           <div className={styles.continuation}>
             <h2>This Appraisal already has a report</h2>
-            <p role="status">Follow its progress there. It goes back to Auctioneer 2.0 once it is approved.</p>
+            <p role="status">Follow its progress there. Once it is approved, send it to Auctioneer 2.0 from Incoming.</p>
             <div className={styles.continuationActions}>
               <Link className={primaryButtonClass} href={salvageStatusPath(salvageAppraisal.reportId)}>Open the report</Link>
             </div>

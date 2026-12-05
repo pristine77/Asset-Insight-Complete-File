@@ -473,6 +473,66 @@ describe("An Appraisal's Asset report goes back to the contract (owner 2026-12-0
     expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
   });
 
+  // Owner 2026-12-05: "we need to send them back like lot listing, Asset".
+  it("waits for its user to send it from Incoming once approved and released", async () => {
+    const owner = await createUser("user-sends");
+    const ownerId = String(owner._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([ownerId])]);
+    const { claim, reportId } = await appraisalWithReport(ownerId, { released: false });
+    const authorization = `Bearer ${jwt.sign({ id: ownerId, role: "user" }, process.env.JWT_SECRET!, { expiresIn: "30m" })}`;
+    const incoming = async () => (await request(app).get("/api/auctioneer/incoming?includeSalvage=1&refresh=true")
+      .set("Authorization", authorization)).body.data.find((row: any) => row.workItemId === claim.workItemId);
+
+    // Approved, not released: not ready, and Send says why.
+    expect(await incoming()).toMatchObject({ status: "report_created", salvageReturn: { state: "awaiting_approval" } });
+    const early = await request(app).post(`/api/auctioneer/work-items/${claim.workItemId}/salvage-report/send`).set("Authorization", authorization);
+    expect(early.status).toBe(409);
+    expect(early.body.message || early.body.error?.message).toContain("not released");
+
+    // Release sends nothing by itself; Incoming then offers Send.
+    const { releaseReportGroupById } = await import("../src/service/reportReleaseService.js");
+    // The fields a real Asset report has, so the release path can save it.
+    await AssetReport.collection.updateOne({ _id: oid(reportId) }, { $set: { grouping_mode: "mixed", imageUrls: [] } });
+    await releaseReportGroupById(reportId, { _id: owner._id, role: "admin" }, { isAdmin: true });
+    await salvage.waitForSalvageReturnsForTests();
+    expect(await AssetReport.collection.findOne({ _id: oid(reportId) })).toMatchObject({ release_status: "released" });
+    expect(upstream.uploadSalvageAppraisalReportPdf).not.toHaveBeenCalled();
+    expect(await incoming()).toMatchObject({ status: "report_created", salvageReturn: { state: "ready" } });
+
+    // The user's Send uploads it once and finishes the work.
+    const sent = await request(app).post(`/api/auctioneer/work-items/${claim.workItemId}/salvage-report/send`).set("Authorization", authorization);
+    expect(sent.status).toBe(200);
+    expect(sent.body.data).toMatchObject({ workItemId: claim.workItemId, status: "sent", salvageReturn: { state: "sent", attempts: 1 } });
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadSalvageAppraisalReportPdf.mock.calls[0][0]).toBe("contract-sa-1");
+
+    // Sending again sends nothing more.
+    const again = await request(app).post(`/api/auctioneer/work-items/${claim.workItemId}/salvage-report/send`).set("Authorization", authorization);
+    expect(again.status).toBe(200);
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Send on the merged report's people once the merged report is approved and released", async () => {
+    const first = String((await createUser("send-merge-a"))._id);
+    const second = String((await createUser("send-merge-b"))._id);
+    upstream.listSalvageAppraisals.mockImplementation(async () => [modernAppraisal([first, second])]);
+    const mine = await appraisalWithReport(first, { released: false });
+    const theirs = await appraisalWithReport(second, { released: false });
+    const merged = await assetReport(first, { is_merged_report: true, merged_from_report_ids: [oid(mine.reportId), oid(theirs.reportId)] }, { released: false });
+    const rowFor = async (userId: string, workItemId: string) =>
+      (await integration.listAuctioneerIncoming(true, userId, { includeSalvage: true })).find((row: any) => row.workItemId === workItemId);
+
+    expect(await rowFor(second, theirs.claim.workItemId)).toMatchObject({ salvageReturn: { state: "awaiting_approval" } });
+    await AssetReport.collection.updateOne({ _id: oid(merged) }, { $set: { release_status: "released" } });
+    expect(await rowFor(second, theirs.claim.workItemId)).toMatchObject({ salvageReturn: { state: "ready" } });
+    expect(upstream.uploadSalvageAppraisalReportPdf).not.toHaveBeenCalled();
+
+    const sent = await salvage.retrySalvageAppraisalReturn(theirs.claim.workItemId, second);
+    expect(sent).toMatchObject({ status: "sent" });
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    expect(await rowFor(first, mine.claim.workItemId)).toMatchObject({ status: "sent", salvageReturn: { state: "sent" } });
+  });
+
   it("leaves an ordinary Asset report alone", async () => {
     const owner = String((await createUser("asset-ordinary"))._id);
     const reportId = await assetReport(owner, { auctioneerWorkItem: new mongoose.Types.ObjectId(), client_submission_id: "auctioneer2-x" });

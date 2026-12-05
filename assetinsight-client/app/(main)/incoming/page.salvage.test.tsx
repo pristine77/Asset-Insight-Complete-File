@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   releaseClaim: vi.fn(),
   getCapturePermission: vi.fn(),
   reopenContractPart: vi.fn(),
-  retrySalvageReturn: vi.fn(),
+  sendSalvageReturn: vi.fn(),
   routerPush: vi.fn(),
 }));
 
@@ -48,7 +48,7 @@ vi.mock("@/services/auctioneer", async (importOriginal) => {
     releaseClaim: mocks.releaseClaim,
     getCapturePermission: mocks.getCapturePermission,
     reopenContractPart: mocks.reopenContractPart,
-    retrySalvageReturn: mocks.retrySalvageReturn,
+    sendSalvageReturn: mocks.sendSalvageReturn,
   };
   return { ...actual, default: service, AuctioneerService: service };
 });
@@ -203,10 +203,34 @@ describe("Incoming Appraisal", () => {
     expect(window.sessionStorage.getItem("cv:report-form-handoff:v1")).toBeNull();
   });
 
+  // Owner 2026-12-05: sent by its user, like Lot Listing and Asset reports.
+  it("waits for approval, then lets the user send the report to Auctioneer", async () => {
+    mocks.getIncoming.mockResolvedValue([myAppraisal({ salvageReturn: { state: "awaiting_approval" } })]);
+    const view = renderIncoming();
+    let panel = await selectContract("C-77");
+    expect(within(panel).getByRole("status")).toHaveTextContent("You can send the report to Auctioneer 2.0 once it is approved and released.");
+    expect(within(panel).queryByRole("button", { name: "Send to Auctioneer 2.0" })).toBeNull();
+    view.unmount();
+
+    const ready = myAppraisal({ salvageReturn: { state: "ready" } });
+    mocks.getIncoming.mockResolvedValue([ready]);
+    mocks.sendSalvageReturn.mockImplementation(async () => {
+      mocks.getIncoming.mockResolvedValue([{ ...ready, status: "sent", salvageReturn: { state: "sent" } }]);
+      return { workItemId: "work-salvage", status: "sent", salvageReturn: { state: "sent" } };
+    });
+    renderIncoming();
+    panel = await selectContract("C-77");
+    expect(within(panel).getByRole("status")).toHaveTextContent("The report is approved and released.");
+    fireEvent.click(within(panel).getByRole("button", { name: "Send to Auctioneer 2.0" }));
+    await waitFor(() => expect(mocks.sendSalvageReturn).toHaveBeenCalledWith("work-salvage"));
+    expect(await within(panel).findByText("The approved report is filed on the contract in Auctioneer 2.0.")).toBeVisible();
+    expect(within(panel).queryByRole("button", { name: "Send to Auctioneer 2.0" })).toBeNull();
+  });
+
   it("shows a failed return to Auctioneer, retries it, and opens the report in My Reports", async () => {
     const mine = myAppraisal({ salvageReturn: { state: "failed", error: "Auctioneer 2.0 could not be reached." } });
     mocks.getIncoming.mockResolvedValue([mine]);
-    mocks.retrySalvageReturn.mockImplementation(async () => {
+    mocks.sendSalvageReturn.mockImplementation(async () => {
       mocks.getIncoming.mockResolvedValue([{ ...mine, status: "sent", salvageReturn: { state: "sent" } }]);
       return { workItemId: "work-salvage", status: "sent", salvageReturn: { state: "sent" } };
     });
@@ -216,7 +240,7 @@ describe("Incoming Appraisal", () => {
     expect(within(panel).getByRole("alert")).toHaveTextContent("Auctioneer 2.0 could not be reached.");
     fireEvent.click(within(panel).getByRole("button", { name: "Retry sending to Auctioneer" }));
 
-    await waitFor(() => expect(mocks.retrySalvageReturn).toHaveBeenCalledWith("work-salvage"));
+    await waitFor(() => expect(mocks.sendSalvageReturn).toHaveBeenCalledWith("work-salvage"));
     expect(await within(panel).findByText("The approved report is filed on the contract in Auctioneer 2.0.")).toBeVisible();
 
     fireEvent.click(within(panel).getByRole("button", { name: "Open report" }));

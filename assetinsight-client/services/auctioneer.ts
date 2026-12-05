@@ -114,9 +114,10 @@ export type AuctioneerAlsoWith = { id: string; name?: string };
 /**
  * Where a Salvage Appraisal's report stands on its way back to the contract
  * (owner 2026-12-03: "the pdf reports comes back to the contract as others").
- * awaiting_approval: made but not approved; failed: shown with Retry.
+ * awaiting_approval: made but not approved and released; ready: the user can
+ * send it (owner 2026-12-05, "like lot listing, Asset"); failed: shown with Retry.
  */
-export type AuctioneerSalvageReturnState = "awaiting_approval" | "pending" | "sending" | "failed" | "sent";
+export type AuctioneerSalvageReturnState = "awaiting_approval" | "ready" | "pending" | "sending" | "failed" | "sent";
 export type AuctioneerSalvageReturn = {
   state: AuctioneerSalvageReturnState;
   error?: string;
@@ -434,7 +435,7 @@ export function normalizeReportType(value: unknown): AuctioneerReportType | unde
   return undefined;
 }
 
-const SALVAGE_RETURN_STATES: readonly AuctioneerSalvageReturnState[] = ["awaiting_approval", "pending", "sending", "failed", "sent"];
+const SALVAGE_RETURN_STATES: readonly AuctioneerSalvageReturnState[] = ["awaiting_approval", "ready", "pending", "sending", "failed", "sent"];
 
 function normalizeSalvageReturn(value: unknown): AuctioneerSalvageReturn | undefined {
   const raw = asRecord(value);
@@ -1160,15 +1161,16 @@ export const AuctioneerService = {
   },
 
   /**
-   * Sends an Appraisal's approved report PDF to Auctioneer again
-   * (owner 2026-12-03). Auctioneer files the same PDF once, so repeating it
-   * is harmless; the answer is the outcome, failed included.
+   * Sends an Appraisal's approved and released report PDF to Auctioneer: the
+   * user's Send (owner 2026-12-05), and Retry after a failure (2026-12-03).
+   * Auctioneer files the same PDF once, so repeating it is harmless; the
+   * answer is the outcome, failed included.
    */
-  async retrySalvageReturn(
+  async sendSalvageReturn(
     workItemId: string
   ): Promise<{ workItemId: string; status: AuctioneerIncomingStatus; salvageReturn: AuctioneerSalvageReturn }> {
     const response = await API.post(
-      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/salvage-report/retry`,
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/salvage-report/send`,
       {},
       { _retry: true, timeout: 120_000 } as RetriableAxiosConfig,
     );

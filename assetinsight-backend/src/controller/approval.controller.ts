@@ -59,7 +59,6 @@ import {
   currentPdfArtifactAggregationStages,
   pdfReportSiblingFilter,
 } from "../service/reportReleaseService.js";
-import { queueSalvageAppraisalReturnForReport } from "../service/auctioneerSalvageAppraisalService.js";
 import { getReportPreviewPayloadById } from "../service/reportPreviewService.js";
 import { preserveAssetProposalValuationPreviewState } from "../utils/assetProposalValuationPreviewState.js";
 import { saveAssetReportWithProtectedPreviewData } from "../service/assetPreviewDataPersistenceService.js";
@@ -1711,14 +1710,8 @@ export const approveReport = async (req: any, res: Response) => {
         console.error("[approveReport] Push notification error:", pushErr);
       }
 
-      // An Appraisal's Asset report, or one merged from Appraisal reports,
-      // goes back to Auctioneer 2.0 once approved and released (owner
-      // 2026-12-04). Most wait for Release; this sends one released on
-      // approval. Never throws; a failure shows in Incoming with Retry.
-      if ((assetReport as any).release_status === "released" &&
-        ((assetReport as any).auctioneerWorkItem || (assetReport as any).is_merged_report)) {
-        await queueSalvageAppraisalReturnForReport(String(assetReport._id));
-      }
+      // An Appraisal's Asset report is not sent on approval: once approved
+      // and released, its user sends it from Incoming (owner 2026-12-05).
 
       return res.status(200).json({ message: "AssetReport approved successfully" });
     }
@@ -1955,8 +1948,6 @@ export const approveReport = async (req: any, res: Response) => {
           },
         }
       );
-      // Approving again re-sends a Salvage Appraisal's PDF whose last send failed.
-      if (salvageParent) await queueSalvageAppraisalReturnForReport(String(salvageParent._id));
       return res.status(200).json({
         message: "All outputs for this report were already approved",
         already_processed: true,
@@ -2017,13 +2008,8 @@ export const approveReport = async (req: any, res: Response) => {
         },
       }
     );
-    /*
-       Owner 2026-12-03: a Salvage report made for an Auctioneer 2.0 Salvage
-       Appraisal "comes back to the contract as others". Salvage releases on
-       approval, so its PDF is queued now and sent in the background; any other
-       Salvage report is left alone. Never fails the approval.
-    */
-    if (salvageParent) await queueSalvageAppraisalReturnForReport(String(salvageParent._id));
+    // A Salvage report made for an Auctioneer 2.0 Appraisal is not sent on
+    // approval: its user sends it from Incoming (owner 2026-12-05).
     if (!decision.claimed) {
       return res.status(200).json({
         message: "All outputs for this report were already approved",

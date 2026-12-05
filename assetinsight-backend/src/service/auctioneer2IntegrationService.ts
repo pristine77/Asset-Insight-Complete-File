@@ -3246,7 +3246,7 @@ async function loadLinkedReport(workItem: {
   selectedReportType: AuctioneerReportType;
 }) {
   if (!workItem.linkedReportId) return null;
-  // A Salvage report is never a lot delivery; it returns as one PDF on approval.
+  // A Salvage report is never a lot delivery; its user sends it as one PDF from Incoming.
   if (workItem.selectedReportType === "salvage") return null;
   return workItem.selectedReportType === "asset"
     ? AssetReport.findById(workItem.linkedReportId).select("+youtube_submission").lean()
@@ -3390,8 +3390,8 @@ export async function listAuctioneerDeliveries(userId: string) {
   const workItems = await AuctioneerWorkItem.find({
     claimedBy: userId,
     linkedReportId: { $exists: true },
-    // An Appraisal's report returns itself as one PDF once approved and
-    // released (owner 2026-12-03), whatever its report type (2026-12-04).
+    // An Appraisal's report goes back as one PDF, sent from Incoming once
+    // approved and released (owner 2026-12-05), whatever its report type.
     selectedReportType: { $ne: "salvage" },
     kind: { $ne: SALVAGE_APPRAISAL_KIND },
   })
@@ -3477,7 +3477,7 @@ export async function queueAuctioneerDelivery(
   // Auctioneer takes no lots for an Appraisal (SALVAGE_APPRAISAL_NO_LOTS).
   if (work.selectedReportType === "salvage" || work.kind === SALVAGE_APPRAISAL_KIND) {
     throw new Auctioneer2ServiceError(
-      "An Appraisal's report goes back to Auctioneer 2.0 by itself once it is approved and released. If it failed, use Retry in Incoming.",
+      "Send an Appraisal's report from Incoming once it is approved and released. It goes back to Auctioneer 2.0 as one PDF.",
       409,
       "auctioneer_salvage_returns_on_approval"
     );
