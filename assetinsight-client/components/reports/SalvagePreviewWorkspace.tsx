@@ -16,9 +16,10 @@ import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal"
 import { DamageLoopOverlay, marksWithLoops, photoLoops } from "./SalvageDamageLoops";
 import { Choice, LOSS, REPAIRABLE, SalvageAppendicesPanel, SalvageUnitsPreview, UnitRepairFields, UnitValueFields, appendixOptions } from "./SalvageAppraisalEditor";
 import {
-  AcvWorksheetEditor, FigureTiles, PhotoCaptionGrid, PreviewCard, PreviewTabs, RepairEstimateEditor, SectionNav,
-  amount, formatMoney, money, object, repairTotals, round, rows, scalar, unitFigures, type Json, type NavItem,
+  AcvWorksheetEditor, FigureTiles, PhotoCaptionGrid, PreviewCard, PreviewTabs, RepairEstimateEditor, SectionNav, SoftwareDraftTag,
+  amount, formatMoney, money, object, percent, repairTotals, round, rows, scalar, unitFigures, type Json, type NavItem,
 } from "./SalvagePreviewParts";
+import { isSoftwareDraft, salvageHasSoftwareDrafts } from "@/lib/salvageSoftwareDrafts";
 
 /*
   The Salvage report preview (owner, 2026-12-05: "user can edit every section
@@ -77,17 +78,34 @@ const errorMessage = (error: unknown, fallback: string) => {
   const value = error as { response?: { data?: { message?: string } }; message?: string };
   return salvageSystemText(value?.response?.data?.message || value?.message, fallback);
 };
-/** A researched unit 1's repair total as the report adds it: research lines, then the appraiser's extras. */
+/** Adds the known amounts; null when none is known. */
+const sumKnown = (values: (number | null | undefined)[]) => (values.some((value) => typeof value === "number")
+  ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null);
+/**
+ * A researched unit 1's repair total as the report adds it: research lines,
+ * then the appraiser's extras. Shop supplies and taxes left blank come from
+ * their rates (shop supplies as a share of labour, taxes on the repair); a
+ * typed amount, even 0, wins.
+ */
 function researchedRepairTotal(draft: Json) {
   const repairs = object(object(draft.assessment).repairs);
-  const total = (list: unknown, key: string) => rows(list).reduce((sum, row) => sum + (money(row[key]) ?? 0), 0);
+  const total = (list: unknown, key: string) => sumKnown(rows(list).map((row) => money(row[key])));
   const summary = object(draft.repair_summary);
-  const rate = money(draft.betterment_rate);
-  const lineBetterment = rate !== null && rate >= 0 && rate <= 100 && rows(repairs.parts).length
+  const rate = percent(draft.betterment_rate);
+  const lineBetterment = rate !== null && rows(repairs.parts).length
     ? rows(repairs.parts).reduce((sum, part) => sum + round((money(part.total) ?? 0) * rate / 100), 0) : null;
-  const betterment = amount(summary.betterment) ?? lineBetterment ?? 0;
-  return round(total(repairs.parts, "total") + total(repairs.labour, "total") + total(repairs.charges, "amount")
-    + (amount(summary.shop_supplies) ?? 0) + (amount(summary.miscellaneous) ?? 0) + (amount(summary.taxes) ?? 0) - betterment);
+  const betterment = amount(summary.betterment) ?? lineBetterment;
+  const less = betterment === null ? null : -Math.abs(betterment);
+  const parts = total(repairs.parts, "total");
+  const labour = total(repairs.labour, "total");
+  const shopRate = percent(draft.shop_supplies_rate);
+  const taxRate = percent(draft.tax_rate);
+  const shop = amount(summary.shop_supplies) ?? (shopRate !== null && labour !== null ? round(labour * shopRate / 100) : null);
+  const misc = sumKnown([amount(summary.miscellaneous), total(repairs.charges, "amount")]);
+  const taxable = sumKnown([parts, less, labour, shop, misc]);
+  const taxes = amount(summary.taxes) ?? (taxRate !== null && taxable !== null ? round(Math.max(0, taxable) * taxRate / 100) : null);
+  const repair = sumKnown([parts, less, labour, shop, misc, taxes]);
+  return repair === null ? null : round(repair);
 }
 
 export default function SalvagePreviewWorkspace({ reportId }: { reportId: string }) {
@@ -290,10 +308,14 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
     const id = `salvage-${prefix}${key}`;
     const required = !prefix && REQUIRED_KEYS.has(key);
     const missing = required && showMissing && blankRequired(source, key);
-    const aria = required ? { "aria-required": true, "aria-invalid": missing || undefined, "aria-describedby": missing ? `${id}-required` : undefined } : {};
-    // The "Required" note sits outside the label so the box keeps its own name.
+    // The report's own drafted text (owner, 2026-12-05) is tagged until it is edited.
+    const drafted = !prefix && key === "appraiser_comments" && isSoftwareDraft(key, source[key], draft.software_drafts);
+    const describedBy = [missing ? `${id}-required` : "", drafted ? `${id}-draft` : ""].filter(Boolean).join(" ") || undefined;
+    const aria = { ...(required ? { "aria-required": true, "aria-invalid": missing || undefined } : {}), "aria-describedby": describedBy };
+    // The "Required" note and the tag sit outside the label so the box keeps its own name.
+    const name = <label htmlFor={id} className={required ? styles.requiredMark : undefined}>{label}</label>;
     return <div key={key} className={`${styles.field} ${type === "textarea" ? styles.wide : ""}`}>
-      <label htmlFor={id} className={required ? styles.requiredMark : undefined}>{label}</label>
+      {drafted ? <span className={styles.labelLine}>{name}<SoftwareDraftTag id={`${id}-draft`} /></span> : name}
       {type === "textarea" ? <textarea id={id} value={value} readOnly={readOnly} disabled={!canEdit} placeholder={PLACEHOLDERS[key]} onChange={(event) => change(key, event.target.value)} {...aria} />
         : <input id={id} type={type || "text"} step={type === "number" ? "any" : undefined} min={type === "number" ? 0 : undefined}
           value={type === "date" ? value.slice(0, 10) : value} disabled={!canEdit} readOnly={readOnly} placeholder={PLACEHOLDERS[key]}
@@ -367,13 +389,16 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
     `Report ${NUMBER_WORDS[Math.max(1, Math.floor(Number(draft.report_number) || 1)) - 1] || draft.report_number}`].filter(Boolean).join(" · ") : "Report review";
   const tone = failed ? styles.chipDanger : processing ? styles.chipInfo : report?.workflow_stage === "preview_ready" ? styles.chipReady : styles.chipNeutral;
   const hasDraft = Object.keys(draft).length > 0;
+  const editing = hasDraft && Boolean(report) && (report?.preview_available !== false || dirty) && (!processing || dirty);
+  // Anything the software drafted that the appraiser has not yet edited or checked.
+  const softwareDrafts = editing && salvageHasSoftwareDrafts(draft, assessment ? { ...assessment.inputs, ...draft.assessment_inputs } : null);
   const resubmit = report ? ["pending_approval", "approved", "cancelled"].includes(report.status) : false;
   const primaryDisabled = !report || !canEdit || appendixBusy || conflict || refreshing || failed || !salvageHasPreview(report) || !SUBMITTABLE.includes(report.status);
 
   const photoTab = <>
     <p className={`${styles.muted} mb-3`}>Captions print under each photo in the report (&ldquo;Photo 1. Identification plate.&rdquo;). Open a photo to see, mark or change its damage loops; Save changes keeps them and Research again inspects the marked areas.</p>
     <PhotoCaptionGrid id="salvage-unit1-photos" photos={photos} captions={draft.photo_captions} onCaption={(value) => update("photo_captions", value)} marks={damageMarks}
-      disabled={!canEdit} openLabel={(index) => `View photo ${index + 1}`} onOpen={setPhoto} altPrefix="Report photo" />
+      disabled={!canEdit} openLabel={(index) => `View photo ${index + 1}`} onOpen={setPhoto} altPrefix="Report photo" drafts={draft.software_drafts} />
   </>;
   const unitTabs = [
     { key: "details", label: "Details", content: <>
@@ -403,7 +428,8 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
       <div className={`${styles.fields} mt-4`}>
         <Choice id="unit1-repair_estimate_appendix" label="Full repair estimate in" value={draft.repair_estimate_appendix} options={appendixOptions(appendices)}
           onChange={(value) => update("repair_estimate_appendix", value)} disabled={editOff || !appendices.length} blank={appendices.length ? "Not attached" : "No appendices yet"} />
-        <label htmlFor="salvage-repair_notes" className={`${styles.field} ${styles.wide}`}>Estimate notes
+        <label htmlFor="salvage-repair_notes" className={`${styles.field} ${styles.wide}`}>
+          {isSoftwareDraft("repair_notes", draft.repair_notes, draft.software_drafts) ? <span className={styles.labelLine}>Estimate notes<SoftwareDraftTag /></span> : "Estimate notes"}
           <textarea id="salvage-repair_notes" maxLength={4000} value={scalar(draft.repair_notes)} disabled={!canEdit} placeholder="GST is the responsibility of the insured. PST is not applicable."
             onChange={(event) => update("repair_notes", event.target.value)} /></label>
       </div>
@@ -455,6 +481,7 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
         {failed ? <><p className="mt-2">{salvageSystemText(report.job_error) || "Processing did not finish. Retry this report to keep its saved details and photos."}</p><button className="app-button mt-2" type="button" disabled={Boolean(busy) || appendixBusy || dirty} onClick={() => void run("retry")}>Retry processing</button></> : null}
         {report.decline_reason ? <p className="mt-2">Review note: {report.decline_reason}</p> : null}
       </section> : null}
+      {softwareDrafts ? <p role="note" className={styles.notice}>Sections marked Software draft were written by the software from the photos. Check or edit them, then Save &amp; regenerate report.</p> : null}
       {hasDraft && (report.preview_available !== false || dirty) && (!processing || dirty) ? <FigureTiles figures={figures} /> : null}
       <div className={styles.layout}>
         {hasDraft ? <SectionNav items={nav} /> : null}

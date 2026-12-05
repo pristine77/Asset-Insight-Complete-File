@@ -11,7 +11,7 @@ function initialAssessment(): SalvageAssessmentV2 {
     year: 2018, make: "Ford", model: "F-150", trim: "XLT", powertrain: null, vin: null,
     odometer: 120000, odometerUnit: "km", province: "ON", market: "Toronto", effectiveDate: "2026-09-08", lossType: "Collision",
     condition: "Front collision damage", damageDescription: "Bumper and front panel damaged", documentedBrand: null, brandProvince: null, brandEvidenceRef: null,
-    currency: "CAD", repairItems: [], labourItems: [], charges: [], sellerCosts: { fees: null, transport: null, storage: null, disposal: null },
+    currency: "CAD", repairItems: [], labourItems: [], labourRate: null, charges: [], sellerCosts: { fees: null, transport: null, storage: null, disposal: null },
     suppliedComparables: [], suppliedReferences: [], overrides: { preLoss: null, asIs: null },
   };
   const conclusion = { amount: null, low: null, high: null, currency: "CAD" as const, priceBasis: null, status: "insufficient_evidence" as const, comparableIds: [], method: "Insufficient supported comparables", referenceIds: [] };

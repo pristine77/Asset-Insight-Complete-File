@@ -44,7 +44,9 @@ describe("Salvage Word cover shares the PDF design", () => {
     expect(browser.scripts).toHaveBeenCalledWith(false);
     // Handlebars writes "=" as an entity inside attributes; the browser decodes it.
     const html: string = browser.content.mock.calls[0][0].replaceAll("&#x3D;", "=");
-    expect(html.includes('class="cover-brand"')).toBe(true);
+    // On a photo the white logo sits straight on it over a shade; without one, the colour logo on its tab.
+    expect(html.includes(count ? 'class="cover-brand on-photo"' : 'class="cover-brand"')).toBe(true);
+    expect(html.includes('class="cover-shade"')).toBe(count > 0);
     expect(html.includes('class="cover-panel"')).toBe(true);
     expect(html.includes('class="cover-fields"')).toBe(true);
     expect(html.includes("Salvage Appraisal Report")).toBe(true);

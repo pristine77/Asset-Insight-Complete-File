@@ -209,6 +209,13 @@
 .unitBody > .tabs { margin: 0 -.9rem; }
 .addPanel { border: 1px dashed var(--app-border-strong); border-radius: 10px; padding: .85rem; }
 
+/* Sections the software drafted from the photos (owner, 2026-12-05): a quiet tag until the appraiser edits or checks them. */
+.labelLine { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem .45rem; }
+.draftTag { display: inline-flex; align-items: center; width: fit-content; border: 1px solid var(--app-border); border-radius: 999px; padding: .05rem .5rem; background: var(--app-panel-alt); color: var(--app-text-muted); font-size: .68rem; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.captionTag { margin-bottom: .3rem; }
+.lineHead { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; margin-bottom: .5rem; }
+.lineHead h3 { font-weight: 600; }
+
 .bar { position: sticky; bottom: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin: 0 -1rem; padding: .75rem 1rem; padding-bottom: max(.75rem, env(safe-area-inset-bottom)); border-top: 1px solid var(--app-border); background: color-mix(in srgb, var(--app-panel) 96%, transparent); box-shadow: 0 -6px 18px rgb(15 23 42 / .06); backdrop-filter: blur(6px); }
 .barStatus { font-size: .85rem; color: var(--app-text-muted); }
 .dirty { display: inline-flex; align-items: center; gap: .45rem; font-size: .85rem; font-weight: 650; color: var(--app-warning); }

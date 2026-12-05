@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeSalvageDamageMarks } from "../utils/salvageDamageMarks.js";
 import { refreshReviewedSalvageUnitIdentity } from "./salvageUnitResearch.js";
+import { softwareDrafts } from "./salvageSoftwareDrafts.js";
 
 /**
  * Fields of the full MCD Appraisals Salvage report (owner, 2026-11-01): the
@@ -42,6 +43,9 @@ export const SALVAGE_UNIT_APPRAISAL_FIELDS = [
   "unit_label", "licence_plate", "limit_of_insurance", "coverage", "deductible", "hours", "pre_existing_damage",
   "damage_comments", "loss_status", "repair_estimate_appendix", "value_basis", "appraiser_reserve", "salvage_value", "repair_summary",
   "repair_notes", "betterment_rate", "photo_captions", "acv_worksheet",
+  // Percentages the report applies when no amount is typed (owner, 2026-12-05):
+  // shop supplies as a share of labour, and the repair tax rate (drafted from the province).
+  "shop_supplies_rate", "tax_rate",
 ] as const;
 
 /** One caption per photo, in photo order. */
@@ -66,8 +70,9 @@ const REPAIR_SUMMARY_KEYS = ["parts", "labour", "betterment", "shop_supplies", "
 const UNIT_EDITABLE = [
   ...Object.keys(TEXT_LIMITS).filter((key) => !["cause_of_loss_comments", "follow_up"].includes(key)),
   "appraiser_reserve", "actual_cash_value", "replacement_cost", "value_basis", "repair_summary", "research", "damage_marks",
-  "betterment_rate", "photo_captions", "acv_worksheet",
+  "betterment_rate", "photo_captions", "acv_worksheet", "shop_supplies_rate", "tax_rate",
 ] as const;
+const PERCENT_FIELDS = new Set(["betterment_rate", "shop_supplies_rate", "tax_rate"]);
 
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
 const isObject = (value: unknown): value is Record<string, any> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -184,7 +189,7 @@ export function normalizeSalvageAppraisalField(key: string, value: unknown): unk
   if (key === "appraiser_reserve") return salvageAppraisalMoney(key, value);
   if (key === "repair_summary") return salvageRepairSummary(value);
   if (key === "inspection_date") return salvageInspectionDate(value);
-  if (key === "betterment_rate") return salvageAppraisalPercent(key, value);
+  if (PERCENT_FIELDS.has(key)) return salvageAppraisalPercent(key, value);
   if (key === "photo_captions") return salvagePhotoCaptions(value);
   if (key === "acv_worksheet") return salvageAcvWorksheet(value);
   return salvageAppraisalText(key, value);
@@ -199,7 +204,7 @@ function editableUnitFields(raw: Record<string, any>, photoCount: number): Recor
     else if (key === "damage_marks") unit.damage_marks = normalizeSalvageDamageMarks(value, photoCount);
     else if (key === "value_basis") unit.value_basis = salvageValueBasis(value);
     else if (key === "repair_summary") unit.repair_summary = salvageRepairSummary(value);
-    else if (key === "betterment_rate") unit.betterment_rate = salvageAppraisalPercent(key, value);
+    else if (PERCENT_FIELDS.has(key)) unit[key] = salvageAppraisalPercent(key, value);
     else if (key === "photo_captions") unit.photo_captions = salvagePhotoCaptions(value);
     else if (key === "acv_worksheet") unit.acv_worksheet = salvageAcvWorksheet(value);
     else if (["appraiser_reserve", "actual_cash_value", "replacement_cost"].includes(key)) unit[key] = salvageAppraisalMoney(key, value);
@@ -232,6 +237,8 @@ export function normalizeStoredSalvageUnits(value: unknown): Record<string, any>
     const unit: Record<string, any> = { id: raw.id, ...editableUnitFields(raw, Math.max(imageUrls.length, declared ?? 0)), imageUrls: [...imageUrls] };
     if (declared !== undefined) unit.photo_count = declared;
     for (const key of ["assessment", "assessment_inputs", "aiExtractedDetails"]) if (isObject(raw[key])) unit[key] = raw[key];
+    // What the software drafted for this unit (salvageSoftwareDrafts.ts); server-written.
+    if (isObject(raw.software_drafts)) unit.software_drafts = softwareDrafts(raw.software_drafts);
     if (typeof raw.analysis_warning === "string") unit.analysis_warning = raw.analysis_warning.slice(0, 4000);
     return unit;
   });

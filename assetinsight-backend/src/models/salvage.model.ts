@@ -268,6 +268,9 @@ const SalvageReportSchema: Schema = new Schema(
     betterment_rate: { type: Number },
     repair_notes: { type: String },
     acv_worksheet: { type: Schema.Types.Mixed },
+    // Shop supplies (% of labour) and the repair tax rate (%), applied when no amount is typed (2026-12-05).
+    shop_supplies_rate: { type: Number },
+    tax_rate: { type: Number },
     additional_units: { type: [Schema.Types.Mixed], default: undefined },
     // Uploaded photos of units 2 onward, staged until the report job saves them (as source_files).
     unit_source_files: { type: [Schema.Types.Mixed], select: false },

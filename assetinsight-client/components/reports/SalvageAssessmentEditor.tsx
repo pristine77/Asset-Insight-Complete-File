@@ -6,6 +6,8 @@ import { formatAssessmentMoney, type SalvageAssessmentInputs, type SalvageAssess
 import styles from "./SalvagePreviewWorkspace.module.css";
 import SalvageVehicleDetails from "./SalvageVehicleDetails";
 import { salvageSystemText } from "@/lib/salvagePresentation";
+import { checkedSoftwareLine, isSoftwareEstimate } from "@/lib/salvageSoftwareDrafts";
+import { SoftwareDraftTag } from "./SalvagePreviewParts";
 
 export interface SalvageAssessmentEditorProps {
   assessment: SalvageAssessmentV2;
@@ -16,7 +18,7 @@ export interface SalvageAssessmentEditorProps {
   onViewPhoto?: (index: number) => void;
 }
 type Value = string | number | null | undefined;
-type FieldOptions = { type?: "number" | "date" | "url" | "textarea"; allowNegative?: boolean; hint?: string };
+type FieldOptions = { type?: "number" | "date" | "url" | "textarea"; allowNegative?: boolean; hint?: string; placeholder?: string };
 const PROVINCES = ["AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"];
 const text = (value: Value) => value === null || value === undefined ? "" : String(value);
 const nullable = (value: string): string | null => value === "" ? null : value;
@@ -53,7 +55,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     const invalidUrl = options.type === "url" && Boolean(value) && !safeLink(value);
     const input = options.type === "textarea"
       ? <textarea id={fieldId} aria-label={label} aria-describedby={options.hint ? `${fieldId}-hint` : undefined} value={text(value)} disabled={disabled} onChange={(event) => change(nullable(event.target.value))} />
-      : <input id={fieldId} aria-label={label} aria-describedby={options.hint ? `${fieldId}-hint` : undefined} type={options.type || "text"} value={text(value)} disabled={disabled}
+      : <input id={fieldId} aria-label={label} aria-describedby={options.hint ? `${fieldId}-hint` : undefined} type={options.type || "text"} value={text(value)} disabled={disabled} placeholder={options.placeholder}
         min={options.type === "number" && !options.allowNegative ? 0 : undefined} step={options.type === "number" ? "any" : undefined}
         aria-invalid={invalidUrl || undefined} onChange={(event) => {
           if (options.type !== "number") { change(nullable(event.target.value)); return; }
@@ -100,6 +102,14 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     {refSelection(`${label} evidence`, value.referenceIds, (next) => change({ ...value, referenceIds: next }))}
   </div>;
   const remove = (label: string, action: () => void) => <button className="app-button mt-2" type="button" disabled={disabled} onClick={action}>Remove {label}</button>;
+  // A line the software estimated from the photos (owner, 2026-12-05) is tagged until the appraiser checks or edits it.
+  const lineHead = (title: string, name: string, line: { estimate?: unknown }, check: () => void) => <div className={styles.lineHead}>
+    <h3>{title}</h3>
+    {isSoftwareEstimate(line) ? <>
+      <SoftwareDraftTag label="Software estimate – check" />
+      <button className="app-button" type="button" disabled={disabled} onClick={check}>Mark checked{" "}<span className="sr-only">{name}</span></button>
+    </> : null}
+  </div>;
   const subjectText = (key: "make" | "model" | "trim" | "powertrain" | "vin" | "market" | "lossType" | "condition" | "damageDescription" | "documentedBrand", label: string, multiline = false) => field(label, draft[key], (value) => update(key, value === null ? null : String(value)), { type: multiline ? "textarea" : undefined });
   const changeComparable = (index: number, value: SalvageComparableEvidence) => update("suppliedComparables", draft.suppliedComparables.map((row, rowIndex) => rowIndex === index ? value : row));
   const addComparable = () => {
@@ -146,11 +156,12 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     <section className={styles.section}><div className={styles.sectionHeading}><h2>Supported repair parts</h2><button type="button" className="app-button" disabled={disabled || draft.repairItems.length >= 300}
       onClick={() => update("repairItems", [...draft.repairItems, { description: "", quantity: null, unitPrice: null, referenceIds: [], appraiserReason: null }])}>Add repair part</button></div>
       {!draft.repairItems.length ? <p className={styles.muted}>Parts scope is unknown. Add supported parts or a documented zero entry if none apply.</p> : <div className={styles.rows}>{draft.repairItems.map((item, index) => {
-        const updatePart = (patch: Partial<typeof item>) => update("repairItems", draft.repairItems.map((row, position) => position === index ? { ...row, ...patch } : row));
-        return <div key={index} className={styles.row}><h3 className="mb-2 font-semibold">Part {index + 1}</h3><div className={styles.fields}>
-          {field(`Part ${index + 1} description`, item.description, (value) => updatePart({ description: text(value) }))}
-          {field(`Part ${index + 1} quantity`, item.quantity, (value) => updatePart({ quantity: value as number | null }), { type: "number" })}
-          {field(`Part ${index + 1} unit price (CAD)`, item.unitPrice, (value) => updatePart({ unitPrice: value as number | null }), { type: "number" })}
+        // takeOver: the appraiser edited what the software estimated, so it is theirs now.
+        const updatePart = (patch: Partial<typeof item>, takeOver = false) => update("repairItems", draft.repairItems.map((row, position) => position === index ? { ...(takeOver ? checkedSoftwareLine(row) : row), ...patch } : row));
+        return <div key={index} className={styles.row}>{lineHead(`Part ${index + 1}`, `part ${index + 1}`, item, () => updatePart({}, true))}<div className={styles.fields}>
+          {field(`Part ${index + 1} description`, item.description, (value) => updatePart({ description: text(value) }, true))}
+          {field(`Part ${index + 1} quantity`, item.quantity, (value) => updatePart({ quantity: value as number | null }, true), { type: "number" })}
+          {field(`Part ${index + 1} unit price (CAD)`, item.unitPrice, (value) => updatePart({ unitPrice: value as number | null }, true), { type: "number" })}
           {rationale(`Part ${index + 1} rationale`, item.appraiserReason, (value) => updatePart({ appraiserReason: value }))}
           {refSelection(`Part ${index + 1} evidence`, item.referenceIds, (value) => updatePart({ referenceIds: value }))}
         </div>{remove(`repair part ${index + 1}`, () => update("repairItems", draft.repairItems.filter((_, position) => position !== index)))}</div>;
@@ -158,12 +169,16 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     </section>
     <section className={styles.section}><div className={styles.sectionHeading}><h2>Supported labour</h2><button type="button" className="app-button" disabled={disabled || draft.labourItems.length >= 300}
       onClick={() => update("labourItems", [...draft.labourItems, { description: "", hours: null, rate: null, referenceIds: [], appraiserReason: null }])}>Add labour task</button></div>
+      <div className={`${styles.fields} mb-3`}>
+        {field("Labour rate (CAD/hour)", draft.labourRate, (value) => update("labourRate", value as number | null), { type: "number", hint: "Used for labour lines without their own rate." })}
+      </div>
       {!draft.labourItems.length ? <p className={styles.muted}>Labour scope is unknown; photos cannot establish required labour hours or rates.</p> : <div className={styles.rows}>{draft.labourItems.map((item, index) => {
-        const updateLabour = (patch: Partial<typeof item>) => update("labourItems", draft.labourItems.map((row, position) => position === index ? { ...row, ...patch } : row));
-        return <div key={index} className={styles.row}><h3 className="mb-2 font-semibold">Labour {index + 1}</h3><div className={styles.fields}>
-          {field(`Labour ${index + 1} task`, item.description, (value) => updateLabour({ description: text(value) }))}
-          {field(`Labour ${index + 1} hours`, item.hours, (value) => updateLabour({ hours: value as number | null }), { type: "number" })}
-          {field(`Labour ${index + 1} hourly rate (CAD)`, item.rate, (value) => updateLabour({ rate: value as number | null }), { type: "number" })}
+        const updateLabour = (patch: Partial<typeof item>, takeOver = false) => update("labourItems", draft.labourItems.map((row, position) => position === index ? { ...(takeOver ? checkedSoftwareLine(row) : row), ...patch } : row));
+        const labourRate = (item.rate === null || item.rate === undefined) && typeof draft.labourRate === "number" ? String(draft.labourRate) : undefined;
+        return <div key={index} className={styles.row}>{lineHead(`Labour ${index + 1}`, `labour ${index + 1}`, item, () => updateLabour({}, true))}<div className={styles.fields}>
+          {field(`Labour ${index + 1} task`, item.description, (value) => updateLabour({ description: text(value) }, true))}
+          {field(`Labour ${index + 1} hours`, item.hours, (value) => updateLabour({ hours: value as number | null }, true), { type: "number" })}
+          {field(`Labour ${index + 1} hourly rate (CAD)`, item.rate, (value) => updateLabour({ rate: value as number | null }, true), { type: "number", placeholder: labourRate })}
           {rationale(`Labour ${index + 1} rationale`, item.appraiserReason, (value) => updateLabour({ appraiserReason: value }))}
           {refSelection(`Labour ${index + 1} evidence`, item.referenceIds, (value) => updateLabour({ referenceIds: value }))}
         </div>{remove(`labour task ${index + 1}`, () => update("labourItems", draft.labourItems.filter((_, position) => position !== index)))}</div>;

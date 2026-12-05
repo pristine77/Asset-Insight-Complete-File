@@ -3,6 +3,7 @@ import type { AuthSessionSnapshot } from "@/lib/auth-storage";
 import type { AxiosProgressEvent } from "axios";
 import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import { editableSalvageReportContext, type SalvageReportContext, type SalvageReportEnrichment } from "@/lib/salvageReportEnrichment";
+import type { SalvageSoftwareDrafts, SalvageUnitSoftwareDrafts } from "@/lib/salvageSoftwareDrafts";
 export type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence, SalvageReference } from "@/lib/salvageAssessment";
 
 // Matches the shared web/mobile backend multipart limit.
@@ -35,6 +36,11 @@ export type SalvageUnitFields = {
     per photo (in photo order), and the declining-balance ACV worksheet.
   */
   repair_notes?: string; betterment_rate?: number | null; photo_captions?: string[]; acv_worksheet?: SalvageAcvWorksheet | null;
+  /*
+    Percentages used when no amount is typed: shop supplies as a share of
+    labour, and the repair tax (drafted from the province). Null is blank.
+  */
+  shop_supplies_rate?: number | null; tax_rate?: number | null;
 };
 export type SalvageAcvComponent = { name?: string; replacement_cost?: number | null; annual_rate?: number | null };
 export type SalvageAcvWorksheet = { age_years?: number | null; components?: SalvageAcvComponent[]; basis_notes?: string; rate_support?: string };
@@ -67,6 +73,8 @@ export type SalvageUnit = SalvageUnitFields & {
   photo_count?: number;
   readonly imageUrls?: string[];
   readonly assessment?: SalvageAssessmentV2;
+  /** What the software drafted for this unit; server-owned, never sent back. */
+  readonly software_drafts?: SalvageUnitSoftwareDrafts;
 };
 export type SalvageAppendix = {
   id: string; title: string; note: string; kind: "pdf" | "image"; url: string; pageCount: number; filename: string; bytes: number; uploadedAt?: string;
@@ -146,6 +154,10 @@ export type SalvagePreviewData = Record<string, unknown> & {
   assessment_inputs?: Partial<SalvageAssessmentInputs>;
   readonly report_enrichment?: SalvageReportEnrichment;
   report_context?: SalvageReportContext;
+  shop_supplies_rate?: number | null;
+  tax_rate?: number | null;
+  /** What the software drafted for unit 1 and the report; server-owned, never sent back. */
+  readonly software_drafts?: SalvageSoftwareDrafts;
 };
 export type SalvageReport = {
   _id: string;
@@ -224,12 +236,20 @@ const EDITABLE_FIELDS = [
   "deductible", "hours", "pre_existing_damage", "damage_comments", "loss_status", "repair_estimate_appendix", "value_basis",
   "appraiser_reserve", "salvage_value", "repair_summary", "additional_units",
   // From the owner's sample reports (2026-12-05).
-  "inspection_date", "repair_notes", "betterment_rate", "photo_captions", "acv_worksheet", "replacement_cost_references",
+  "inspection_date", "repair_notes", "betterment_rate", "shop_supplies_rate", "tax_rate", "photo_captions", "acv_worksheet", "replacement_cost_references",
 ] as const;
+
+// What the software drafted is server-owned: a unit's copy is not sent back either.
+const editableUnits = (value: unknown) => (Array.isArray(value) ? value.map((unit) => {
+  if (!unit || typeof unit !== "object" || Array.isArray(unit) || !("software_drafts" in unit)) return unit;
+  const copy: Record<string, unknown> = { ...unit };
+  delete copy.software_drafts;
+  return copy;
+}) : value);
 
 export function salvageEditableData(data: SalvagePreviewData): SalvagePreviewData {
   return Object.fromEntries(EDITABLE_FIELDS.filter((key) => key in data).map((key) =>
-    [key, key === "report_context" ? editableSalvageReportContext(data[key]) : data[key]]));
+    [key, key === "report_context" ? editableSalvageReportContext(data[key]) : key === "additional_units" ? editableUnits(data[key]) : data[key]]));
 }
 
 export const SalvageService = {

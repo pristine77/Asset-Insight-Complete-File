@@ -46,6 +46,24 @@ const cost = (description: string): SalvageCostInput => ({
 });
 const uniqueId = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const SOFTWARE_ESTIMATE_TAG = 'Software estimate – check';
+/**
+ * The appraiser has checked (or taken over) a line the software estimated from
+ * the photos: it is no longer marked as an estimate, and its reason says so.
+ */
+export function checkedSalvageLine<T extends { estimate?: 'software'; appraiserReason: string | null }>(
+  row: T
+): T {
+  if (row.estimate !== 'software') return row;
+  const next: T = {
+    ...row,
+    appraiserReason:
+      row.appraiserReason?.replace('; check before relying on it.', '; checked by the appraiser.') ??
+      null,
+  };
+  delete next.estimate;
+  return next;
+}
 
 /** Display links never launch custom schemes, credentials or local-network targets. */
 export function safeAssessmentUrl(value: unknown): string | null {
@@ -89,6 +107,7 @@ function Field({
   multiline = false,
   number = false,
   signed = false,
+  placeholder,
 }: {
   label: string;
   value: string | number | null | undefined;
@@ -98,6 +117,7 @@ function Field({
   multiline?: boolean;
   number?: boolean;
   signed?: boolean;
+  placeholder?: string;
 }) {
   const [numericDraft, setNumericDraft] = useState<{ text: string; value: number | null } | null>(
     null
@@ -116,7 +136,7 @@ function Field({
         keyboardType={number ? (signed ? 'numbers-and-punctuation' : 'decimal-pad') : 'default'}
         multiline={multiline}
         maxLength={number ? 18 : multiline ? 8000 : 500}
-        placeholder={number ? 'Unknown' : 'Not provided'}
+        placeholder={placeholder || (number ? 'Unknown' : 'Not provided')}
         placeholderTextColor={styles.placeholder.color}
         style={[styles.input, multiline && styles.multiline, disabled && styles.readOnly]}
         onChangeText={(next) => {
@@ -175,11 +195,13 @@ function Section({
   children,
   styles,
   initiallyOpen = false,
+  tag,
 }: {
   title: string;
   children: React.ReactNode;
   styles: Styles;
   initiallyOpen?: boolean;
+  tag?: string;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   return (
@@ -188,9 +210,13 @@ function Section({
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={title}
+        accessibilityHint={tag}
         onPress={() => setOpen((value) => !value)}
         style={styles.sectionButton}>
-        <Text style={styles.heading}>{title}</Text>
+        <View style={styles.headingRow}>
+          <Text style={styles.heading}>{title}</Text>
+          {tag ? <Text style={styles.tag}>{tag}</Text> : null}
+        </View>
         <Text style={styles.link}>{open ? '−' : '+'}</Text>
       </TouchableOpacity>
       {open ? <View style={styles.sectionBody}>{children}</View> : null}
@@ -217,6 +243,29 @@ function Button({
       onPress={onPress}
       style={[styles.button, disabled && styles.readOnly]}>
       <Text style={styles.link}>{title}</Text>
+    </TouchableOpacity>
+  );
+}
+function MarkChecked({
+  label,
+  onPress,
+  disabled,
+  styles,
+}: {
+  label: string;
+  onPress: () => void;
+  disabled: boolean;
+  styles: Styles;
+}) {
+  return (
+    <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={[styles.button, styles.markChecked, disabled && styles.readOnly]}>
+      <Text style={styles.link}>Mark checked</Text>
     </TouchableOpacity>
   );
 }
@@ -575,7 +624,10 @@ export default function SalvageAssessmentEditor({
         />
       </Section>
 
-      <Section title={`Repair parts (${data.repairItems.length})`} styles={styles}>
+      <Section
+        title={`Repair parts (${data.repairItems.length})`}
+        tag={data.repairItems.some((row) => row.estimate === 'software') ? SOFTWARE_ESTIMATE_TAG : undefined}
+        styles={styles}>
         <Text style={styles.muted}>
           Enter a verified unit price and quantity. Cite supporting evidence or provide an appraiser
           rationale of at least 10 characters.
@@ -584,7 +636,21 @@ export default function SalvageAssessmentEditor({
           <Section
             key={index}
             title={`Part ${index + 1}: ${row.description || 'New part'}`}
+            tag={row.estimate === 'software' ? SOFTWARE_ESTIMATE_TAG : undefined}
             styles={styles}>
+            {row.estimate === 'software' ? (
+              <MarkChecked
+                label={`Mark part ${index + 1} checked`}
+                disabled={disabled}
+                styles={styles}
+                onPress={() =>
+                  set(
+                    'repairItems',
+                    data.repairItems.map((item, i) => (i === index ? checkedSalvageLine(item) : item))
+                  )
+                }
+              />
+            ) : null}
             {(['description', 'quantity', 'unitPrice', 'appraiserReason'] as const).map((key) => (
               <Field
                 key={key}
@@ -598,7 +664,12 @@ export default function SalvageAssessmentEditor({
                   set(
                     'repairItems',
                     data.repairItems.map((item, i) =>
-                      i === index ? { ...item, [key]: value } : item
+                      i !== index
+                        ? item
+                        : key === 'appraiserReason'
+                          ? { ...item, [key]: value as string | null }
+                          : // Editing the line takes it over from the software estimate.
+                            checkedSalvageLine({ ...item, [key]: value })
                     )
                   )
                 }
@@ -651,12 +722,38 @@ export default function SalvageAssessmentEditor({
         />
       </Section>
 
-      <Section title={`Repair labour (${data.labourItems.length})`} styles={styles}>
+      <Section
+        title={`Repair labour (${data.labourItems.length})`}
+        tag={data.labourItems.some((row) => row.estimate === 'software') ? SOFTWARE_ESTIMATE_TAG : undefined}
+        styles={styles}>
+        <Field
+          label="Labour rate (CAD/hour)"
+          value={data.labourRate}
+          number
+          disabled={disabled}
+          styles={styles}
+          onChange={(value) => set('labourRate', value as number | null)}
+        />
+        <Text style={styles.muted}>Used for labour lines without their own rate.</Text>
         {data.labourItems.map((row, index) => (
           <Section
             key={index}
             title={`Labour ${index + 1}: ${row.description || 'New task'}`}
+            tag={row.estimate === 'software' ? SOFTWARE_ESTIMATE_TAG : undefined}
             styles={styles}>
+            {row.estimate === 'software' ? (
+              <MarkChecked
+                label={`Mark labour ${index + 1} checked`}
+                disabled={disabled}
+                styles={styles}
+                onPress={() =>
+                  set(
+                    'labourItems',
+                    data.labourItems.map((item, i) => (i === index ? checkedSalvageLine(item) : item))
+                  )
+                }
+              />
+            ) : null}
             {(['description', 'hours', 'rate', 'appraiserReason'] as const).map((key) => (
               <Field
                 key={key}
@@ -664,13 +761,23 @@ export default function SalvageAssessmentEditor({
                 value={row[key]}
                 number={key === 'hours' || key === 'rate'}
                 multiline={key === 'appraiserReason'}
+                placeholder={
+                  key === 'rate' && typeof data.labourRate === 'number'
+                    ? `${data.labourRate} (labour rate)`
+                    : undefined
+                }
                 disabled={disabled}
                 styles={styles}
                 onChange={(value) =>
                   set(
                     'labourItems',
                     data.labourItems.map((item, i) =>
-                      i === index ? { ...item, [key]: value } : item
+                      i !== index
+                        ? item
+                        : key === 'appraiserReason'
+                          ? { ...item, [key]: value as string | null }
+                          : // Editing the line takes it over from the software estimate.
+                            checkedSalvageLine({ ...item, [key]: value })
                     )
                   )
                 }
@@ -1192,7 +1299,22 @@ const createStyles = (c: AppThemeColors) =>
       alignItems: 'center',
     },
     sectionBody: { padding: 12, paddingTop: 0, gap: 10 },
+    headingRow: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
     heading: { color: c.text, fontSize: 16, fontWeight: '600', flexShrink: 1 },
+    // A line the software estimated from the photos: a quiet tag, not a warning.
+    tag: {
+      color: c.textSecondary,
+      backgroundColor: c.surfaceMuted,
+      borderColor: c.border,
+      borderWidth: 1,
+      borderRadius: 10,
+      overflow: 'hidden',
+      paddingHorizontal: 8,
+      paddingVertical: 1,
+      fontSize: 11,
+      fontWeight: '600',
+    },
+    markChecked: { alignSelf: 'flex-start', paddingHorizontal: 14 },
     label: { color: c.textSecondary, fontSize: 13, fontWeight: '600' },
     text: { color: c.text, fontSize: 14, lineHeight: 20 },
     muted: { color: c.textSecondary, fontSize: 13, lineHeight: 19 },

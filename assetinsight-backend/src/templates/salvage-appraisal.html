@@ -326,6 +326,7 @@
           <div>
             {{#if itemized.labourRate}}<p class="muted">{{../v.labels.labourRate}} {{currencyFormat itemized.labourRate}} {{../v.labels.perHour}}.</p>{{/if}}
             {{#if itemized.showBetterment}}<p class="muted">{{../v.labels.bettermentOnParts}}: {{itemized.bettermentRateText}}.</p>{{/if}}
+            {{#if itemized.estimateNote}}<p class="muted">{{itemized.estimateNote}}</p>{{/if}}
             {{#if repairNotes}}<section class="panel"><h4>{{../v.labels.notes}}</h4><p class="pre" style="margin:5px 8px 7px">{{repairNotes}}</p></section>{{/if}}
           </div>
           <section class="panel">

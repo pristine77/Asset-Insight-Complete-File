@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SalvageService, type SalvageReport } from "@/services/salvage";
+import { SalvageService, type SalvageReport, type SalvageUnit } from "@/services/salvage";
 import { SalvageAppendicesPanel, SalvageUnitsPreview } from "./SalvageAppraisalEditor";
 
 // Appendices and more units in the Salvage preview (owner, 2026-11-01).
@@ -57,5 +58,53 @@ describe("Salvage units in the preview", () => {
     rerender(<SalvageUnitsPreview units={[{ id: "u2", unit_label: "Lead", imageUrls: ["https://cdn.example/1.jpg"] }]} onChange={onChange} disabled={false} appendices={[]} />);
     fireEvent.change(screen.getByLabelText("Licence plate"), { target: { value: "ABC" } });
     expect(onChange).toHaveBeenLastCalledWith([{ id: "u2", unit_label: "Lead", imageUrls: ["https://cdn.example/1.jpg"], licence_plate: "ABC" }]);
+  });
+
+  // Owner, 2026-12-05: a unit's sections the software drafted are tagged until edited; its shop supplies and tax rates are editable.
+  function Units({ initial, onChange }: { initial: SalvageUnit[]; onChange: (units: SalvageUnit[]) => void }) {
+    const [units, setUnits] = useState(initial);
+    return <SalvageUnitsPreview units={units} onChange={(next) => { onChange(next); setUnits(next); }} disabled={false} appendices={[]} />;
+  }
+  const drafted: SalvageUnit = {
+    id: "u2", unit_label: "Lead trailer", imageUrls: ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"],
+    repair_notes: "PST is not applicable.", tax_rate: 11, photo_captions: [" Serial  plate. ", "Left side."],
+    software_drafts: { repair_notes: "PST is not applicable.", tax_rate: 11, photo_captions: ["Serial plate.", "Rear doors."] },
+  };
+  const labelOf = (id: string) => document.querySelector(`label[for="${id}"]`);
+
+  it("tags a unit's drafted estimate notes, tax rate and captions until each is edited", () => {
+    const onChange = vi.fn();
+    render(<Units initial={[drafted]} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("tab", { name: /Repair estimate/ }));
+    expect(labelOf("unit2-repair_notes")).toHaveTextContent("Software draft");
+    expect(labelOf("unit2-tax_rate")).toHaveTextContent("Software draft");
+    fireEvent.click(screen.getByRole("tab", { name: /Photos/ }));
+    expect(screen.getByLabelText("Caption for photo 1")).toHaveAccessibleDescription("Software draft");
+    expect(screen.getByLabelText("Caption for photo 2")).not.toHaveAccessibleDescription();
+
+    fireEvent.change(screen.getByLabelText("Caption for photo 1"), { target: { value: "Serial plate, trailer." } });
+    expect(screen.getByLabelText("Caption for photo 1")).not.toHaveAccessibleDescription();
+    fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "5" } });
+    expect(labelOf("unit2-tax_rate")).not.toHaveTextContent("Software draft");
+    expect(labelOf("unit2-repair_notes")).toHaveTextContent("Software draft");
+    fireEvent.change(screen.getByLabelText(/Estimate notes/), { target: { value: "GST is the responsibility of the insured." } });
+    expect(labelOf("unit2-repair_notes")).not.toHaveTextContent("Software draft");
+    expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ tax_rate: 5, repair_notes: "GST is the responsibility of the insured.", photo_captions: ["Serial plate, trailer.", "Left side."] })]);
+  });
+
+  it("edits a unit's shop supplies and tax rates, blank as null", () => {
+    const onChange = vi.fn();
+    render(<Units initial={[{ id: "u3", unit_label: "Pup trailer" }]} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("tab", { name: /Repair estimate/ }));
+    expect(screen.queryByText("Software draft")).not.toBeInTheDocument();
+    expect(labelOf("unit2-taxes")).not.toHaveTextContent("Leave blank to use the rate.");
+    fireEvent.change(screen.getByLabelText(/Shop supplies \(% of labour\)/), { target: { value: "8" } });
+    expect(onChange).toHaveBeenLastCalledWith([{ id: "u3", unit_label: "Pup trailer", shop_supplies_rate: 8 }]);
+    fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "13" } });
+    expect(labelOf("unit2-taxes")).toHaveTextContent("Leave blank to use the rate.");
+    fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "" } });
+    expect(onChange).toHaveBeenLastCalledWith([{ id: "u3", unit_label: "Pup trailer", shop_supplies_rate: 8, tax_rate: null }]);
   });
 });

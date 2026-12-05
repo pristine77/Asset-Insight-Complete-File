@@ -2,13 +2,13 @@ import { useState } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import SalvageAssessmentEditor from "./SalvageAssessmentEditor";
-import type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence } from "@/lib/salvageAssessment";
+import type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence, SalvageLabourItem, SalvageRepairItem } from "@/lib/salvageAssessment";
 
 const emptyInputs: SalvageAssessmentInputs = {
   year: 2018, make: "Ford", model: "F-150", trim: "XLT", powertrain: null, vin: null, odometer: 100000,
   odometerUnit: "km", province: "ON", market: "Toronto", effectiveDate: "2026-09-08", lossType: "Collision",
   condition: "Front damage", damageDescription: "Front bumper damaged", documentedBrand: null, brandProvince: null, brandEvidenceRef: null,
-  currency: "CAD", repairItems: [], labourItems: [], charges: [], sellerCosts: { fees: null, transport: null, storage: null, disposal: null },
+  currency: "CAD", repairItems: [], labourItems: [], labourRate: null, charges: [], sellerCosts: { fees: null, transport: null, storage: null, disposal: null },
   suppliedComparables: [], suppliedReferences: [], overrides: { preLoss: null, asIs: null },
 };
 const conclusion = { amount: 12000, low: 10000, high: 14000, currency: "CAD" as const, priceBasis: "sold" as const,
@@ -90,6 +90,61 @@ describe("canonical Canadian salvage review editor", () => {
     fireEvent.change(screen.getByLabelText("Charge 1 description"), { target: { value: "Delivery" } });
     fireEvent.change(screen.getByLabelText("Charge 1 amount (CAD)"), { target: { value: "25" } });
     expect(changed.mock.lastCall?.[0].charges[0]).toMatchObject({ description: "Delivery", amount: 25 });
+  });
+
+  // Owner, 2026-12-05: the software estimates repair lines from the photos; the appraiser checks or edits them.
+  const softwareReason = "Software estimate from photo 3; check before relying on it.";
+  const softwarePart = (): SalvageRepairItem => ({ description: "Front bumper cover", quantity: 1, unitPrice: null, referenceIds: [], appraiserReason: softwareReason, estimate: "software" });
+  const softwareLabour = (): SalvageLabourItem => ({ description: "Replace front bumper", hours: 2.5, rate: null, referenceIds: [], appraiserReason: softwareReason, estimate: "software" });
+
+  it("tags lines the software estimated until the appraiser marks them checked", () => {
+    const saved = assessment();
+    saved.inputs.repairItems = [softwarePart(), { ...softwarePart(), description: "Grille", appraiserReason: "Seen on photo 4." }];
+    saved.inputs.labourItems = [softwareLabour(), { description: "Fit grille", hours: 1, rate: 110, referenceIds: [], appraiserReason: "Shop quote." }];
+    const changed = setup(saved);
+    expect(screen.getAllByText("Software estimate – check")).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Mark checked labour 2" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Mark checked part 1" }));
+    const part = changed.mock.lastCall?.[0].repairItems[0];
+    expect(part).not.toHaveProperty("estimate");
+    expect(part).toMatchObject({ description: "Front bumper cover", quantity: 1, appraiserReason: "Software estimate from photo 3; checked by the appraiser." });
+    expect(screen.queryByRole("button", { name: "Mark checked part 1" })).not.toBeInTheDocument();
+    // A reason without the software's wording is left as written.
+    fireEvent.click(screen.getByRole("button", { name: "Mark checked part 2" }));
+    expect(changed.mock.lastCall?.[0].repairItems[1]).toEqual({ description: "Grille", quantity: 1, unitPrice: null, referenceIds: [], appraiserReason: "Seen on photo 4." });
+    expect(changed.mock.lastCall?.[0].labourItems[0].estimate).toBe("software");
+    expect(screen.getAllByText("Software estimate – check")).toHaveLength(1);
+  });
+
+  it("takes a software-estimated line over when the appraiser edits its hours or price", () => {
+    const saved = assessment();
+    saved.inputs.repairItems = [softwarePart()];
+    saved.inputs.labourItems = [softwareLabour()];
+    const changed = setup(saved);
+    fireEvent.change(screen.getByLabelText("Labour 1 hours"), { target: { value: "3" } });
+    const labour = changed.mock.lastCall?.[0].labourItems[0];
+    expect(labour).not.toHaveProperty("estimate");
+    expect(labour).toMatchObject({ hours: 3, rate: null, appraiserReason: "Software estimate from photo 3; checked by the appraiser." });
+    expect(changed.mock.lastCall?.[0].repairItems[0].estimate).toBe("software");
+    fireEvent.change(screen.getByLabelText("Part 1 unit price (CAD)"), { target: { value: "480" } });
+    expect(changed.mock.lastCall?.[0].repairItems[0]).not.toHaveProperty("estimate");
+    expect(screen.queryByText("Software estimate – check")).not.toBeInTheDocument();
+  });
+
+  it("sets the report's labour rate for labour lines without their own rate", () => {
+    const saved = assessment();
+    saved.inputs.labourItems = [softwareLabour(), { description: "Fit grille", hours: 1, rate: 110, referenceIds: [], appraiserReason: "Shop quote." }];
+    const changed = setup(saved);
+    expect(screen.getByLabelText("Labour rate (CAD/hour)")).toHaveValue(null);
+    expect(screen.getByLabelText("Labour 1 hourly rate (CAD)")).not.toHaveAttribute("placeholder");
+    fireEvent.change(screen.getByLabelText("Labour rate (CAD/hour)"), { target: { value: "125" } });
+    expect(changed.mock.lastCall?.[0].labourRate).toBe(125);
+    expect(screen.getByLabelText("Labour 1 hourly rate (CAD)")).toHaveAttribute("placeholder", "125");
+    expect(screen.getByLabelText("Labour 2 hourly rate (CAD)")).not.toHaveAttribute("placeholder");
+    // The report's rate is not a check of the software's hours.
+    expect(changed.mock.lastCall?.[0].labourItems[0].estimate).toBe("software");
+    fireEvent.change(screen.getByLabelText("Labour rate (CAD/hour)"), { target: { value: "" } });
+    expect(changed.mock.lastCall?.[0].labourRate).toBeNull();
   });
 
   it("retains seller categories unknown and exposes independent documented overrides", () => {

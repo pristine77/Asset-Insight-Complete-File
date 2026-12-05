@@ -45,7 +45,12 @@ export const SALVAGE_REPORT_BRAND = { name: "MCD Appraisals", website: "mcdappra
  */
 export const SALVAGE_COVER_BRAND = {
   name: "McDougall Appraisals",
-  logoFile: "public/mcdougall-appraisals-logo.png",
+  // The logo with its white background removed (owner, 2026-12-05: "clean up
+  // the white around the logo"), and a white copy, red accents kept, that
+  // sits straight on the cover photo. Both are cut from
+  // mcdougall-appraisals-logo.png.
+  logoFile: "public/mcdougall-appraisals-logo-cutout.png",
+  logoOnPhotoFile: "public/mcdougall-appraisals-logo-white.png",
   branches: ["Regina", "Saskatoon", "Brandon", "Winnipeg", "Nisku", "Calgary", "Alvarado TX"],
 } as const;
 
@@ -58,6 +63,7 @@ export const SALVAGE_UNIT_FIELDS = [
   "recommended_reserve", "appraiser_reserve", "salvage_value", "imageUrls", "damage_marks", "cover_image_urls", "assessment", "assessment_inputs",
   "specialty_data", "aiExtractedDetails", "valuation", "comparableItems",
   "repair_notes", "betterment_rate", "photo_captions", "acv_worksheet", "labour_breakdown", "labour_rate_default",
+  "shop_supplies_rate", "tax_rate",
 ] as const;
 
 export interface Row { label: string; value: string }
@@ -69,6 +75,8 @@ export interface Row { label: string; value: string }
 export interface ItemizedLine {
   number: number; description: string; partNumber: string; quantity: string; price: number | null; total: number | null;
   betterment: number | null; hours: string; labour: number | null; misc: number | null;
+  /** The quantity or hours are still the software's estimate (salvageAssessment.ts). */
+  estimate: boolean;
 }
 export interface ItemizedView {
   lines: ItemizedLine[];
@@ -76,6 +84,8 @@ export interface ItemizedView {
   bettermentRateText: string;
   /** The hourly rate when every labour line uses the same one. */
   labourRate: number | null;
+  /** The footnote for lines marked as software estimates; "" when there are none. */
+  estimateNote: string;
 }
 /** The declining-balance Actual Cash Value worksheet (owner's samples, 2026-12-05). */
 export interface AcvWorksheetView {
@@ -189,6 +199,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     acvMethod: "Each component's replacement cost is multiplied by (1 minus its annual depreciation rate) raised to the power of the unit's age in years.",
     valuationBasis: "Valuation basis", rateSupport: "Depreciation rate support", inspectionPhotographs: "Inspection Photographs",
     comparableSales: "Comparable Sales", askingPrice: "Asking Price",
+    estimateNote: "* Quantity or hours estimated by the software from the photos; not yet confirmed by the appraiser.",
+    shopSuppliesOfLabour: "of labour",
   },
   fr: {
     title: "Rapport d'évaluation de récupération", report: "Rapport", reportSummary: "Sommaire du rapport", assignment: "Mandat",
@@ -215,6 +227,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     acvMethod: "Le coût de remplacement de chaque composant est multiplié par (1 moins son taux d'amortissement annuel) élevé à la puissance de l'âge de l'unité en années.",
     valuationBasis: "Base d'évaluation", rateSupport: "Justification des taux d'amortissement", inspectionPhotographs: "Photographies d'inspection",
     comparableSales: "Ventes comparables", askingPrice: "Prix demandé",
+    estimateNote: "* Quantité ou heures estimées par le logiciel à partir des photos; pas encore confirmées par l'évaluateur.",
+    shopSuppliesOfLabour: "de la main-d'œuvre",
   },
   es: {
     title: "Informe de tasación de salvamento", report: "Informe", reportSummary: "Resumen del informe", assignment: "Encargo",
@@ -241,6 +255,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     acvMethod: "El costo de reposición de cada componente se multiplica por (1 menos su tasa de depreciación anual) elevado a la antigüedad de la unidad en años.",
     valuationBasis: "Base de valoración", rateSupport: "Justificación de las tasas de depreciación", inspectionPhotographs: "Fotografías de inspección",
     comparableSales: "Ventas comparables", askingPrice: "Precio solicitado",
+    estimateNote: "* Cantidad u horas estimadas por el software a partir de las fotos; aún no confirmadas por el tasador.",
+    shopSuppliesOfLabour: "de la mano de obra",
   },
 };
 
@@ -291,7 +307,10 @@ export function salvageCoverIndexes(unit: any): number[] {
 }
 
 const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
-const percentText = (rate: number) => `${Number.isInteger(rate) ? rate : rate.toFixed(2).replace(/0$/, "")}%`;
+/** A percentage from 0 to 100, or null. */
+const percentOf = (value: unknown): number | null => { const rate = money(value); return rate !== null && rate >= 0 && rate <= 100 ? rate : null; };
+// Up to three decimals: Quebec's combined repair tax is 14.975%.
+const percentText = (rate: number) => `${Number.isInteger(rate) ? rate : String(Number(rate.toFixed(3)))}%`;
 
 /**
  * The declining-balance worksheet: each component's replacement cost times
@@ -327,23 +346,26 @@ export function buildSalvageAcvWorksheet(raw: unknown): AcvWorksheetView | null 
  * the parts and labour typed in the preview. Betterment applies the unit's
  * rate to each part. Null when the unit has no lines.
  */
-function buildItemized(unit: Json, researched: boolean, repairs: Json, bettermentRate: number | null): ItemizedView | null {
+function buildItemized(unit: Json, researched: boolean, repairs: Json, bettermentRate: number | null, L: Record<string, string>): ItemizedView | null {
+  const estimated = (line: any) => line?.estimate === "software";
   const parts = (researched
-    ? list(repairs.parts).map((p: any) => ({ description: text(p.description), partNumber: first(p.partNumber, p.part_number, p.sku), quantity: money(p.quantity), price: money(p.unitPrice), total: money(p.total) }))
-    : list(unit.repair_items).map((p: any) => ({ description: text(p.name), partNumber: first(p.sku, p.part_number), quantity: money(p.quantity), price: money(p.unit_price), total: money(p.line_total) })))
+    ? list(repairs.parts).map((p: any) => ({ description: text(p.description), partNumber: first(p.partNumber, p.part_number, p.sku), quantity: money(p.quantity), price: money(p.unitPrice), total: money(p.total), estimate: estimated(p) }))
+    : list(unit.repair_items).map((p: any) => ({ description: text(p.name), partNumber: first(p.sku, p.part_number), quantity: money(p.quantity), price: money(p.unit_price), total: money(p.line_total), estimate: estimated(p) })))
     .filter((p) => p.description || p.total);
   const labour = (researched
-    ? list(repairs.labour).map((l: any) => ({ description: text(l.description), hours: money(l.hours), rate: money(l.rate), total: money(l.total) }))
-    : list(unit.labour_breakdown).map((l: any) => ({ description: text(l.task), hours: money(l.hours), rate: money(l.rate_per_hour), total: money(l.line_total) })))
+    ? list(repairs.labour).map((l: any) => ({ description: text(l.description), hours: money(l.hours), rate: money(l.rate), total: money(l.total), estimate: estimated(l) }))
+    : list(unit.labour_breakdown).map((l: any) => ({ description: text(l.task), hours: money(l.hours), rate: money(l.rate_per_hour), total: money(l.line_total), estimate: estimated(l) })))
     .filter((l) => l.description || l.total);
   const charges = (researched ? list(repairs.charges).map((c: any) => ({ description: text(c.description), amount: money(c.amount) })) : [])
     .filter((c) => c.description || c.amount);
   if (!parts.length && !labour.length && !charges.length) return null;
-  const blank = { partNumber: "", quantity: "", price: null, total: null, betterment: null, hours: "", labour: null, misc: null };
+  const blank = { partNumber: "", quantity: "", price: null, total: null, betterment: null, hours: "", labour: null, misc: null, estimate: false };
+  // A software estimate the appraiser has not yet edited or checked is marked "*" (owner, 2026-12-05).
+  const described = (description: string, estimate: boolean) => `${description || "—"}${estimate ? " *" : ""}`;
   const lines: ItemizedLine[] = [
-    ...parts.map((p) => ({ ...blank, description: p.description || "—", partNumber: p.partNumber, quantity: p.quantity === null ? "" : String(p.quantity),
+    ...parts.map((p) => ({ ...blank, description: described(p.description, p.estimate), estimate: p.estimate, partNumber: p.partNumber, quantity: p.quantity === null ? "" : String(p.quantity),
       price: p.price, total: p.total, betterment: bettermentRate !== null && p.total !== null ? round2(p.total * bettermentRate / 100) : null })),
-    ...labour.map((l) => ({ ...blank, description: l.description || "—", hours: l.hours === null ? "" : String(l.hours), labour: l.total })),
+    ...labour.map((l) => ({ ...blank, description: described(l.description, l.estimate), estimate: l.estimate, hours: l.hours === null ? "" : String(l.hours), labour: l.total })),
     ...charges.map((c) => ({ ...blank, description: c.description || "—", misc: c.amount })),
   ].map((line, index) => ({ ...line, number: index + 1 }));
   const rates = [...new Set(labour.map((l) => l.rate).filter((rate): rate is number => rate !== null && rate > 0))];
@@ -355,6 +377,7 @@ function buildItemized(unit: Json, researched: boolean, repairs: Json, bettermen
     showMisc: charges.length > 0,
     bettermentRateText: bettermentRate === null ? "" : percentText(bettermentRate),
     labourRate: rates.length === 1 ? rates[0] : null,
+    estimateNote: lines.some((line) => line.estimate) ? L.estimateNote : "",
   };
 }
 
@@ -414,12 +437,24 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   // appraiser typed still wins.
   const rate = money(unit.betterment_rate);
   const bettermentRate = rate !== null && rate >= 0 && rate <= 100 ? rate : null;
-  const itemized = buildItemized(unit, researched, repairs, bettermentRate);
+  const itemized = buildItemized(unit, researched, repairs, bettermentRate, L);
   const lineBetterment = itemized?.showBetterment ? sum(itemized.lines.map((line) => line.betterment)) : null;
   const betterment = money(summary.betterment) ?? lineBetterment ?? typed("betterment", "less_betterment");
-  const shop = typed("shop_supplies", "shop_supplies");
+  // Shop supplies and taxes the appraiser did not type come from the unit's rates
+  // (owner, 2026-12-05): shop supplies as a share of labour, taxes on the repair
+  // (the tax rate is drafted from the province). A typed amount always wins.
+  const shopRate = percentOf(unit.shop_supplies_rate), taxRate = percentOf(unit.tax_rate);
+  // An older report stores a blank amount as 0 (salvageReportData.ts), so there a zero gives way to a rate.
+  const typedUnlessRate = (key: string, rate: number | null) => {
+    const amount = typed(key, key);
+    return amount === 0 && rate !== null && money(summary[key]) === null ? null : amount;
+  };
+  const typedShop = typedUnlessRate("shop_supplies", shopRate);
+  const shop = typedShop ?? (shopRate !== null && labour !== null ? round2(labour * shopRate / 100) : null);
   const misc = sum([typed("miscellaneous", "miscellaneous"), charges]);
-  const taxes = typed("taxes", "taxes");
+  const typedTaxes = typedUnlessRate("taxes", taxRate);
+  const taxable = sum([parts, betterment === null ? null : -Math.abs(betterment), labour, shop, misc]);
+  const taxes = typedTaxes ?? (taxRate !== null && taxable !== null ? round2(Math.max(0, taxable) * taxRate / 100) : null);
   const repairTotal = sum([parts, betterment === null ? null : -Math.abs(betterment), labour, shop, misc, taxes]);
   const incompleteRepair = researched && repairs.status !== "complete";
   const appendix = appendixLetter(unit.repair_estimate_appendix);
@@ -427,9 +462,9 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
     { label: "Parts", amount: parts },
     { label: "Less Betterment", amount: betterment === null ? null : Math.abs(betterment), kind: "minus" as const },
     { label: "Labour", amount: labour },
-    { label: "Shop Supplies", amount: shop },
+    { label: typedShop === null && shop !== null ? `Shop Supplies (${percentText(shopRate!)} ${L.shopSuppliesOfLabour})` : "Shop Supplies", amount: shop },
     { label: "Miscellaneous", amount: misc },
-    { label: "Taxes", amount: taxes },
+    { label: typedTaxes === null && taxes !== null ? `Taxes (${percentText(taxRate!)})` : "Taxes", amount: taxes },
     { label: incompleteRepair ? "KNOWN SUBTOTAL" : L.total.toUpperCase(), amount: repairTotal, kind: "total" as const },
   ].map((line) => (line.amount === null ? { ...line, text: "—" } : line));
   const repairNote = [

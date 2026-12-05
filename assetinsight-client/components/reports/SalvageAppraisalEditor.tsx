@@ -1,15 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ExternalLink, FileText, ImageIcon, Plus, Trash2, Upload } from "lucide-react";
 import {
   SalvageService, SALVAGE_LOSS_STATUSES, SALVAGE_MAX_ADDITIONAL_UNITS,
   type SalvageAppendix, type SalvageDamageMark, type SalvageReport, type SalvageUnit,
 } from "@/services/salvage";
 import { salvageSystemText } from "@/lib/salvagePresentation";
+import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
 import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal";
 import { marksWithLoops, photoLoops } from "./SalvageDamageLoops";
-import { AcvWorksheetEditor, PhotoCaptionGrid, PreviewCard, PreviewTabs, formatMoney, object, scalar, unitFigures, type Json } from "./SalvagePreviewParts";
+import {
+  AcvWorksheetEditor, PhotoCaptionGrid, PreviewCard, PreviewTabs, SoftwareDraftTag, formatMoney, object, percent, scalar, unitFigures, type Json,
+} from "./SalvagePreviewParts";
 import styles from "./SalvagePreviewWorkspace.module.css";
 import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 
@@ -33,19 +36,24 @@ const errorMessage = (error: unknown, fallback: string) => {
   return salvageSystemText(value?.response?.data?.message || value?.message, fallback);
 };
 
-export function Text({ id, label, value, onChange, disabled, wide, area, placeholder, required, maxLength }: {
+export function Text({ id, label, value, onChange, disabled, wide, area, placeholder, required, maxLength, tag }: {
   id: string; label: string; value: unknown; onChange: (value: string) => void; disabled: boolean; wide?: boolean; area?: boolean; placeholder?: string;
   /** A box the report needs (owner, 2026-12-05): red mark; Save names it when empty. */
   required?: boolean; maxLength?: number;
+  /** Shown beside the label, e.g. the Software draft tag. */
+  tag?: ReactNode;
 }) {
   const aria = required ? { "aria-required": true } : {};
-  return <label htmlFor={id} className={`${styles.field} ${wide ? styles.wide : ""}`}><span className={required ? styles.requiredMark : undefined}>{label}</span>
+  const name = <span className={required ? styles.requiredMark : undefined}>{label}</span>;
+  return <label htmlFor={id} className={`${styles.field} ${wide ? styles.wide : ""}`}>{tag ? <span className={styles.labelLine}>{name}{tag}</span> : name}
     {area ? <textarea id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} {...aria} />
       : <input id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} {...aria} />}
   </label>;
 }
-export function Money({ id, label, value, onChange, disabled, hint, max }: { id: string; label: string; value: unknown; onChange: (value: number | null) => void; disabled: boolean; hint?: string; max?: number }) {
-  return <label htmlFor={id} className={styles.field}>{label}
+export function Money({ id, label, value, onChange, disabled, hint, max, tag }: {
+  id: string; label: string; value: unknown; onChange: (value: number | null) => void; disabled: boolean; hint?: string; max?: number; tag?: ReactNode;
+}) {
+  return <label htmlFor={id} className={styles.field}>{tag ? <span className={styles.labelLine}>{label}{tag}</span> : label}
     <input id={id} type="number" min={0} max={max} step="any" value={value === null || value === undefined ? "" : scalar(value)} disabled={disabled}
       onChange={(e) => onChange(numberOrNull(e.target.value))} />
     {hint ? <span className={styles.hint}>{hint}</span> : null}
@@ -102,6 +110,10 @@ export function UnitRepairFields({ prefix, unit, change, disabled, appendices, r
 }) {
   const summary = object(unit.repair_summary);
   const setSummary = (key: string, value: number | null) => change("repair_summary", { ...summary, [key]: value });
+  // What the software drafted for this unit (unit 1's are the report's own).
+  const drafted = (field: "repair_notes" | "tax_rate") => (isSoftwareDraft(field, unit[field], unit.software_drafts) ? <SoftwareDraftTag /> : undefined);
+  // A typed amount, even 0, wins over its rate; a blank one uses the rate.
+  const rateHint = (rate: unknown) => (percent(rate) !== null ? "Leave blank to use the rate." : undefined);
   return <>
     {repair === "all" ? <>
       <Money id={`${prefix}parts`} label="Parts" value={summary.parts} onChange={(v) => setSummary("parts", v)} disabled={disabled} />
@@ -112,14 +124,19 @@ export function UnitRepairFields({ prefix, unit, change, disabled, appendices, r
     {repair !== "none" ? <>
       <Money id={`${prefix}betterment`} label="Less betterment" value={summary.betterment} onChange={(v) => setSummary("betterment", v)} disabled={disabled}
         hint={showRate ? "An amount here wins over the %." : undefined} />
-      <Money id={`${prefix}shop_supplies`} label="Shop supplies" value={summary.shop_supplies} onChange={(v) => setSummary("shop_supplies", v)} disabled={disabled} />
+      <Money id={`${prefix}shop_supplies_rate`} label="Shop supplies (% of labour)" value={unit.shop_supplies_rate} max={100}
+        onChange={(v) => change("shop_supplies_rate", v)} disabled={disabled} hint="Used when no shop supplies amount is typed." />
+      <Money id={`${prefix}shop_supplies`} label="Shop supplies" value={summary.shop_supplies} onChange={(v) => setSummary("shop_supplies", v)} disabled={disabled}
+        hint={rateHint(unit.shop_supplies_rate)} />
       <Money id={`${prefix}miscellaneous`} label="Miscellaneous" value={summary.miscellaneous} onChange={(v) => setSummary("miscellaneous", v)} disabled={disabled} />
-      <Money id={`${prefix}taxes`} label="Taxes" value={summary.taxes} onChange={(v) => setSummary("taxes", v)} disabled={disabled} />
+      <Money id={`${prefix}tax_rate`} label="Tax rate (%)" value={unit.tax_rate} max={100} tag={drafted("tax_rate")}
+        onChange={(v) => change("tax_rate", v)} disabled={disabled} hint="Drafted from the province; used when no tax amount is typed." />
+      <Money id={`${prefix}taxes`} label="Taxes" value={summary.taxes} onChange={(v) => setSummary("taxes", v)} disabled={disabled} hint={rateHint(unit.tax_rate)} />
     </> : null}
     <Choice id={`${prefix}repair_estimate_appendix`} label="Full repair estimate in" value={unit.repair_estimate_appendix} options={appendixOptions(appendices)}
       onChange={(v) => change("repair_estimate_appendix", v)} disabled={disabled || !appendices.length} blank={appendices.length ? "Not attached" : "No appendices yet"} />
     <Text id={`${prefix}repair_notes`} label="Estimate notes" value={unit.repair_notes} onChange={(v) => change("repair_notes", v)} disabled={disabled} wide area maxLength={4000}
-      placeholder="GST is the responsibility of the insured. PST is not applicable." />
+      placeholder="GST is the responsibility of the insured. PST is not applicable." tag={drafted("repair_notes")} />
   </>;
 }
 
@@ -214,7 +231,7 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices, num
               </> },
               { key: "photos", label: "Photos", count: photos.length, content: <>
                 <p className={`${styles.muted} mb-3`}>Captions print under each photo. Choose a photo to mark or change its damage loops.</p>
-                <PhotoCaptionGrid id={`${prefix}photos`} photos={photos} captions={unit.photo_captions} onCaption={(v) => change("photo_captions", v)} marks={marks} disabled={disabled}
+                <PhotoCaptionGrid id={`${prefix}photos`} photos={photos} captions={unit.photo_captions} onCaption={(v) => change("photo_captions", v)} marks={marks} disabled={disabled} drafts={unit.software_drafts}
                   openLabel={(photo) => `Mark damage on unit ${number} photo ${photo + 1}`} onOpen={(photo) => { if (!disabled) setMarking({ unit: index, photo }); }} altPrefix={`Unit ${number} photo`} />
                 <label className="mt-3 inline-flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={unit.research === true} disabled={disabled || !photos.length} onChange={(e) => change("research", e.target.checked)} />

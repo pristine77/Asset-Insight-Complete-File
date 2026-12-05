@@ -3,6 +3,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Calculator, ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-react";
 import { salvageAcvWorksheetTotals, type SalvageAcvComponent, type SalvageAcvWorksheet, type SalvageDamageMark } from "@/services/salvage";
+import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
 import { photoLoops } from "./SalvageDamageLoops";
 import styles from "./SalvagePreviewWorkspace.module.css";
 
@@ -43,12 +44,22 @@ export const lineTotal = (item: Json, labour: boolean, defaultRate: unknown) => 
   const rate = amount(item[labour ? "rate_per_hour" : "unit_price"]) ?? (labour ? amount(defaultRate) ?? 0 : undefined);
   return quantity !== undefined && rate !== undefined ? round(quantity * rate) : amount(item.line_total) ?? 0;
 };
-const percent = (value: unknown) => {
+/** A percentage from 0 to 100, or null. */
+export const percent = (value: unknown) => {
   const rate = money(value);
   return rate !== null && rate >= 0 && rate <= 100 ? rate : null;
 };
 
-/** Unit 1's typed estimate as the report totals it: a typed betterment wins over the rate. */
+/** A quiet mark on a section the software drafted; it goes once the appraiser edits the section. */
+export function SoftwareDraftTag({ id, label = "Software draft", className }: { id?: string; label?: string; className?: string }) {
+  return <span id={id} className={`${styles.draftTag}${className ? ` ${className}` : ""}`}>{label}</span>;
+}
+
+/**
+ * Unit 1's typed estimate as the report totals it: a typed betterment wins
+ * over the rate. Shop supplies and taxes typed here are kept as 0 when left
+ * blank, so a 0 gives way to the shop supplies and tax rates.
+ */
 export function repairTotals(draft: Json) {
   const estimate = object(draft.repair_estimate);
   const parts = rows(draft.repair_items);
@@ -59,8 +70,19 @@ export function repairTotals(draft: Json) {
   const rate = percent(draft.betterment_rate);
   const lineBetterment = rate !== null && parts.length ? round(parts.reduce((sum, item) => sum + round(lineTotal(item, false, 0) * rate / 100), 0)) : null;
   const betterment = amount(object(draft.repair_summary).betterment) ?? lineBetterment ?? amount(estimate.less_betterment) ?? 0;
-  const extras = (amount(estimate.shop_supplies) ?? 0) + (amount(estimate.miscellaneous) ?? 0) + (amount(estimate.taxes) ?? 0);
-  return { partsTotal, labourTotal, rate, lineBetterment, betterment, total: round(partsTotal + labourTotal + extras - betterment) };
+  const typed = (key: string) => amount(estimate[key]) || null;
+  const shopRate = percent(draft.shop_supplies_rate);
+  const taxRate = percent(draft.tax_rate);
+  const typedShop = typed("shop_supplies");
+  const shop = typedShop ?? (shopRate !== null ? round(labourTotal * shopRate / 100) : 0);
+  const miscellaneous = amount(estimate.miscellaneous) ?? 0;
+  const typedTaxes = typed("taxes");
+  const taxes = typedTaxes ?? (taxRate !== null ? round(Math.max(0, partsTotal - betterment + labourTotal + shop + miscellaneous) * taxRate / 100) : 0);
+  return {
+    partsTotal, labourTotal, rate, lineBetterment, betterment, shop, shopRate, taxes, taxRate,
+    shopFromRate: typedShop === null && shopRate !== null, taxesFromRate: typedTaxes === null && taxRate !== null,
+    total: round(partsTotal + labourTotal + shop + miscellaneous + taxes - betterment),
+  };
 }
 
 /** A unit's value, reserve and salvage value as the report's summary adds them up. */
@@ -189,6 +211,17 @@ export function RepairEstimateEditor({ draft, update, disabled, currency }: { dr
         onChange={(event) => setRow(listKey, list, index, name, type === "number" ? numberChange(event.target.value) : event.target.value)} /></label>)}</div></td></tr> : null;
   const toggle = (key: string, label: string) => <button type="button" className={styles.iconButton} aria-expanded={more === key} aria-label={label} onClick={() => setMore(more === key ? null : key)}>
     {more === key ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}</button>;
+  // Shop supplies and tax as percentages (owner, 2026-12-05): used when no amount is typed.
+  const rateRow = (key: "shop_supplies_rate" | "tax_rate", label: string, hint: string, drafted = false) => {
+    const id = `salvage-${key}`;
+    return <div className={styles.totalRow}>
+      <label htmlFor={id}><span className={styles.labelLine}>{label}{drafted ? <SoftwareDraftTag /> : null}</span><small>{hint}</small></label>
+      <input id={id} type="number" min={0} max={100} step="any" value={draft[key] === null || draft[key] === undefined ? "" : scalar(draft[key])}
+        disabled={disabled} onChange={(event) => update(key, numberOrNull(event.target.value))} />
+    </div>;
+  };
+  const fromRate = (rate: number | null, computed: number, used: boolean) => rate === null ? undefined
+    : `Leave at 0 to use the rate${used ? `: ${rate}% = ${formatMoney(computed, currency)}` : ""}`;
 
   return <div className={styles.estimate}>
     <div className={styles.estimateLines}>
@@ -242,9 +275,11 @@ export function RepairEstimateEditor({ draft, update, disabled, currency }: { dr
         ? total("salvage-estimate-betterment", "Less betterment", totals.betterment, undefined, `${totals.rate}% of each part`)
         : total("salvage-estimate-less_betterment", "Less betterment", totals.betterment, (raw) => setEstimate("less_betterment", raw === "" ? "" : Number(raw)))}
       {total("salvage-estimate-labour", "Labour total", totals.labourTotal, labourItemized ? undefined : (raw) => setEstimate("labour", raw === "" ? "" : Number(raw)))}
-      {total("salvage-estimate-shop_supplies", "Shop supplies", 0, (raw) => setEstimate("shop_supplies", raw === "" ? "" : Number(raw)))}
+      {rateRow("shop_supplies_rate", "Shop supplies (% of labour)", "Used when no shop supplies amount is typed.")}
+      {total("salvage-estimate-shop_supplies", "Shop supplies", 0, (raw) => setEstimate("shop_supplies", raw === "" ? "" : Number(raw)), fromRate(totals.shopRate, totals.shop, totals.shopFromRate))}
       {total("salvage-estimate-miscellaneous", "Miscellaneous", 0, (raw) => setEstimate("miscellaneous", raw === "" ? "" : Number(raw)))}
-      {total("salvage-estimate-taxes", "Taxes", 0, (raw) => setEstimate("taxes", raw === "" ? "" : Number(raw)))}
+      {rateRow("tax_rate", "Tax rate (%)", "Drafted from the province; used when no tax amount is typed.", isSoftwareDraft("tax_rate", draft.tax_rate, draft.software_drafts))}
+      {total("salvage-estimate-taxes", "Taxes", 0, (raw) => setEstimate("taxes", raw === "" ? "" : Number(raw)), fromRate(totals.taxRate, totals.taxes, totals.taxesFromRate))}
       <div className={`${styles.totalRow} ${styles.grandTotal}`}><label htmlFor="salvage-estimate-total">Total repair estimate</label>
         <input id="salvage-estimate-total" type="text" readOnly tabIndex={-1} className={styles.computed} value={formatMoney(totals.total, currency)} /></div>
       <p className={styles.totalsNote}>Line totals are quantity × price and hours × rate. The server confirms every total on save.{scalar(draft.estimate_warning) ? ` ${scalar(draft.estimate_warning)}` : ""}</p>
@@ -304,9 +339,11 @@ export function AcvWorksheetEditor({ id, value, onChange, disabled, currency, on
 }
 
 /** Photos with their report captions ("Photo 1. Identification plate."), in photo order. */
-export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disabled, openLabel, onOpen, altPrefix }: {
+export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disabled, openLabel, onOpen, altPrefix, drafts }: {
   id: string; photos: string[]; captions: unknown; onCaption: (captions: string[]) => void; marks: SalvageDamageMark[]; disabled: boolean;
   openLabel: (index: number) => string; onOpen: (index: number) => void; altPrefix: string;
+  /** The unit's software_drafts: a caption still as the software drafted it is tagged. */
+  drafts?: unknown;
 }) {
   const list = Array.isArray(captions) ? captions.map(scalar) : [];
   const set = (index: number, text: string) => {
@@ -317,6 +354,8 @@ export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disab
   if (!photos.length) return <p className={styles.muted}>No photos.</p>;
   return <div className={styles.photoGrid}>{photos.map((url, index) => {
     const loops = photoLoops(marks, index);
+    const drafted = isSoftwareDraft("photo_captions", list, drafts, index);
+    const tagId = `${id}-caption-${index}-draft`;
     return <figure key={`${url}-${index}`} className={styles.photoCard}>
       <button type="button" className={styles.photoButton} aria-label={openLabel(index)} onClick={() => onOpen(index)}>
         <img src={url} alt={`${altPrefix} ${index + 1}`} loading="lazy" />
@@ -324,7 +363,9 @@ export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disab
         {loops.length ? <span className={styles.photoDamage}>{loops.length} damage {loops.length === 1 ? "area" : "areas"}</span> : null}
       </button>
       <figcaption><label className="sr-only" htmlFor={`${id}-caption-${index}`}>Caption for photo {index + 1}</label>
-        <input id={`${id}-caption-${index}`} value={list[index] || ""} maxLength={300} placeholder="Add a caption" disabled={disabled} onChange={(event) => set(index, event.target.value)} /></figcaption>
+        {drafted ? <SoftwareDraftTag id={tagId} className={styles.captionTag} /> : null}
+        <input id={`${id}-caption-${index}`} value={list[index] || ""} maxLength={300} placeholder="Add a caption" disabled={disabled} aria-describedby={drafted ? tagId : undefined}
+          onChange={(event) => set(index, event.target.value)} /></figcaption>
     </figure>;
   })}</div>;
 }

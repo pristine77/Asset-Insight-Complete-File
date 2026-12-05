@@ -19,7 +19,9 @@ import NetInfo from '@react-native-community/netinfo';
 import { useAppTheme, type AppThemeColors } from '../context/ThemeContext';
 import salvageService, {
   isSalvageGenerating,
+  isSoftwareDraft,
   salvageSubmissionAction,
+  type SalvageDraftField,
   type SalvageReport,
   type SalvageSnapshot,
 } from '../services/salvageService';
@@ -88,6 +90,8 @@ const sections = [
       'recommended_reserve',
       'labour_rate_default',
       'betterment_rate',
+      'shop_supplies_rate',
+      'tax_rate',
       'repair_notes',
       'replacement_cost_references',
       'procurement_notes',
@@ -101,10 +105,22 @@ const sections = [
 const LABELS: Record<string, string> = {
   inspection_date: 'Date of Inspection (YYYY-MM-DD)',
   betterment_rate: 'Betterment on Parts (%)',
+  shop_supplies_rate: 'Shop Supplies (% of Labour)',
+  tax_rate: 'Repair Tax Rate (%)',
   repair_notes: 'Estimate Notes',
 };
 const label = (key: string) =>
   LABELS[key] || key.replace(/_/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+const HELP: Record<string, string> = {
+  shop_supplies_rate: 'Used when no shop supplies amount is typed.',
+  tax_rate: 'Drafted from the province; used when no tax amount is typed.',
+};
+// Percentages the appraiser sets, even when research sets the amounts.
+const RATE_FIELDS = new Set(['betterment_rate', 'shop_supplies_rate', 'tax_rate']);
+// Boxes the software may draft from the photos; each is tagged while it still holds the draft.
+const DRAFT_FIELDS: readonly SalvageDraftField[] = ['appraiser_comments', 'repair_notes', 'tax_rate'];
+const draftField = (key: string): SalvageDraftField | undefined => DRAFT_FIELDS.find((field) => field === key);
+const rateSet = (value: unknown) => text(value).trim() !== '';
 /*
   The boxes the server needs to save and print the report (owner, 2026-12-05:
   "any text box needed to prepare a report with no error is mandatory"). They
@@ -127,6 +143,8 @@ const numericFields = new Set([
   'recommended_reserve',
   'labour_rate_default',
   'betterment_rate',
+  'shop_supplies_rate',
+  'tax_rate',
   'shop_supplies',
   'miscellaneous',
   'taxes',
@@ -438,15 +456,37 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
   const assessment = isSalvageAssessmentV2(data.assessment) ? data.assessment : null;
   const photos: string[] = report?.imageUrls || data.imageUrls || [];
   const captions: unknown[] = Array.isArray(data.photo_captions) ? data.photo_captions : [];
-  const field =(key: string, value: unknown, change: (value: string) => void, prefix = '') => {
+  // Sections the software drafted from the photos stay tagged until the appraiser edits them.
+  const fieldIsDraft = (key: string, value: unknown) => {
+    const name = draftField(key);
+    return !!name && isSoftwareDraft(name, value, data.software_drafts);
+  };
+  const captionIsDraft = (index: number) => isSoftwareDraft('photo_captions', captions[index], data.software_drafts, index);
+  const estimateLines = assessment ? [
+    ...(data.assessment_inputs?.repairItems || assessment.inputs.repairItems || []),
+    ...(data.assessment_inputs?.labourItems || assessment.inputs.labourItems || []),
+  ] : [];
+  const draftsRemain =
+    DRAFT_FIELDS.some((key) => fieldIsDraft(key, data[key])) ||
+    photos.some((_, index) => captionIsDraft(index)) ||
+    estimateLines.some((row) => row?.estimate === 'software');
+  const draftTag = (name: string, alone = false) => (
+    <Text style={[styles.draftTag, alone && styles.draftTagAlone]} accessibilityLabel={`${name}: software draft`}>
+      Software draft
+    </Text>
+  );
+  const field = (key: string, value: unknown, change: (value: string) => void, prefix = '', hint = prefix ? '' : HELP[key] || '') => {
     const required = !prefix && REQUIRED_KEYS.has(key);
     const missing = required && showMissing && blankRequired(data, key);
     return (
     <View key={key} style={styles.field}>
-      <Text style={styles.label}>
-        {label(key)}
-        {required ? <Text style={styles.requiredMark}> *</Text> : null}
-      </Text>
+      <View style={styles.labelRow}>
+        <Text style={styles.label}>
+          {label(key)}
+          {required ? <Text style={styles.requiredMark}> *</Text> : null}
+        </Text>
+        {!prefix && fieldIsDraft(key, value) ? draftTag(label(key)) : null}
+      </View>
       <TextInput
         accessibilityLabel={`${prefix}${label(key)}`}
         accessibilityHint={required ? 'Required' : undefined}
@@ -461,6 +501,7 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
         multiline={!numericFields.has(key) && typeof value !== 'number'}
       />
       {missing ? <Text style={styles.requiredNote}>Required</Text> : null}
+      {hint ? <Text style={styles.hint}>{hint}</Text> : null}
     </View>
     );
   };
@@ -600,6 +641,13 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                           ? 'Read-only assigned review. Return to Assigned Approvals to approve or request changes.'
                           : 'Review the saved estimate before submitting. Saving recalculates repair totals; no photos are re-uploaded. Recorded evidence and source images are preserved.'}
                       </Text>
+                      {!readOnly && draftsRemain && (
+                        <View style={styles.draftNote}>
+                          <Text style={styles.muted}>
+                            {`Sections marked Software draft were written by the software from the photos. Check or edit them, then ${salvageSubmissionAction(report) === 'resubmit' ? 'Save & resubmit' : 'Save & submit'}.`}
+                          </Text>
+                        </View>
+                      )}
                       {!readOnly && <TouchableOpacity accessibilityRole="button" disabled={!editable || dirty} onPress={confirmResearch} style={styles.smallButton}>
                         <Text style={styles.link}>Research again</Text>
                       </TouchableOpacity>}
@@ -612,24 +660,31 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                       {assessment && <SalvageAssessmentEditor assessment={assessment}
                         inputs={data.assessment_inputs || assessment.inputs} disabled={!editable}
                         onChange={(inputs) => update('assessment_inputs', inputs)} photos={report.imageUrls || data.imageUrls || []} />}
-                      {sections.filter(([title]) => !assessment || title !== 'Vehicle & condition').map(([title, keys]) => (
+                      {sections.map(([title, keys]) => {
+                        // Research sets the vehicle details and amounts; the appraiser's comments and the rates stay the appraiser's.
+                        const shown = keys.filter((key) => !assessment || (title === 'Vehicle & condition'
+                          ? key === 'appraiser_comments'
+                          : (!numericFields.has(key) || RATE_FIELDS.has(key)) && key !== 'currency'));
+                        return (
                         <View key={title} style={styles.panel}>
                           <TouchableOpacity
                             style={styles.sectionButton}
                             onPress={() => setOpenSection(openSection === title ? '' : title)}
                             accessibilityRole="button"
                             accessibilityState={{ expanded: openSection === title }}>
-                            <Text style={styles.heading}>{title}</Text>
+                            <View style={styles.headingRow}>
+                              <Text style={styles.heading}>{title}</Text>
+                              {shown.some((key) => fieldIsDraft(key, data[key])) ? draftTag(title) : null}
+                            </View>
                             <Text style={styles.link}>{openSection === title ? '−' : '+'}</Text>
                           </TouchableOpacity>
-                          {openSection === title &&
-                            // Research sets the amounts; the betterment rate stays the appraiser's.
-                            keys.filter((key) => !assessment || ((!numericFields.has(key) || key === 'betterment_rate') && key !== 'currency')).map((key) => field(key, data[key], (value) => update(key, value)))}
+                          {openSection === title && shown.map((key) => field(key, data[key], (value) => update(key, value)))}
                           {openSection === title && title === 'Values & repair notes' && Array.isArray(data.acv_worksheet?.components) && data.acv_worksheet.components.length > 0 && (
                             <Text style={styles.muted}>This report has an Actual Cash Value worksheet. Edit it in the report preview on the website.</Text>
                           )}
                         </View>
-                      ))}
+                        );
+                      })}
                       {photos.length > 0 && (
                         <View style={styles.panel}>
                           <TouchableOpacity
@@ -637,23 +692,29 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                             onPress={() => setOpenSection(openSection === 'photo_captions' ? '' : 'photo_captions')}
                             accessibilityRole="button"
                             accessibilityState={{ expanded: openSection === 'photo_captions' }}>
-                            <Text style={styles.heading}>Photo captions</Text>
+                            <View style={styles.headingRow}>
+                              <Text style={styles.heading}>Photo captions</Text>
+                              {photos.some((_, index) => captionIsDraft(index)) ? draftTag('Photo captions') : null}
+                            </View>
                             <Text style={styles.link}>{openSection === 'photo_captions' ? '−' : '+'}</Text>
                           </TouchableOpacity>
                           {/* Each photo's caption prints under it in the report (owner's samples, 2026-12-05). */}
                           {openSection === 'photo_captions' && photos.map((uri, index) => (
                             <View key={`${uri}-${index}`} style={styles.captionRow}>
                               <Image source={{ uri }} style={styles.captionPhoto} accessibilityLabel={`Photo ${index + 1}`} />
-                              <TextInput
-                                accessibilityLabel={`Caption for photo ${index + 1}`}
-                                placeholder={`Photo ${index + 1} caption`}
-                                placeholderTextColor={colors.textMuted}
-                                style={[styles.input, styles.captionInput]}
-                                value={text(captions[index])}
-                                maxLength={300}
-                                editable={editable}
-                                onChangeText={(value) => update('photo_captions', photos.map((_, i) => (i === index ? value : text(captions[i]))))}
-                              />
+                              <View style={styles.captionInput}>
+                                {captionIsDraft(index) ? draftTag(`Caption for photo ${index + 1}`, true) : null}
+                                <TextInput
+                                  accessibilityLabel={`Caption for photo ${index + 1}`}
+                                  placeholder={`Photo ${index + 1} caption`}
+                                  placeholderTextColor={colors.textMuted}
+                                  style={styles.input}
+                                  value={text(captions[index])}
+                                  maxLength={300}
+                                  editable={editable}
+                                  onChangeText={(value) => update('photo_captions', photos.map((_, i) => (i === index ? value : text(captions[i]))))}
+                                />
+                              </View>
                             </View>
                           ))}
                         </View>
@@ -670,7 +731,10 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                           </TouchableOpacity>
                           {openSection === key && key === 'repair_estimate' &&
                             (['shop_supplies', 'miscellaneous', 'taxes'] as const).map((name) =>
-                              field(name, data.repair_estimate?.[name], (value) => update('repair_estimate', { ...data.repair_estimate, [name]: value }), 'Repair estimate '))}
+                              field(name, data.repair_estimate?.[name], (value) => update('repair_estimate', { ...data.repair_estimate, [name]: value }), 'Repair estimate ',
+                                // A 0 or blank amount gives way to the rate; a non-zero amount wins.
+                                (name === 'shop_supplies' && rateSet(data.shop_supplies_rate)) || (name === 'taxes' && rateSet(data.tax_rate))
+                                  ? 'Leave at 0 to use the rate.' : ''))}
                           {openSection === key && key !== 'repair_estimate' &&
                             (key === 'repair_items'
                               ? rowFields(key, [
@@ -805,7 +869,25 @@ const createStyles = (c: AppThemeColors) =>
       minHeight: 36,
     },
     field: { marginTop: 8 },
-    label: { color: c.textSecondary, fontSize: 13, marginBottom: 5 },
+    labelRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 5 },
+    label: { color: c.textSecondary, fontSize: 13, flexShrink: 1 },
+    headingRow: { flex: 1, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+    hint: { marginTop: 4, color: c.textSecondary, fontSize: 12, lineHeight: 17 },
+    // What the software drafted from the photos: a quiet tag, not a warning.
+    draftTag: {
+      color: c.textSecondary,
+      backgroundColor: c.surfaceMuted,
+      borderColor: c.border,
+      borderWidth: 1,
+      borderRadius: 10,
+      overflow: 'hidden',
+      paddingHorizontal: 8,
+      paddingVertical: 1,
+      fontSize: 11,
+      fontWeight: '600',
+    },
+    draftTagAlone: { alignSelf: 'flex-start' },
+    draftNote: { backgroundColor: c.surfaceMuted, borderColor: c.border, borderWidth: 1, borderRadius: 6, padding: 10 },
     input: {
       color: c.text,
       backgroundColor: c.surfaceRaised,
@@ -835,7 +917,7 @@ const createStyles = (c: AppThemeColors) =>
     photo: { width: 100, height: 90, borderRadius: 6, marginRight: 6 },
     captionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
     captionPhoto: { width: 64, height: 56, borderRadius: 6 },
-    captionInput: { flex: 1 },
+    captionInput: { flex: 1, gap: 4 },
     footer: {
       flexDirection: 'row',
       gap: 8,

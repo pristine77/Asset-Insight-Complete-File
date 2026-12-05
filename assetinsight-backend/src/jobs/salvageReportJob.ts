@@ -20,6 +20,7 @@ import { cleanupReportJobSourceFiles, readMulterFileBuffer } from "../utils/repo
 import { getCurrentR2StorageTarget, uploadBufferToR2, uploadFilePathToR2, resolveR2ObjectLocationFromUrl, readR2ObjectBuffer } from "../utils/r2Storage/r2Upload.js";
 import { ReportJobOwnershipLostError, type ReportJobHandler, type ReportJobExecutionContext } from "../utils/reportJobMongoQueue.js";
 import { salvageUnitResearchSnapshot, mergeSalvageUnitResearch, salvageAppraiserProfileFor } from "../service/salvageUnitResearch.js";
+import { applySalvageSoftwareDrafts, SALVAGE_REPORT_DRAFT_FIELDS, SALVAGE_UNIT_DRAFT_FIELDS } from "../service/salvageSoftwareDrafts.js";
 import User from "../models/user.model.js";
 
 /** All report writes are fenced by logical generation AND the leased worker attempt. */
@@ -147,9 +148,13 @@ export const runSalvagePreviewJob: ReportJobHandler = async (job, context) => {
   // Research-owned calculations and provenance cannot be replaced by legacy
   // snapshot fields; only appraiser facts survive as authoritative overrides.
   const { assessment_inputs: _inputs, valuation: _valuation, ...suppliedFacts } = supplied;
-  const snapshot = normalizeSalvageReportData({ ...result, ...suppliedFacts,
+  const { software_drafts: drafted, ...researchResult } = result;
+  // Drafts fill only blank fields, or fields still holding the last run's draft
+  // (owner, 2026-12-05: the software builds, the appraiser edits).
+  const snapshot = normalizeSalvageReportData(applySalvageSoftwareDrafts({ ...researchResult, ...suppliedFacts,
     assessment_inputs: result.assessment_inputs || facts.assessment_inputs,
-    currency: result.assessment ? "CAD" : result.currency || facts.currency || "CAD", imageUrls });
+    currency: result.assessment ? "CAD" : result.currency || facts.currency || "CAD", imageUrls,
+    software_drafts: report.preview_data?.software_drafts }, drafted, [...SALVAGE_REPORT_DRAFT_FIELDS, ...SALVAGE_UNIT_DRAFT_FIELDS]));
   if (isSalvageAssessmentV2(snapshot.assessment)) Object.assign(snapshot, projectSalvageAssessmentLegacyFields(snapshot.assessment));
   // The units as this run saved and researched them, never the stale copy in the facts.
   if (units.length) snapshot.additional_units = units; else delete snapshot.additional_units;

@@ -5,6 +5,7 @@ import { fetchSalvageEvidence, fetchSalvageExchangeRate, safeSalvageEvidenceUrl,
 import { applySalvageVehicleDetails, buildSalvageAssessment, normalizeSalvageAssessmentInputs, projectSalvageAssessmentLegacyFields, type SalvageAssessmentInputs, type SalvagePhotoFinding } from "./salvageAssessment.js";
 import { buildSalvageVehicleDetails, canonicalSalvageVehiclePhotoFactField, normalizeSalvageVehicleOverrides, salvageVehiclePhotoPrompt } from "./salvageVehicleDetails.js";
 import { newSalvageResearchCheckpoint, SalvageResearchExecution, SalvageResearchLimitError, salvageModel, type SalvageResearchCheckpoint } from "./salvageResearchExecution.js";
+import { SALVAGE_REPAIR_TAX_RATES } from "./salvageSoftwareDrafts.js";
 export type { SalvageResearchCheckpoint } from "./salvageResearchExecution.js";
 
 type Json = Record<string, any>;
@@ -49,11 +50,14 @@ function savedProviderNarratives(checkpoint: SalvageResearchCheckpoint): Set<str
     return [];
   }));
 }
-const PHOTO_SCHEMA = object({ photos: list(object({ photoId: str, observations: list(str, 12),
+const PHOTO_SCHEMA = object({ photos: list(object({ photoId: str, caption: str, observations: list(str, 12),
   // Catalogue names are validated after parsing. Hundreds of long enum values
   // would exceed Structured Outputs' enum-string allowance on some schemas.
   facts: list(object({ field: str, value: nullableText, evidence: str }), 80), uncertainties: list(str, 12) }), 10),
-  repairSuggestions: list(object({ description: str, photoIds: list(str, 10) }), 20) });
+  // Quantity and labour hours are the software's draft estimates (owner, 2026-12-05), marked for the appraiser to check.
+  repairSuggestions: list(object({ description: str, photoIds: list(str, 10), needsPart: { type: "boolean" }, quantity: nullableNumber,
+    labourTask: str, labourHours: nullableNumber }), 20) });
+const DRAFTS_SCHEMA = object({ comments: str, repairNotes: str });
 const PLAN_SCHEMA = object({ summary: str, missingFacts: list(str, 15), priorities: list(str, 8), limitations: list(str, 10) });
 const EVIDENCE_FIELDS = ["listingId", "vin", "year", "make", "model", "trim", "powertrain", "odometer", "odometerUnit", "condition", "brand", "location", "province", "country", "eventDate", "price", "currency", "priceBasis"];
 const CANDIDATE_SCHEMA = object({ title: str, url: str, sourceName: nullableText,
@@ -117,7 +121,8 @@ function photoResults(raw: Json, indexes: number[]): SalvagePhotoFinding[] {
     const id = photoId(index);
     const row = rows.find((value: any) => value && value.photoId === id);
     if (!row) return { photoId: id, status: "not_analyzed", observations: [], facts: [], uncertainties: ["The model did not return a finding for this photo."] };
-    return { photoId: id, status: "analyzed", observations: strings(row.observations, 12),
+    const caption = cleanText(row.caption, 300).replace(/\s+/g, " ");
+    return { photoId: id, status: "analyzed", ...(caption ? { caption } : {}), observations: strings(row.observations, 12),
       facts: Array.isArray(row.facts) ? row.facts.slice(0, 80).flatMap((fact: any) => {
         if (!fact || typeof fact !== "object") return [];
         const field = ["damage", "condition"].includes(fact.field) ? fact.field : canonicalSalvageVehiclePhotoFactField(fact.field);
@@ -125,6 +130,15 @@ function photoResults(raw: Json, indexes: number[]): SalvagePhotoFinding[] {
       }) : [],
       uncertainties: strings(row.uncertainties, 12) };
   });
+}
+
+/** A drafted part count: a whole number from 1 to 999, else 1. */
+function draftQuantity(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 999 ? value : 1;
+}
+/** Drafted labour hours: more than 0 and at most 500, to a tenth of an hour. */
+function draftHours(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 500 ? Math.max(0.1, Math.round(value * 10) / 10) : null;
 }
 
 function mergePhotoIdentity(inputs: SalvageAssessmentInputs, findings: SalvagePhotoFinding[], warnings: string[]): SalvageAssessmentInputs {
@@ -194,6 +208,50 @@ export async function verifySalvageCandidate(candidate: Json, basket: "pre_loss"
   }
 }
 
+const LANGUAGE_NAMES: Record<string, string> = { en: "English", fr: "French", es: "Spanish" };
+const plainDraft = (value: unknown) => cleanText(value, 4000).replace(/[*#`]/g, "").replace(/\s+/g, " ").trim();
+
+/**
+ * Drafts of the appraiser's comments and the estimate notes, written only from
+ * this run's findings and calculations, for the appraiser to edit (owner,
+ * 2026-12-05). Optional: a stop here leaves the completed research whole.
+ */
+async function draftReportText(execution: SalvageResearchExecution, options: EnterpriseSalvageAssessmentOptions,
+  inputs: SalvageAssessmentInputs, findings: SalvagePhotoFinding[], assessment: ReturnType<typeof buildSalvageAssessment>): Promise<void> {
+  const language = LANGUAGE_NAMES[cleanText(options.snapshot.language, 10)] || "English";
+  const { repairs, valuations, netRecovery } = assessment;
+  try {
+    const drafts = await execution.json("report-drafts", { instructions: BASE_INSTRUCTIONS,
+      input: JSON.stringify({ task: `Draft two short passages of a Canadian salvage appraisal report, in ${language}, for the appraiser to edit. comments: the appraiser's comments, at most 120 words: what was inspected, the main damage seen, whether repair looks economical against the values, key assumptions, and what is still to be confirmed. repairNotes: notes printed under the itemized repair estimate, at most 80 words: hidden damage risk, parts and labour still to confirm, and any visible safety concern. Use only the supplied facts and amounts; never add a price, value, part, date, person, company or legal brand; say plainly when something is not established. Plain sentences, no headings, no lists, no Markdown.`,
+        subject: publicSubject(inputs, findings),
+        photos: findings.filter((photo) => photo.status === "analyzed").map((photo) => ({ photoId: photo.photoId, observations: photo.observations.slice(0, 6) })),
+        repairs: { parts: repairs.parts.map((part) => ({ description: part.description, quantity: part.quantity, unitPrice: part.unitPrice, total: part.total })),
+          labour: repairs.labour.map((line) => ({ description: line.description, hours: line.hours, rate: line.rate, total: line.total })),
+          partsTotal: repairs.partsTotal, labourTotal: repairs.labourTotal, status: repairs.status },
+        values: { preLoss: { amount: valuations.preLoss.amount, status: valuations.preLoss.status }, asIs: { amount: valuations.asIs.amount, status: valuations.asIs.status },
+          netRecovery: netRecovery.total, currency: "CAD" },
+        limitations: assessment.limitations.filter((item) => item.severity === "critical").map((item) => item.message).slice(0, 8) }),
+      reasoning: { effort: "low" }, max_output_tokens: 1500, text: format("salvage_report_drafts", DRAFTS_SCHEMA) });
+    execution.checkpoint.stages.reportDrafts = { comments: plainDraft(drafts.data.comments), repairNotes: plainDraft(drafts.data.repairNotes) };
+    await execution.save();
+  } catch (error) {
+    if (!(error instanceof SalvageResearchLimitError)) throw error;
+  }
+}
+
+/** What the software drafted in this run, for applySalvageSoftwareDrafts. */
+function researchDrafts(checkpoint: SalvageResearchCheckpoint, findings: SalvagePhotoFinding[], inputs: SalvageAssessmentInputs): Json {
+  const text = (checkpoint.stages.reportDrafts || {}) as Json;
+  const captions = findings.map((photo) => photo.caption || "");
+  const taxRate = inputs.province ? SALVAGE_REPAIR_TAX_RATES[inputs.province] : undefined;
+  return {
+    ...(captions.some(Boolean) ? { photo_captions: captions } : {}),
+    ...(typeof text.comments === "string" && text.comments ? { appraiser_comments: text.comments } : {}),
+    ...(typeof text.repairNotes === "string" && text.repairNotes ? { repair_notes: text.repairNotes } : {}),
+    ...(taxRate !== undefined ? { tax_rate: taxRate } : {}),
+  };
+}
+
 export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageAssessmentOptions): Promise<Record<string, unknown>> {
   if (options.imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error("Salvage supports at most 50 photos; no photos were discarded.");
   const nested = options.snapshot.assessment_inputs && typeof options.snapshot.assessment_inputs === "object"
@@ -245,7 +303,7 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
         const batchMarks = indexes.map((index) => marksByPhoto[index]);
         const batchHasMarks = batchMarks.some((mark) => mark?.loops.length);
         const prepared = await prepareSalvagePhotos(batch.urls, { maxEncodedBytes: (batchHasMarks ? 16 : 12) * 1024 * 1024, damageMarks: batchMarks, damageCloseUps: true });
-        const content: any[] = [{ type: "input_text", text: `${batchHasMarks ? DAMAGE_MARK_INSTRUCTION + " " : ""}Inspect each photo separately. This request contains uploaded photos ${batch.startIndex + 1}–${batch.startIndex + batch.urls.length} of ${options.imageUrls.length} total; other photos are handled in separate batches and must not be described as missing from the report. IDs correspond to original upload order. Inspect ALL photos including the final serial/engine plate. Transcribe VIN/serial/mileage only when readable; return null when unclear. Never infer year, engine, trim, displacement or equipment from VIN decoding, a typical model specification, supplied text or web knowledge. Evidence for each value must describe the visible feature or quote the exact readable label from that SAME photo. Never fill fields merely because they are marked required in a catalogue. Keep observations tied to exact photo IDs. Identify visible damage and unpriced repair tasks only; do not invent labour hours or part prices. Every supplied photo ID must appear once. ${salvageVehiclePhotoPrompt} Return text in ${cleanText(options.snapshot.language, 10) || "en"}.` }];
+        const content: any[] = [{ type: "input_text", text: `${batchHasMarks ? DAMAGE_MARK_INSTRUCTION + " " : ""}Inspect each photo separately. This request contains uploaded photos ${batch.startIndex + 1}–${batch.startIndex + batch.urls.length} of ${options.imageUrls.length} total; other photos are handled in separate batches and must not be described as missing from the report. IDs correspond to original upload order. Inspect ALL photos including the final serial/engine plate. Transcribe VIN/serial/mileage only when readable; return null when unclear. Never infer year, engine, trim, displacement or equipment from VIN decoding, a typical model specification, supplied text or web knowledge. Evidence for each value must describe the visible feature or quote the exact readable label from that SAME photo. Never fill fields merely because they are marked required in a catalogue. Keep observations tied to exact photo IDs. Give each photo a plain caption of at most 15 words saying what it shows (view and visible damage), for the report's photo pages. For each visible repair, give the repair, whether a replacement part is needed, the number of parts needed when visible (otherwise 1), a short labour task and your estimate of shop labour hours for that task on this type of machine; quantities and hours are draft estimates the appraiser will check. Do not price parts or labour. Every supplied photo ID must appear once. ${salvageVehiclePhotoPrompt} Return text in ${cleanText(options.snapshot.language, 10) || "en"}.` }];
         prepared.forEach((photo, index) => {
           content.push({ type: "input_text", text: photoId(indexes[index]) },
             { type: "input_image", detail: "high", image_url: `data:image/jpeg;base64,${photo.buffer.toString("base64")}` });
@@ -265,15 +323,28 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
     }
     if (!options.imageUrls.length) warnings.push("No photographs were supplied; photographic findings and hidden damage cannot be assessed.");
     inputs = mergePhotoIdentity(supplied, findings, warnings);
-    if (!inputs.repairItems.length) for (const [key, value] of Object.entries(checkpoint.stages)) if (key.startsWith("repairSuggestions-") && Array.isArray(value)) {
+    // Repair lines the appraiser did not supply are drafted from the photos: a part
+    // line (quantity estimated) and a labour line (hours estimated) per visible
+    // repair, each marked as a software estimate until the appraiser edits or checks it.
+    const draftParts = !inputs.repairItems.length, draftLabour = !inputs.labourItems.length;
+    const drafted = new Set<string>();
+    if (draftParts || draftLabour) for (const [key, value] of Object.entries(checkpoint.stages)) if (key.startsWith("repairSuggestions-") && Array.isArray(value)) {
       for (const suggestion of value) {
         const description = cleanText(suggestion?.description, 300);
         const ids = strings(suggestion?.photoIds, 10).filter((id) => findings.some((finding) => finding.photoId === id));
-        if (!description || !ids.length || inputs.repairItems.some((item) => normalizedText(item.description) === normalizedText(description))) continue;
+        if (!description || !ids.length || drafted.has(normalizedText(description))) continue;
+        drafted.add(normalizedText(description));
         const refId = `ref-photo-${hash([description, ids]).slice(0, 16)}`;
         references.push({ id: refId, kind: "photo", url: null, title: `Visible repair concern: ${description}`,
           publisher: null, accessedAt: checkpoint.startedAt, excerpt: findings.filter((finding) => ids.includes(finding.photoId)).flatMap((finding) => finding.observations).join(" "), photoIds: ids });
-        inputs.repairItems.push({ description, quantity: null, unitPrice: null, referenceIds: [refId], appraiserReason: null });
+        const reason = `Software estimate from photo${ids.length > 1 ? "s" : ""} ${ids.map((id) => Number(id.slice(6))).join(", ")}; check before relying on it.`;
+        if (draftParts && suggestion?.needsPart !== false) {
+          inputs.repairItems.push({ description, quantity: draftQuantity(suggestion?.quantity), unitPrice: null, referenceIds: [refId], appraiserReason: reason, estimate: "software" });
+        }
+        const hours = draftHours(suggestion?.labourHours);
+        if (draftLabour && hours !== null) {
+          inputs.labourItems.push({ description: cleanText(suggestion?.labourTask, 300) || description, hours, rate: null, referenceIds: [refId], appraiserReason: reason, estimate: "software" });
+        }
       }
     }
     checkpoint.stages.inputs = inputs;
@@ -412,6 +483,8 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
         for (const candidate of candidates.filter((candidate) => reviewed && candidate.url === reviewed.url)) candidate.verification = "unverified";
       }
     }
+    await progress("Drafting comments and estimate notes", 92);
+    await draftReportText(execution, options, inputs, findings, preliminary);
   } catch (error) {
     if (!(error instanceof SalvageResearchLimitError)) throw error;
     stopped = true;
@@ -427,6 +500,7 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
   const enriched = inputs;
   inputs = mergePhotoIdentity(supplied, findings, warnings);
   if (enriched.repairItems.length) inputs.repairItems = enriched.repairItems;
+  if (enriched.labourItems.length) inputs.labourItems = enriched.labourItems;
   // Verification checkpoints survive a stop halfway through either research basket.
   for (const [key, value] of Object.entries(checkpoint.stages)) if (key.startsWith("verified-") && value && typeof value === "object") {
     const verified = value as { candidate: Json; reference?: Json };
@@ -451,6 +525,8 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
   const assessment = buildSalvageAssessment({ inputs, photoFindings: findings, candidates, references,
     vehiclePhotoExtraction: true, warnings: [...new Set(warnings)], generatedAt: checkpoint.startedAt, research });
   const result: Record<string, unknown> = { ...projectSalvageAssessmentLegacyFields(assessment), assessment, assessment_inputs: assessment.inputs,
+    // Applied only to blank or still-drafted fields by the report job (salvageSoftwareDrafts.ts).
+    software_drafts: researchDrafts(checkpoint, findings, assessment.inputs),
     imageUrls: [...options.imageUrls], aiExtractedDetails: { photoFindings: findings },
     analysis_model: salvageModel(), analysis_warning: assessment.limitations.map((limitation) => limitation.message).join(" ") };
   checkpoint.result = result;

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Linking } from 'react-native';
 import { fireEvent, render, screen } from '@testing-library/react-native';
-import SalvageAssessmentEditor, { safeAssessmentUrl } from './SalvageAssessmentEditor';
+import SalvageAssessmentEditor, { checkedSalvageLine, safeAssessmentUrl } from './SalvageAssessmentEditor';
 import type {
   SalvageAssessmentInputs,
   SalvageAssessmentV2,
@@ -54,6 +54,7 @@ const inputs: SalvageAssessmentInputs = {
     },
   ],
   labourItems: [],
+  labourRate: null,
   charges: [],
   sellerCosts: { fees: null, transport: null, storage: null, disposal: null },
   overrides: { preLoss: null, asIs: null },
@@ -163,11 +164,13 @@ const assessment: SalvageAssessmentV2 = {
 function Harness({
   disabled = false,
   changed = jest.fn(),
+  initial = inputs,
 }: {
   disabled?: boolean;
   changed?: jest.Mock;
+  initial?: Partial<SalvageAssessmentInputs>;
 }) {
-  const [draft, setDraft] = useState<Partial<SalvageAssessmentInputs>>(inputs);
+  const [draft, setDraft] = useState<Partial<SalvageAssessmentInputs>>(initial);
   return (
     <SalvageAssessmentEditor
       assessment={assessment}
@@ -363,4 +366,78 @@ it('uses photo-derived vehicle fields without duplicate legacy controls or writa
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ vehicleOverrides: { engineModel: 'EcoBoost' }, market: 'Calgary' }));
   expect(changed.mock.calls.at(-1)[0]).not.toHaveProperty('vehicleDetails');
   expect(vehicleDetails.fields[0].value).toBeNull();
+});
+
+// Owner, 2026-12-05: lines the software estimates from the photos are tagged until the appraiser checks them.
+const softwareReason = 'Software estimate from photo 3; check before relying on it.';
+const checkedReason = 'Software estimate from photo 3; checked by the appraiser.';
+const estimated: SalvageAssessmentInputs = {
+  ...inputs,
+  repairItems: [
+    { description: 'Headlamp', quantity: 2, unitPrice: null, referenceIds: [], appraiserReason: softwareReason, estimate: 'software' },
+  ],
+  labourItems: [
+    { description: 'Replace headlamp', hours: 1.5, rate: null, referenceIds: [], appraiserReason: softwareReason, estimate: 'software' },
+  ],
+  labourRate: 95,
+};
+
+it('tags software-estimated lines and Mark checked clears the tag and records the check', async () => {
+  const changed = jest.fn();
+  await render(<Harness changed={changed} initial={estimated} />);
+  // The collapsed parts and labour sections say they hold estimates.
+  expect(screen.getAllByText('Software estimate – check')).toHaveLength(2);
+  await fireEvent.press(screen.getByLabelText('Repair parts (1)'));
+  expect(screen.getByLabelText('Part 1: Headlamp').props.accessibilityHint).toBe('Software estimate – check');
+  await fireEvent.press(screen.getByLabelText('Part 1: Headlamp'));
+  await fireEvent.press(screen.getByLabelText('Mark part 1 checked'));
+  const part = changed.mock.calls.at(-1)[0].repairItems[0];
+  expect(part).not.toHaveProperty('estimate');
+  expect(part).toEqual({ description: 'Headlamp', quantity: 2, unitPrice: null, referenceIds: [], appraiserReason: checkedReason });
+  expect(screen.queryByLabelText('Mark part 1 checked')).toBeNull();
+  expect(screen.getByLabelText('Part 1: Headlamp').props.accessibilityHint).toBeUndefined();
+  // Only the labour section still holds an estimate.
+  expect(screen.getAllByText('Software estimate – check')).toHaveLength(1);
+  expect(changed.mock.calls.at(-1)[0].labourItems[0].estimate).toBe('software');
+});
+
+it('keeps the estimate while only the rationale changes, and editing hours takes the line over', async () => {
+  const changed = jest.fn();
+  await render(<Harness changed={changed} initial={estimated} />);
+  await fireEvent.press(screen.getByLabelText('Repair labour (1)'));
+  await fireEvent.press(screen.getByLabelText('Labour 1: Replace headlamp'));
+  await fireEvent.changeText(screen.getByLabelText('Labour 1 rationale'), `${softwareReason} Two lamps.`);
+  expect(changed.mock.calls.at(-1)[0].labourItems[0].estimate).toBe('software');
+  await fireEvent.changeText(screen.getByLabelText('Labour 1 rationale'), softwareReason);
+  await fireEvent.changeText(screen.getByLabelText('Labour 1 hours'), '2');
+  expect(changed.mock.calls.at(-1)[0].labourItems[0]).toEqual({
+    description: 'Replace headlamp', hours: 2, rate: null, referenceIds: [], appraiserReason: checkedReason,
+  });
+  expect(screen.queryByLabelText('Mark labour 1 checked')).toBeNull();
+  // The part line is untouched.
+  expect(changed.mock.calls.at(-1)[0].repairItems[0]).toMatchObject({ estimate: 'software', appraiserReason: softwareReason });
+});
+
+it('edits the labour rate used by labour lines without their own rate', async () => {
+  const changed = jest.fn();
+  await render(<Harness changed={changed} initial={estimated} />);
+  await fireEvent.press(screen.getByLabelText('Repair labour (1)'));
+  expect(screen.getByText('Used for labour lines without their own rate.')).toBeTruthy();
+  expect(screen.getByLabelText('Labour rate (CAD/hour)').props.value).toBe('95');
+  await fireEvent.changeText(screen.getByLabelText('Labour rate (CAD/hour)'), '110');
+  expect(changed.mock.calls.at(-1)[0].labourRate).toBe(110);
+  // Checking the rate does not take over the drafted labour line.
+  expect(changed.mock.calls.at(-1)[0].labourItems[0].estimate).toBe('software');
+  await fireEvent.press(screen.getByLabelText('Labour 1: Replace headlamp'));
+  expect(screen.getByLabelText('Labour 1 hourly rate (CAD)').props.placeholder).toBe('110 (labour rate)');
+  await fireEvent.changeText(screen.getByLabelText('Labour rate (CAD/hour)'), '');
+  expect(changed.mock.calls.at(-1)[0].labourRate).toBeNull();
+  expect(screen.getByLabelText('Labour 1 hourly rate (CAD)').props.placeholder).toBe('Unknown');
+});
+
+it('leaves a reason without the software check text, and lines that are not estimates, as they are', () => {
+  const own = { description: 'Hood', hours: 1, rate: 90, referenceIds: [], appraiserReason: 'Shop quote.', estimate: 'software' as const };
+  expect(checkedSalvageLine(own)).toEqual({ description: 'Hood', hours: 1, rate: 90, referenceIds: [], appraiserReason: 'Shop quote.' });
+  const plain = { ...inputs.repairItems[0] };
+  expect(checkedSalvageLine(plain)).toBe(plain);
 });

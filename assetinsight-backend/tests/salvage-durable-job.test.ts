@@ -106,6 +106,17 @@ describe("durable Salvage preview orchestration", () => {
     expect(saved.source_files).toBeUndefined(); expect(mocks.cleanup).toHaveBeenCalledTimes(1);
     expect(mocks.pdf).not.toHaveBeenCalled(); expect(await PdfReport.countDocuments()).toBe(0);
   });
+  it("fills blank sections from the software's drafts and keeps what the appraiser wrote", async () => {
+    const defaultPipeline = mocks.pipeline.getMockImplementation()!;
+    mocks.pipeline.mockImplementation(async (options: any) => ({ ...await defaultPipeline(options),
+      software_drafts: { appraiser_comments: "Drafted opinion.", repair_notes: "Drafted repair notes.", photo_captions: ["Front"], tax_rate: 13 } }));
+    const report = await previewReport(1);
+    await runSalvagePreviewJob(job(report), context());
+    const saved = await load(report._id);
+    expect(saved.preview_data).toMatchObject({ appraiser_comments: "Inspected by appraiser", repair_notes: "Drafted repair notes.",
+      photo_captions: ["Front"], tax_rate: 13, software_drafts: { repair_notes: "Drafted repair notes.", photo_captions: ["Front"], tax_rate: 13 } });
+    expect(saved.preview_data.software_drafts).not.toHaveProperty("appraiser_comments");
+  });
   it("resumes after a failed upload checkpoint without re-uploading successful originals", async () => {
     const report = await previewReport(4);
     mocks.upload.mockImplementationOnce(async (_bytes, _type, _bucket, key) => `https://assetinsight.test/${key}`)

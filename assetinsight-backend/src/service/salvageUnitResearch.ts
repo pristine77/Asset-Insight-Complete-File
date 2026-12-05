@@ -1,4 +1,5 @@
 import { isSalvageAssessmentV2, normalizeSalvageAssessmentInputs, projectSalvageAssessmentLegacyFields, refreshSalvageAssessment } from "./salvageAssessment.js";
+import { applySalvageSoftwareDrafts, SALVAGE_UNIT_DRAFT_FIELDS } from "./salvageSoftwareDrafts.js";
 
 /**
  * Units 2 onward in the Salvage report job (owner, 2026-11-01: one report
@@ -84,7 +85,8 @@ export function mergeSalvageUnitResearch(unit: Json, result: Json): Json {
     }
   }
   if (typeof result.analysis_warning === "string" && result.analysis_warning) merged.analysis_warning = result.analysis_warning.slice(0, 4000);
-  return merged;
+  // Captions, estimate notes and tax rate the appraiser left blank (salvageSoftwareDrafts.ts).
+  return applySalvageSoftwareDrafts(merged, result.software_drafts, SALVAGE_UNIT_DRAFT_FIELDS);
 }
 
 const same = (a: unknown, b: unknown) => Boolean(text(a)) && text(a).toLowerCase() === text(b).toLowerCase();

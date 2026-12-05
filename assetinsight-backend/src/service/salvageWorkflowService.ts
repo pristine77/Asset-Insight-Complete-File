@@ -15,6 +15,7 @@ import { isSalvageAssessmentV2, normalizeSalvageAssessmentInputs, projectSalvage
 import { normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides } from "./salvageVehicleDetails.js";
 import { normalizeSalvageReportContext, validateSalvageReportContext } from "./salvageReportEnrichment.js";
 import { normalizeSalvageDamageMarks, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
+import { softwareDrafts } from "./salvageSoftwareDrafts.js";
 import { createSalvageUnitsFromClient, mergeSalvageUnitsFromClient, normalizeSalvageAppraisalField, normalizeStoredSalvageUnits,
   SalvageAppraisalFieldError, SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_UNIT_APPRAISAL_FIELDS } from "./salvageAppraisalFields.js";
 
@@ -71,7 +72,7 @@ function validateAssessmentInputs(value: Record<string, any>) {
     if (!validation.valid) throw new SalvageWorkflowError(400, validation.errors.join(" "));
   }
   const normalized = normalizeSalvageAssessmentInputs(value);
-  for (const field of ["year", "vin", "province", "brandProvince", "effectiveDate", "odometer", "odometerUnit"] as const) {
+  for (const field of ["year", "vin", "province", "brandProvince", "effectiveDate", "odometer", "odometerUnit", "labourRate"] as const) {
     if (value[field] !== undefined && value[field] !== null && value[field] !== "" && normalized[field] === null) {
       throw new SalvageWorkflowError(400, `Invalid assessment ${field}.`);
     }
@@ -160,6 +161,8 @@ export const salvageSnapshot = (report: any): Record<string, any> => {
   const snapshot = normalizeSalvageReportData({ ...editable, imageUrls: report.imageUrls || source.imageUrls || [],
     aiExtractedDetails: source.aiExtractedDetails, comparableItems: source.comparableItems || report.comparableItems || [],
     assessment: source.assessment || report.assessment,
+    // What the software drafted (owner, 2026-12-05); the preview tags fields still equal to it.
+    ...(source.software_drafts ? { software_drafts: softwareDrafts(source.software_drafts) } : {}),
     analysis_warning: source.analysis_warning || report.analysis_warning, analysis_model: source.analysis_model || report.analysis_model,
     estimate_warning: source.estimate_warning, replacement_cost_references: source.replacement_cost_references,
     report_history: { revision: Number(report.revision || 0), events: (report.assessment_edit_history || []).map((event: any) => ({

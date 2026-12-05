@@ -9,6 +9,7 @@ import {
   PUPPETEER_NAVIGATION_TIMEOUT_MS,
 } from "../utils/puppeteerTimeout.js";
 import handlebars from "handlebars";
+import sharp from "sharp";
 import fs from "fs/promises";
 import path from "path";
 import { normalizeSalvageReportData, formatSalvageDate } from "./salvageReportData.js";
@@ -145,21 +146,47 @@ async function registerSalvageCoverPartial(): Promise<void> {
   );
 }
 
-/** The cover logo: McDougall Appraisals once its file is added, else the MCD Appraisals logo. */
-async function salvageCoverLogo(): Promise<{ url: string; name: string }> {
-  for (const [file, name] of [
-    [SALVAGE_COVER_BRAND.logoFile, SALVAGE_COVER_BRAND.name],
-    [SALVAGE_REPORT_BRAND.logoFile, SALVAGE_REPORT_BRAND.name],
-  ] as const) {
+/**
+ * The cover logo. On a cover photo, the white McDougall Appraisals logo sits
+ * straight on the photo over a soft shade, with no white box (owner,
+ * 2026-12-05). Without a photo, or if that file is missing, the colour logo
+ * sits on a small white tab; the MCD Appraisals logo is the last fallback.
+ */
+async function salvageCoverLogo(hasPhoto: boolean): Promise<{ url: string; name: string; onPhoto: boolean; shadeUrl?: string }> {
+  const candidates: [string, string, boolean][] = [
+    ...(hasPhoto ? [[SALVAGE_COVER_BRAND.logoOnPhotoFile, SALVAGE_COVER_BRAND.name, true] as [string, string, boolean]] : []),
+    [SALVAGE_COVER_BRAND.logoFile, SALVAGE_COVER_BRAND.name, false],
+    [SALVAGE_REPORT_BRAND.logoFile, SALVAGE_REPORT_BRAND.name, false],
+  ];
+  for (const [file, name, onPhoto] of candidates) {
+    let bytes: Buffer;
     try {
-      const bytes = await fs.readFile(path.resolve(process.cwd(), file));
-      const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? "image/jpeg" : "image/png";
-      return { url: `data:${type};base64,${bytes.toString("base64")}`, name };
+      bytes = await fs.readFile(path.resolve(process.cwd(), file));
     } catch {
-      // Not added yet: try the next logo.
+      continue; // Not added yet: try the next logo.
     }
+    const type = bytes[0] === 0xff && bytes[1] === 0xd8 ? "image/jpeg" : "image/png";
+    return { url: `data:${type};base64,${bytes.toString("base64")}`, name, onPhoto, ...(onPhoto ? { shadeUrl: await salvageCoverShadeUrl() } : {}) };
   }
   throw new Error("No Salvage cover logo is available.");
+}
+
+/**
+ * The dark-to-clear shade behind the white cover logo, as a small picture. A
+ * CSS gradient would print as a soft-masked shading, which PDF viewers draw
+ * differently (pdf.js tints it pink; Apple has drawn such masks as solid blocks).
+ */
+let salvageCoverShade: Promise<string> | undefined;
+function salvageCoverShadeUrl(): Promise<string> {
+  salvageCoverShade ??= sharp(Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="640"><linearGradient id="s" x1="0" y1="0" x2="0" y2="1">'
+    + '<stop offset="0" stop-color="#0a0c10" stop-opacity="0.66"/><stop offset="0.55" stop-color="#0a0c10" stop-opacity="0.32"/>'
+    + '<stop offset="1" stop-color="#0a0c10" stop-opacity="0"/></linearGradient><rect width="16" height="640" fill="url(#s)"/></svg>'
+  )).png().toBuffer().then(
+    (png) => `data:image/png;base64,${png.toString("base64")}`,
+    (error) => { salvageCoverShade = undefined; throw error; },
+  );
+  return salvageCoverShade;
 }
 
 /** Reserved pages for an uploaded PDF; objects, so the template keeps its parent context. */
@@ -172,7 +199,6 @@ async function renderSalvageAppraisalReport(reportData: any): Promise<Buffer> {
     await registerSalvageCoverPartial();
     const template = handlebars.compile(await fs.readFile(path.resolve(process.cwd(), "src/templates/salvage-appraisal.html"), "utf-8"));
     const logoUrl = `data:image/png;base64,${(await fs.readFile(path.resolve(process.cwd(), SALVAGE_REPORT_BRAND.logoFile))).toString("base64")}`;
-    const coverLogo = await salvageCoverLogo();
     const languageCode = String(reportData?.language || "").toLowerCase();
     const lang: "en" | "fr" | "es" = languageCode === "fr" || languageCode === "es" ? languageCode : "en";
     const data = JSON.parse(JSON.stringify(reportData));
@@ -230,10 +256,11 @@ async function renderSalvageAppraisalReport(reportData: any): Promise<Buffer> {
       }
     }
 
+    const coverLogo = await salvageCoverLogo(Boolean(coverPhotos[0]));
     const html = template({
       ...data, v: view, coverPhotos, cv, signature_src: signatureSrc, logo_url: logoUrl, language: lang,
       // The cover shows one photo, full bleed: the appraiser's first choice.
-      coverPhoto: coverPhotos[0], cover_logo_url: coverLogo.url, cover_brand_name: coverLogo.name,
+      coverPhoto: coverPhotos[0], cover_logo_url: coverLogo.url, cover_logo_on_photo: coverLogo.onPhoto, cover_shade_url: coverLogo.shadeUrl, cover_brand_name: coverLogo.name,
       tt: SALVAGE_PDF_LABELS[lang], currency: view.currency,
       report_date_text: reportData.report_date ? formatSalvageDate(reportData.report_date, lang) : "",
       loss_date_text: reportData.date_of_loss ? formatSalvageDate(reportData.date_of_loss, lang) : "",
@@ -304,10 +331,10 @@ export async function renderSalvageDocxCover(
     const coverPhoto = photo
       ? { src: `data:image/jpeg;base64,${(photo.cleanBuffer ?? photo.buffer).toString("base64")}`, index: coverIndex + 1 }
       : undefined;
-    const logo = await salvageCoverLogo();
+    const logo = await salvageCoverLogo(Boolean(coverPhoto));
     const html = handlebars.compile(
       '<!doctype html><html><head><meta charset="utf-8"><style>@page { size: A4; margin: 0; } html, body { margin: 0; padding: 0; background: #fff; }</style></head><body>{{> salvageCover}}</body></html>'
-    )({ v: view, coverPhoto, cover_logo_url: logo.url, cover_brand_name: logo.name });
+    )({ v: view, coverPhoto, cover_logo_url: logo.url, cover_logo_on_photo: logo.onPhoto, cover_shade_url: logo.shadeUrl, cover_brand_name: logo.name });
 
     browser = await puppeteer.launch({ args: ["--no-sandbox", "--disable-setuid-sandbox"], timeout: 120000 });
     const page = await browser.newPage();

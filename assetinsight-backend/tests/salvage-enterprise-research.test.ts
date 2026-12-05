@@ -118,7 +118,7 @@ describe("Salvage execution and recovery", () => {
     checkpoint.deadlineAt = new Date(Date.now() + 60_000).toISOString();
     await expect(execution.json("large", { ...request, input: "x".repeat(180_001) })).rejects.toThrow("request size");
     await expect(execution.json("photos", request, { imageCount: 11 })).rejects.toThrow("ten photos");
-    checkpoint.calls = Array.from({ length: 12 }, (_, i) => ({ id: String(i), stage: String(i), status: "rejected" }));
+    checkpoint.calls = Array.from({ length: 13 }, (_, i) => ({ id: String(i), stage: String(i), status: "rejected" }));
     await expect(execution.json("next", request)).rejects.toThrow("call limit");
     expect(mocks.create).not.toHaveBeenCalled();
   });
@@ -203,12 +203,14 @@ describe("Enterprise Salvage orchestration", () => {
     expect(searches.every(([params]) => params.max_tool_calls === 4 && params.text.format.strict && params.tool_choice === "required")).toBe(true);
     expect(payload).toContain("Verify identity");
   });
-  it("retains photo-linked repair concerns and verified parts prices without inventing quantities or labour", async () => {
+  it("drafts photo-linked repair lines as software estimates and keeps verified parts prices", async () => {
     const original = mocks.create.getMockImplementation()!;
     const url = "https://parts.example.com/equinox-bumper";
     mocks.create.mockImplementation(async (params: any) => {
-      if (params.text.format.name === "salvage_photo_observations") return response({ photos: [{ photoId: "photo-001", observations: ["Front bumper is broken."], facts: [], uncertainties: [] }],
-        repairSuggestions: [{ description: "Replace front bumper", photoIds: ["photo-001"] }] });
+      if (params.text.format.name === "salvage_photo_observations") return response({ photos: [{ photoId: "photo-001", caption: "Broken front bumper", observations: ["Front bumper is broken."], facts: [], uncertainties: [] }],
+        repairSuggestions: [{ description: "Replace front bumper", photoIds: ["photo-001"], needsPart: true, quantity: 1, labourTask: "Remove and replace front bumper", labourHours: 2.24 },
+          { description: "Realign hood", photoIds: ["photo-001"], needsPart: false, quantity: null, labourTask: "", labourHours: 1 },
+          { description: "Replace front bumper", photoIds: ["photo-001"], needsPart: true, quantity: 3, labourTask: "", labourHours: 9 }] });
       if (params.text.format.name === "salvage_repair_source_evidence") return response({ parts: [{ description: "Replace front bumper", url, title: "Front bumper",
         unitPrice: 120, currency: "CAD", priceQuote: "CAD 120", compatibilityQuote: "2011 Chevrolet Equinox" }], limitations: [] },
       { output: [{ type: "web_search_call", action: { type: "search", sources: [{ url }] } }] });
@@ -220,9 +222,17 @@ describe("Enterprise Salvage orchestration", () => {
     });
     const result = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls: ["fixture-photo"], onCheckpoint: vi.fn() });
     const assessment = result.assessment as any;
-    expect(assessment.inputs.repairItems[0]).toMatchObject({ description: "Replace front bumper", quantity: null, unitPrice: 120 });
+    // One part line (the hood needs no part, the duplicate bumper is dropped); quantity and hours are estimates.
+    expect(assessment.inputs.repairItems).toHaveLength(1);
+    expect(assessment.inputs.repairItems[0]).toMatchObject({ description: "Replace front bumper", quantity: 1, unitPrice: 120, estimate: "software",
+      appraiserReason: "Software estimate from photo 1; check before relying on it." });
+    expect(assessment.inputs.labourItems.map((line: any) => [line.description, line.hours, line.rate, line.estimate]))
+      .toEqual([["Remove and replace front bumper", 2.2, null, "software"], ["Realign hood", 1, null, "software"]]);
     expect(assessment.references.some((ref: any) => ref.kind === "photo" && ref.photoIds.includes("photo-001"))).toBe(true);
-    expect(assessment.repairs.total).toBeNull(); expect(assessment.repairs.labour).toEqual([]);
+    expect(assessment.repairs.parts[0]).toMatchObject({ total: 120, estimate: "software" });
+    // No labour rate yet, so labour has no amount and the repair total stays unknown.
+    expect(assessment.repairs.labour.map((line: any) => line.total)).toEqual([null, null]); expect(assessment.repairs.total).toBeNull();
+    expect(result.software_drafts).toMatchObject({ photo_captions: ["Broken front bumper"], tax_rate: 13 });
     const repairRequest = mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_repair_source_evidence")![0];
     expect(repairRequest.input).toContain("no Markdown, citation syntax, quotation wrappers");
   });

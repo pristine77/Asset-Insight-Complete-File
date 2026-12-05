@@ -124,6 +124,7 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
         ...(itemized.showLabour ? [line.hours, amountOr(line.labour)] : [])])], true, weights, true));
       if (itemized.labourRate !== null) body.push(p(`${L.labourRate} ${money(itemized.labourRate)} ${L.perHour}.`));
       if (itemized.showBetterment) body.push(p(`${L.bettermentOnParts}: ${itemized.bettermentRateText}.`));
+      if (itemized.estimateNote) body.push(p(itemized.estimateNote));
     }
     if (unit.repairNotes) body.push(p(L.notes, true), p(unit.repairNotes));
     const sheet = unit.acvWorksheet;
