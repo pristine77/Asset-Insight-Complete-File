@@ -120,6 +120,28 @@ describe("Editing the Salvage report in its preview", () => {
     }), 2);
   });
 
+  it("preserves explicit zero amounts when the estimate also has rates", async () => {
+    await open(report({ preview_data: { ...report().preview_data, shop_supplies_rate: 10, tax_rate: 13,
+      repair_summary: { taxes: 5 }, repair_estimate: { shop_supplies: 20, taxes: 25 } } }));
+    tab(/Repair estimate/);
+    const taxes = screen.getByRole("spinbutton", { name: /^Taxes/ });
+    const supplies = screen.getByRole("spinbutton", { name: /^Shop supplies(?! \()/ });
+    expect(taxes).toHaveValue(5);
+    expect(screen.getByLabelText("Total repair estimate")).toHaveValue("$225.00");
+
+    fireEvent.change(taxes, { target: { value: "0" } });
+    fireEvent.change(supplies, { target: { value: "" } });
+    expect(screen.getByLabelText("Total repair estimate")).toHaveValue("$210.00");
+    fireEvent.change(supplies, { target: { value: "0" } });
+    expect(screen.getByLabelText("Total repair estimate")).toHaveValue("$200.00");
+
+    vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: report({ revision: 3 }) });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
+    expect(SalvageService.savePreview).toHaveBeenCalledWith("salvage-1", expect.objectContaining({
+      repair_estimate: { taxes: 0, shop_supplies: 0 }, repair_summary: { taxes: 0, shop_supplies: 0 },
+    }), 2);
+  });
+
   it("captions photos in order", async () => {
     await open();
     tab(/Photos/);
@@ -229,18 +251,17 @@ describe("Software drafts and repair rates in the preview", () => {
     fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "13" } });
     // 100 parts + 100 labour + 10 shop supplies (10% of labour) + 27.30 taxes (13% of 210)
     expect(total()).toHaveValue("$237.30");
-    expect(labelOf("salvage-estimate-taxes")).toHaveTextContent("Leave at 0 to use the rate: 13% = $27.30");
+    expect(labelOf("salvage-estimate-taxes")).toHaveTextContent("Leave blank to use the rate: 13% = $27.30");
     fireEvent.change(screen.getByLabelText(/^Taxes/), { target: { value: "5" } });
     expect(total()).toHaveValue("$215.00");
-    // The server keeps a blank estimate amount as 0, so 0 uses the rate.
-    fireEvent.change(screen.getByLabelText(/^Taxes/), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText(/^Taxes/), { target: { value: "" } });
     expect(total()).toHaveValue("$237.30");
     fireEvent.change(screen.getByLabelText(/^Shop supplies(?! \()/), { target: { value: "4" } });
     // 100 + 100 + 4, then 13% of 204
     expect(total()).toHaveValue("$230.52");
     fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "" } });
     expect(total()).toHaveValue("$204.00");
-    expect(labelOf("salvage-estimate-taxes")).not.toHaveTextContent("Leave at 0");
+    expect(labelOf("salvage-estimate-taxes")).not.toHaveTextContent("Leave blank");
     vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: report({ revision: 3 }) });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
     expect(SalvageService.savePreview).toHaveBeenCalledWith("salvage-1", expect.objectContaining({ shop_supplies_rate: 10, tax_rate: null }), 2);

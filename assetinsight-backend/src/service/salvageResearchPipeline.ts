@@ -484,7 +484,10 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
       }
     }
     await progress("Drafting comments and estimate notes", 92);
-    await draftReportText(execution, options, inputs, findings, preliminary);
+    const reviewed = buildSalvageAssessment({
+      inputs, photoFindings: findings, candidates, references, warnings, generatedAt: checkpoint.startedAt,
+    });
+    await draftReportText(execution, options, inputs, findings, reviewed);
   } catch (error) {
     if (!(error instanceof SalvageResearchLimitError)) throw error;
     stopped = true;

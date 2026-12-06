@@ -88,6 +88,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect(page.getByText("Saved revision 3")).toBeVisible();
     expect(state.writes).toHaveLength(1);
+    await page.getByRole("tab", { name: /^Photos/ }).click();
     await page.getByRole("button", { name: "View photo 2" }).click();
     await expect(page.getByRole("dialog", { name: "Report photo viewer" })).toContainText("Photo 2 of 2");
     await page.getByRole("button", { name: "Close photo" }).click();

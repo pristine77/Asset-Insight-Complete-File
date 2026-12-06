@@ -192,6 +192,9 @@ export function salvageAcvWorksheet(value: unknown): SalvageAcvWorksheet | null 
 export const SALVAGE_SIGNATURE_FIELD = "appraiser_signature_data_url";
 /** The Asset preview's limit for a drawn signature (utils/assetPreviewSignature.ts). */
 export const SALVAGE_SIGNATURE_MAX_BYTES = 300 * 1024;
+const SIGNATURE_MAX_BASE64_LENGTH = Math.ceil(SALVAGE_SIGNATURE_MAX_BYTES / 3) * 4;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 
 /** A drawn signature as a PNG or JPEG data URL, or "" to clear it. */
 export function salvageSignatureDataUrl(value: unknown): string {
@@ -199,10 +202,13 @@ export function salvageSignatureDataUrl(value: unknown): string {
   const match = typeof value === "string" ? value.trim().match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=\s]+)$/i) : null;
   if (!match) throw new SalvageAppraisalFieldError("The drawn signature must be a PNG or JPEG image.");
   const base64 = match[2].replace(/\s+/g, "");
-  const bytes = Buffer.from(base64, "base64").length;
-  if (!bytes) throw new SalvageAppraisalFieldError("The drawn signature is empty. Sign again.");
-  if (bytes > SALVAGE_SIGNATURE_MAX_BYTES) throw new SalvageAppraisalFieldError("The drawn signature is too large. Clear it and sign again.");
-  return `data:image/${match[1].toLowerCase()};base64,${base64}`;
+  if (base64.length > SIGNATURE_MAX_BASE64_LENGTH) throw new SalvageAppraisalFieldError("The drawn signature is too large. Clear it and sign again.");
+  const bytes = Buffer.from(base64, "base64");
+  if (!bytes.length) throw new SalvageAppraisalFieldError("The drawn signature is empty. Sign again.");
+  const type = match[1].toLowerCase();
+  const signature = type === "png" ? PNG_SIGNATURE : JPEG_SIGNATURE;
+  if (!bytes.subarray(0, signature.length).equals(signature)) throw new SalvageAppraisalFieldError("The drawn signature must be a PNG or JPEG image.");
+  return `data:image/${type};base64,${bytes.toString("base64")}`;
 }
 
 /** Normalize one report/unit field from SALVAGE_REPORT_APPRAISAL_FIELDS or SALVAGE_UNIT_APPRAISAL_FIELDS. */

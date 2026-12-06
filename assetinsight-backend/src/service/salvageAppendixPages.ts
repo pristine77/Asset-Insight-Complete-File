@@ -2,6 +2,7 @@ import axios from "axios";
 import sharp from "sharp";
 import { degrees, PDFDocument } from "pdf-lib";
 import { normalizeHeicToJpegBuffer } from "../utils/imageProcessing.js";
+import { salvageSignatureDataUrl } from "./salvageAppraisalFields.js";
 
 /**
  * Uploaded documents in the Salvage appraisal report (owner, 2026-11-01:
@@ -71,11 +72,10 @@ export async function loadSalvageAppendixImage(url: string, name: string, option
  * cannot be read falls back to the profile's, so it never stops the report.
  */
 export async function salvageReportSignature(report: Record<string, any>): Promise<string> {
-  const drawn = typeof report?.appraiser_signature_data_url === "string" ? report.appraiser_signature_data_url.trim() : "";
-  const match = drawn.match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=\s]+)$/i);
-  if (match) {
+  if (report?.appraiser_signature_data_url) {
     try {
-      const png = await sharp(Buffer.from(match[2].replace(/\s+/g, ""), "base64"), { limitInputPixels: 4_000_000 })
+      const drawn = salvageSignatureDataUrl(report.appraiser_signature_data_url);
+      const png = await sharp(Buffer.from(drawn.slice(drawn.indexOf(",") + 1), "base64"), { limitInputPixels: 4_000_000 })
         .flatten({ background: "#ffffff" }).trim({ threshold: 20 })
         .resize({ width: 900, height: 300, fit: "inside", withoutEnlargement: true }).png().toBuffer();
       return `data:image/png;base64,${png.toString("base64")}`;

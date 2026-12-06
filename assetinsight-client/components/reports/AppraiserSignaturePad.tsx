@@ -31,8 +31,9 @@ export default function AppraiserSignaturePad({
   emptyText = "Draw inside the box, then save and generate files.",
 }: SignaturePadProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const drawingRef = useRef(false);
-  const hasInkRef = useRef(false);
+  const pointerRef = useRef<number | null>(null);
+  const canvasValueRef = useRef<string | undefined>(undefined);
+  const loadingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
 
   const clearCanvas = useCallback(() => {
@@ -45,20 +46,23 @@ export default function AppraiserSignaturePad({
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
+    if (!canvas || !ctx || (value === canvasValueRef.current && !loadingRef.current)) return;
 
+    pointerRef.current = null;
+    lastPointRef.current = null;
     clearCanvas();
-    hasInkRef.current = false;
-
+    canvasValueRef.current = value;
+    loadingRef.current = Boolean(value);
     if (!value) return;
 
     const image = new window.Image();
     image.onload = () => {
-      clearCanvas();
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      hasInkRef.current = true;
+      loadingRef.current = false;
     };
+    image.onerror = () => { loadingRef.current = false; };
     image.src = value;
+    return () => { image.onload = null; image.onerror = null; };
   }, [clearCanvas, value]);
 
   const getCanvasPoint = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -72,7 +76,7 @@ export default function AppraiserSignaturePad({
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (disabled) return;
+    if (disabled || loadingRef.current || pointerRef.current !== null || event.button !== 0) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     const point = getCanvasPoint(event);
@@ -80,8 +84,7 @@ export default function AppraiserSignaturePad({
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    drawingRef.current = true;
-    hasInkRef.current = true;
+    pointerRef.current = event.pointerId;
     lastPointRef.current = point;
 
     ctx.fillStyle = "#111827";
@@ -91,7 +94,7 @@ export default function AppraiserSignaturePad({
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (disabled || !drawingRef.current) return;
+    if (disabled || pointerRef.current !== event.pointerId) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     const point = getCanvasPoint(event);
@@ -110,21 +113,22 @@ export default function AppraiserSignaturePad({
     lastPointRef.current = point;
   };
 
-  const finishDrawing = () => {
+  const finishDrawing = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (!drawingRef.current || !canvas) return;
-    drawingRef.current = false;
+    if (pointerRef.current !== event.pointerId || !canvas) return;
+    pointerRef.current = null;
     lastPointRef.current = null;
-    if (hasInkRef.current) {
-      onChange(canvas.toDataURL("image/png"));
-    }
+    const signature = canvas.toDataURL("image/png");
+    // The parent echoes each finished stroke. Keep its pixels on the canvas
+    // so image decoding cannot erase another stroke that starts immediately.
+    canvasValueRef.current = signature;
+    onChange(signature);
   };
 
   const handleClear = () => {
     if (disabled) return;
     clearCanvas();
-    hasInkRef.current = false;
-    drawingRef.current = false;
+    pointerRef.current = null;
     lastPointRef.current = null;
     onChange(null);
   };
@@ -157,7 +161,7 @@ export default function AppraiserSignaturePad({
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrawing}
         onPointerCancel={finishDrawing}
-        onPointerLeave={finishDrawing}
+        onLostPointerCapture={finishDrawing}
         className={`h-40 w-full touch-none rounded-lg border border-dashed border-[var(--app-control-border)] bg-white ${
           disabled ? "cursor-not-allowed opacity-60" : "cursor-crosshair"
         }`}

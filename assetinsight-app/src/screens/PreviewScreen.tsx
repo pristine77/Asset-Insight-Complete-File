@@ -8,6 +8,7 @@ import {
   RefreshControl,
   ActivityIndicator,
   Alert,
+  BackHandler,
   Image,
   Modal,
   Dimensions,
@@ -224,6 +225,28 @@ const PreviewScreen = ({
   const mediaOperationRef = useRef<object | null>(null);
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
+  const backFromPreview = useCallback(() => {
+    if (saving || submitting) return;
+    if (!hasChanges) {
+      onBackRef.current();
+      return;
+    }
+    const context = reportContextRef.current;
+    Alert.alert("Leave unsaved changes?", "Save your changes first or discard them to leave.", [
+      { text: "Stay", style: "cancel" },
+      { text: "Discard", style: "destructive", onPress: () => {
+        if (reportContextRef.current === context && !previewBusyRef.current) onBackRef.current();
+      } },
+    ]);
+  }, [hasChanges, saving, submitting]);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      backFromPreview();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [backFromPreview]);
   const previewScrollRef = useRef<ScrollView>(null);
   const previewContentRef = useRef<View>(null);
   const firstLotRef = useRef<View>(null);
@@ -2801,7 +2824,7 @@ const PreviewScreen = ({
             <View style={styles.heroContent}>
               <View style={styles.heroTop}>
                 <View style={styles.heroLeft}>
-                  <TouchableOpacity onPress={onBack} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Back from report preview">
+                  <TouchableOpacity onPress={backFromPreview} style={styles.backBtn} accessibilityRole="button" accessibilityLabel="Back from report preview">
                     <Feather name="arrow-left" size={20} color="#fff" />
                   </TouchableOpacity>
                   <View style={styles.heroTitleSection}>

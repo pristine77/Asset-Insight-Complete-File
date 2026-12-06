@@ -109,6 +109,20 @@ it('inherits a legacy report currency instead of assuming CAD in its preview', a
   expect(api.post).not.toHaveBeenCalled();
 });
 
+it('keeps edited preview data until the user confirms leaving', async () => {
+  saved = fixture(1);
+  await render(<PreviewScreen reportId="leave-preview" reportType="Asset" mode="pending" onBack={onBack} />);
+  await fireEvent.changeText(await screen.findByLabelText('Lot 1 title'), 'Still editing');
+  await fireEvent.press(screen.getByLabelText('Back from report preview'));
+
+  expect(Alert.alert).toHaveBeenCalledWith('Leave unsaved changes?', expect.any(String), expect.any(Array));
+  expect(screen.getByLabelText('Lot 1 title')).toHaveProp('value', 'Still editing');
+  expect(onBack).not.toHaveBeenCalled();
+  const actions = jest.mocked(Alert.alert).mock.calls.at(-1)?.[2];
+  await act(() => actions?.find((action) => action.text === 'Discard')?.onPress?.());
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
 /*
  * Owner, 2026-10-31: the preview currency conversion was removed. A report keeps
  * the currency it was valued in; the preview offers nothing to change or convert

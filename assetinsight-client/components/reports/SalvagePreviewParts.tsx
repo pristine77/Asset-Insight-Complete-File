@@ -57,11 +57,12 @@ export function SoftwareDraftTag({ id, label = "Software draft", className }: { 
 
 /**
  * Unit 1's typed estimate as the report totals it: a typed betterment wins
- * over the rate. Shop supplies and taxes typed here are kept as 0 when left
- * blank, so a 0 gives way to the shop supplies and tax rates.
+ * over the rate. Legacy amounts used 0 for blank. An explicit amount stored
+ * in the repair summary wins even when it is 0.
  */
 export function repairTotals(draft: Json) {
   const estimate = object(draft.repair_estimate);
+  const summary = object(draft.repair_summary);
   const parts = rows(draft.repair_items);
   const labour = rows(draft.labour_breakdown);
   const partsTotal = !parts.length && estimate.parts_itemized === false ? amount(estimate.parts) ?? 0 : round(parts.reduce((sum, item) => sum + lineTotal(item, false, 0), 0));
@@ -69,13 +70,13 @@ export function repairTotals(draft: Json) {
     : round(labour.reduce((sum, item) => sum + lineTotal(item, true, draft.labour_rate_default), 0));
   const rate = percent(draft.betterment_rate);
   const lineBetterment = rate !== null && parts.length ? round(parts.reduce((sum, item) => sum + round(lineTotal(item, false, 0) * rate / 100), 0)) : null;
-  const betterment = amount(object(draft.repair_summary).betterment) ?? lineBetterment ?? amount(estimate.less_betterment) ?? 0;
-  const typed = (key: string) => amount(estimate[key]) || null;
+  const betterment = amount(summary.betterment) ?? lineBetterment ?? amount(estimate.less_betterment) ?? 0;
+  const typed = (key: string) => amount(summary[key]) ?? (amount(estimate[key]) || null);
   const shopRate = percent(draft.shop_supplies_rate);
   const taxRate = percent(draft.tax_rate);
   const typedShop = typed("shop_supplies");
   const shop = typedShop ?? (shopRate !== null ? round(labourTotal * shopRate / 100) : 0);
-  const miscellaneous = amount(estimate.miscellaneous) ?? 0;
+  const miscellaneous = amount(summary.miscellaneous) ?? amount(estimate.miscellaneous) ?? 0;
   const typedTaxes = typed("taxes");
   const taxes = typedTaxes ?? (taxRate !== null ? round(Math.max(0, partsTotal - betterment + labourTotal + shop + miscellaneous) * taxRate / 100) : 0);
   return {
@@ -187,22 +188,41 @@ type Update = (key: string, value: unknown) => void;
 const PART_MORE = [["vendor", "Vendor", "text"], ["lead_time_days", "Lead time (days)", "number"], ["notes", "Notes", "text"]] as const;
 const LABOUR_MORE = [["notes", "Notes", "text"]] as const;
 
+const REPAIR_SUMMARY_FIELDS: Readonly<Record<string, string>> = {
+  shop_supplies: "shop_supplies",
+  miscellaneous: "miscellaneous",
+  taxes: "taxes",
+  less_betterment: "betterment",
+};
+
 /** Unit 1's itemized estimate (a report without research): parts, labour, betterment and the totals the report prints. */
 export function RepairEstimateEditor({ draft, update, disabled, currency }: { draft: Json; update: Update; disabled: boolean; currency: string }) {
   const [more, setMore] = useState<string | null>(null);
   const estimate = object(draft.repair_estimate);
+  const summary = object(draft.repair_summary);
   const parts = rows(draft.repair_items);
   const labour = rows(draft.labour_breakdown);
   const totals = repairTotals(draft);
   const setRow = (key: "repair_items" | "labour_breakdown", list: Json[], index: number, name: string, value: unknown) =>
     update(key, list.map((row, rowIndex) => (rowIndex === index ? { ...row, [name]: value } : row)));
   const numberChange = (raw: string) => (raw === "" ? "" : Number(raw));
-  const setEstimate = (key: string, value: unknown) => update("repair_estimate", { ...estimate, [key]: value });
+  const setEstimate = (key: string, value: number | "") => {
+    update("repair_estimate", { ...estimate, [key]: value });
+    const summaryKey = REPAIR_SUMMARY_FIELDS[key];
+    if (summaryKey) update("repair_summary", { ...summary, [summaryKey]: value === "" ? null : value });
+  };
+  const estimateValue = (key: string) => {
+    const entered = amount(summary[REPAIR_SUMMARY_FIELDS[key]]);
+    const legacy = estimate[key];
+    // The old estimator normalizes a blank tax or supplies amount to 0.
+    if (entered === undefined && amount(legacy) === 0 && (key === "taxes" || key === "shop_supplies")) return "";
+    return scalar(entered ?? legacy);
+  };
   const partsItemized = !(estimate.parts_itemized === false && !parts.length);
   const labourItemized = !(estimate.labour_itemized === false && !labour.length);
   const total = (id: string, label: string, value: number, change?: (raw: string) => void, note?: string) => <div className={styles.totalRow}>
     <label htmlFor={id}>{label}{note ? <small>{note}</small> : null}</label>
-    {change ? <input id={id} type="number" min={0} step="any" value={scalar(estimate[id.replace("salvage-estimate-", "")])} disabled={disabled} onChange={(event) => change(event.target.value)} />
+    {change ? <input id={id} type="number" min={0} step="any" value={estimateValue(id.replace("salvage-estimate-", ""))} disabled={disabled} onChange={(event) => change(event.target.value)} />
       : <input id={id} type="text" readOnly tabIndex={-1} className={styles.computed} value={formatMoney(value, currency)} />}
   </div>;
   const moreRow = (key: string, fields: readonly (readonly [string, string, string])[], list: Json[], index: number, listKey: "repair_items" | "labour_breakdown", span: number) =>
@@ -221,7 +241,7 @@ export function RepairEstimateEditor({ draft, update, disabled, currency }: { dr
     </div>;
   };
   const fromRate = (rate: number | null, computed: number, used: boolean) => rate === null ? undefined
-    : `Leave at 0 to use the rate${used ? `: ${rate}% = ${formatMoney(computed, currency)}` : ""}`;
+    : `Leave blank to use the rate${used ? `: ${rate}% = ${formatMoney(computed, currency)}` : ""}`;
 
   return <div className={styles.estimate}>
     <div className={styles.estimateLines}>

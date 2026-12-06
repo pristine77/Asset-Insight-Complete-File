@@ -41,6 +41,7 @@ describe("the drawn signature field", () => {
     ["a web address", "https://example.test/signature.png"],
     ["another image type", "data:image/gif;base64,R0lGODlh"],
     ["an SVG", "data:image/svg+xml;base64,PHN2Zz4="],
+    ["non-image bytes with a PNG data URL", "data:image/png;base64,bm90IGFuIGltYWdl"],
     ["plain text", "my signature"],
     ["a number", 42],
   ])("refuses %s", (_label, value) => {

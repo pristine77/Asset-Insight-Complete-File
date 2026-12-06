@@ -236,8 +236,8 @@ function MainApp() {
      Now it goes where the screen's own Back goes, and leaves the app only
      from a home screen (Dashboard, the CRM Dashboard, the workspace
      chooser). Forms, the menu and the notification list are modals and
-     close themselves on Back. A Salvage preview handles Back itself, so its
-     "Leave unsaved changes?" question still comes first. Registered again
+     close themselves on Back. Report previews handle Back themselves so
+     their unsaved-changes checks can run. Registered again
      on every change, so this listener is the newest and is asked first.
   */
   useEffect(() => {
@@ -247,12 +247,7 @@ function MainApp() {
         setDrawerOpen(false);
         return true;
       }
-      if (activeScreen === 'preview' && previewTarget) {
-        if (previewTarget.reportType === 'Salvage') return false;
-        setPreviewTarget(null);
-        setActiveScreen(previewTarget.returnScreen);
-        return true;
-      }
+      if (activeScreen === 'preview' && previewTarget) return false;
       const home: ScreenName = crmMode === 'crm' ? 'crmDashboard' : 'dashboard';
       if (activeScreen === home || activeScreen === 'dashboard' || activeScreen === 'crmEntry') return false;
       setActiveScreen(activeScreen === 'crmCalendar' || activeScreen === 'crmOutlookCalendar' ? 'crmTasks' : home);

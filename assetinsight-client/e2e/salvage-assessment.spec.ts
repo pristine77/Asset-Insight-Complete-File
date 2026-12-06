@@ -86,7 +86,8 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto("/salvage/preview/enterprise-1");
     await expect(page).toHaveURL(/\/salvage\/preview\/enterprise-1$/);
     await expect(page).toHaveTitle(/Asset Insight/i);
-    await expect(page.getByRole("heading", { name: "Salvage report preview", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^Salvage report preview/ })).toBeVisible();
+    await page.getByRole("tab", { name: "Research", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Saved Canadian assessment" })).toBeVisible();
     await expect(page.getByLabel("Fair market value", { exact: true })).toHaveCount(0);
     await expect(page.getByTestId("saved-as-is-value")).toHaveText("Unavailable");

@@ -3,11 +3,15 @@ import { Alert, Image, PanResponder, StyleSheet, Text, TouchableOpacity, View } 
 import { Feather } from "@expo/vector-icons";
 import {
   Canvas,
-  drawAsImage,
-  Group,
   ImageFormat,
+  PaintStyle,
   Path as SkiaPathNode,
   Skia,
+  StrokeCap,
+  StrokeJoin,
+  type SkImage,
+  type SkPaint,
+  type SkSurface,
 } from "@shopify/react-native-skia";
 
 /**
@@ -70,50 +74,54 @@ const AppraiserSignaturePad = ({
   const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
   const strokesRef = useRef<SignatureStroke[]>([]);
   const drawingRef = useRef(false);
+  const lastExport = useRef("");
 
   useEffect(() => {
-    strokesRef.current = strokes;
-  }, [strokes]);
+    if ((value || "") === lastExport.current || !strokesRef.current.length) return;
+    drawingRef.current = false;
+    strokesRef.current = [];
+    setStrokes([]);
+  }, [value]);
 
   const exportSignature = useCallback(
-    async (nextStrokes: SignatureStroke[]) => {
-      const usefulStrokes = nextStrokes.filter((stroke) => stroke.length > 0);
-      if (usefulStrokes.length === 0) {
-        onChange(null);
-        return;
-      }
-
+    (nextStrokes: SignatureStroke[]) => {
+      let surface: SkSurface | null = null;
+      let paint: SkPaint | undefined;
+      let snapshot: SkImage | undefined;
       try {
-        const rendered = await drawAsImage(
-          <Group>
-            {usefulStrokes.map((stroke, index) => (
-              <SkiaPathNode
-                key={`export-${index}`}
-                path={buildSignaturePath(
-                  stroke,
-                  SIGNATURE_OUTPUT_WIDTH,
-                  SIGNATURE_OUTPUT_HEIGHT
-                )}
-                color="#111827"
-                style="stroke"
-                strokeWidth={9}
-                strokeCap="round"
-                strokeJoin="round"
-              />
-            ))}
-          </Group>,
-          { width: SIGNATURE_OUTPUT_WIDTH, height: SIGNATURE_OUTPUT_HEIGHT }
-        );
-
-        if (!rendered) {
-          throw new Error("Unable to render signature.");
+        // Commit the complete drawing before the report's Save action can run.
+        surface = Skia.Surface.MakeOffscreen(SIGNATURE_OUTPUT_WIDTH, SIGNATURE_OUTPUT_HEIGHT);
+        if (!surface) throw new Error("Unable to render signature.");
+        paint = Skia.Paint();
+        const canvas = surface.getCanvas();
+        canvas.clear(Skia.Color("transparent"));
+        paint.setAntiAlias(true);
+        paint.setColor(Skia.Color("#111827"));
+        paint.setStyle(PaintStyle.Stroke);
+        paint.setStrokeWidth(9);
+        paint.setStrokeCap(StrokeCap.Round);
+        paint.setStrokeJoin(StrokeJoin.Round);
+        for (const stroke of nextStrokes) {
+          const path = buildSignaturePath(stroke, SIGNATURE_OUTPUT_WIDTH, SIGNATURE_OUTPUT_HEIGHT);
+          try {
+            canvas.drawPath(path, paint);
+          } finally {
+            path.dispose();
+          }
         }
-
-        const base64 = rendered.encodeToBase64(ImageFormat.PNG, 100);
-        onChange(`data:image/png;base64,${base64}`);
+        surface.flush();
+        snapshot = surface.makeImageSnapshot();
+        const base64 = snapshot.encodeToBase64(ImageFormat.PNG, 100);
+        if (!base64) throw new Error("Unable to encode signature.");
+        lastExport.current = `data:image/png;base64,${base64}`;
+        onChange(lastExport.current);
       } catch (error) {
         console.error("[PreviewSignature] Export failed:", error);
         Alert.alert("Signature", "Unable to save the signature. Please try again.");
+      } finally {
+        snapshot?.dispose();
+        paint?.dispose();
+        surface?.dispose();
       }
     },
     [onChange]
@@ -139,7 +147,7 @@ const AppraiserSignaturePad = ({
             event.nativeEvent.locationX,
             event.nativeEvent.locationY
           );
-          const nextStrokes = [...(value ? [] : strokesRef.current), [point]];
+          const nextStrokes = [...strokesRef.current, [point]];
           strokesRef.current = nextStrokes;
           setStrokes(nextStrokes);
         },
@@ -167,23 +175,26 @@ const AppraiserSignaturePad = ({
         onPanResponderRelease: () => {
           if (!drawingRef.current) return;
           drawingRef.current = false;
-          void exportSignature(strokesRef.current);
+          if (!disabled) exportSignature(strokesRef.current);
         },
         onPanResponderTerminate: () => {
           if (!drawingRef.current) return;
           drawingRef.current = false;
-          void exportSignature(strokesRef.current);
+          if (!disabled) exportSignature(strokesRef.current);
         },
       }),
-    [disabled, exportSignature, getPoint, value]
+    [disabled, exportSignature, getPoint]
   );
 
   const handleClear = () => {
     if (disabled) return;
+    lastExport.current = "";
+    drawingRef.current = false;
     strokesRef.current = [];
     setStrokes([]);
     onChange(null);
   };
+  const canClear = !disabled && (!!value || strokes.length > 0);
 
   return (
     <View style={styles.card}>
@@ -195,10 +206,10 @@ const AppraiserSignaturePad = ({
         <TouchableOpacity
           style={[
             styles.clearBtn,
-            (!value || disabled) && styles.clearBtnDisabled,
+            !canClear && styles.clearBtnDisabled,
           ]}
           onPress={handleClear}
-          disabled={!value || disabled}
+          disabled={!canClear}
           activeOpacity={0.85}
         >
           <Feather name="x" size={14} color="#374151" />
@@ -206,6 +217,7 @@ const AppraiserSignaturePad = ({
         </TouchableOpacity>
       </View>
       <View
+        testID="appraiser-signature-area"
         style={styles.canvasWrap}
         onLayout={(event) => {
           const { width, height } = event.nativeEvent.layout;
@@ -216,29 +228,31 @@ const AppraiserSignaturePad = ({
         }}
         {...panResponder.panHandlers}
       >
-        {value && strokes.length === 0 ? (
-          <Image
-            source={{ uri: value }}
-            resizeMode="contain"
-            style={styles.previewImage}
-          />
-        ) : null}
-        <Canvas style={styles.canvas}>
-          {strokes.map((stroke, index) => (
-            <SkiaPathNode
-              key={`signature-${index}`}
-              path={buildSignaturePath(stroke, canvasSize.width, canvasSize.height)}
-              color="#111827"
-              style="stroke"
-              strokeWidth={4}
-              strokeCap="round"
-              strokeJoin="round"
+        <View pointerEvents="none" style={styles.canvasContent}>
+          {value && strokes.length === 0 ? (
+            <Image
+              source={{ uri: value }}
+              resizeMode="contain"
+              style={styles.previewImage}
             />
-          ))}
-        </Canvas>
-        {!value && strokes.length === 0 ? (
-          <Text style={styles.placeholder}>Draw signature here</Text>
-        ) : null}
+          ) : null}
+          <Canvas style={styles.canvas}>
+            {strokes.map((stroke, index) => (
+              <SkiaPathNode
+                key={`signature-${index}`}
+                path={buildSignaturePath(stroke, canvasSize.width, canvasSize.height)}
+                color="#111827"
+                style="stroke"
+                strokeWidth={4}
+                strokeCap="round"
+                strokeJoin="round"
+              />
+            ))}
+          </Canvas>
+          {!value && strokes.length === 0 ? (
+            <Text style={styles.placeholder}>Draw signature here</Text>
+          ) : null}
+        </View>
       </View>
       <Text style={[styles.status, value ? { color: themeColor } : null]}>
         {value ? signedText : emptyText}
@@ -312,6 +326,11 @@ const styles = StyleSheet.create({
   },
   canvas: {
     ...StyleSheet.absoluteFillObject,
+  },
+  canvasContent: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: "center",
+    justifyContent: "center",
   },
   previewImage: {
     ...StyleSheet.absoluteFillObject,
