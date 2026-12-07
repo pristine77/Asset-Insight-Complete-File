@@ -60,6 +60,12 @@ export interface AuctioneerAppraisal {
   items: AuctioneerAppraisalItem[];
 }
 
+/**
+ * The Incoming list. staleSince (an ISO time) is set when Auctioneer 2.0 was
+ * too slow or unreachable and the server sent the last list it loaded.
+ */
+export type AuctioneerIncomingList = AuctioneerIncomingItem[] & { staleSince?: string };
+
 export function isAppraisal(item: { kind?: string } | null | undefined): boolean {
   return item?.kind === 'salvageAppraisal';
 }
@@ -704,12 +710,21 @@ class AuctioneerService {
     };
   }
 
-  async getIncoming(forceRefresh = false): Promise<AuctioneerIncomingItem[]> {
+  async getIncoming(forceRefresh = false): Promise<AuctioneerIncomingList> {
     // includeSalvage asks for this user's Appraisals too, as the website does.
     const response = await api.get('/auctioneer/incoming', {
       params: { includeSalvage: '1', ...(forceRefresh ? { refresh: true } : {}) },
     });
-    const value = response.data?.data;
+    const items = this.parseIncomingRows(response.data?.data);
+    // Auctioneer 2.0 slow or unreachable (2026-12-07): the server's last good
+    // list, and since when.
+    const staleSince = response.data?.staleSince;
+    return typeof staleSince === 'string' && Number.isFinite(Date.parse(staleSince))
+      ? Object.assign(items, { staleSince })
+      : items;
+  }
+
+  private parseIncomingRows(value: any): AuctioneerIncomingItem[] {
     const rows = Array.isArray(value) ? value : value?.items;
     if (
       !Array.isArray(rows) ||

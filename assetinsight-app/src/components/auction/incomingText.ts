@@ -70,6 +70,18 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   uses, so Riley reads one story on both. An Appraisal is worked as an Asset
   report and its approved, released PDF is sent back by the user.
 */
+/**
+ * Auctioneer 2.0 slow (2026-12-07): the server sent the last list it loaded
+ * instead of an error. Says since when, and how to try again.
+ */
+export function staleListText(staleSince: string): string {
+  const at = new Date(staleSince);
+  const time = Number.isFinite(at.getTime())
+    ? at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    : '';
+  return `Auctioneer 2.0 is slow to answer, so this is your list${time ? ` as of ${time}` : ''}. Pull down to check again.`;
+}
+
 /** "3 Schedule A items · Appraisal". */
 export function appraisalScope(itemCount: number): string {
   return `${plural(itemCount, 'Schedule A item')} · Appraisal`;

@@ -1830,3 +1830,89 @@ describe("Incoming 'See Schedule A' descriptions (owner 2026-12-03)", () => {
     expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
   });
 });
+
+/*
+  Owner, 2026-12-07 ("fix it"): Auctioneer 2.0 answered fresh Incoming reads in
+  9.8 s and 15.1 s against the 15 s limit, and each read over it showed the red
+  "could not connect to Auctioneer" message on the phone. The list now falls
+  back to the user's last good reads and says since when; claiming still reads
+  Auctioneer 2.0 fresh and fails closed.
+*/
+describe.sequential("Incoming when Auctioneer 2.0 is slow", () => {
+  const timeout = () => new Auctioneer2ClientError("Auctioneer 2.0 did not respond before the timeout.", {
+    statusCode: 504,
+    code: "auctioneer2_timeout",
+  });
+
+  it("shows the last good list with its time instead of an error, and claiming still fails closed", async () => {
+    const user = await createUser("slow-upstream");
+    const userId = String(user._id);
+    upstream.listIncomingTasks.mockImplementation((id: string) => Promise.resolve([assignedTask(id)]));
+    const token = jwt.sign({ id: userId, role: "user" }, process.env.JWT_SECRET!, { expiresIn: "30m" });
+
+    const good = await request(app).get("/api/auctioneer/incoming").set("Authorization", `Bearer ${token}`);
+    expect(good.status).toBe(200);
+    expect(good.body.data.map((row: any) => row.contractNo)).toEqual(["C-100"]);
+    expect(good.body).not.toHaveProperty("staleSince");
+
+    upstream.listIncomingContracts.mockRejectedValue(timeout());
+    const before = Date.now();
+    const slow = await request(app).get("/api/auctioneer/incoming?refresh=true").set("Authorization", `Bearer ${token}`);
+    expect(slow.status).toBe(200);
+    expect(slow.body.data).toEqual(good.body.data);
+    expect(Date.parse(slow.body.staleSince)).toBeLessThanOrEqual(before);
+
+    // Claiming never works from an old read.
+    await expect(integration.claimAuctioneerIncoming(good.body.data[0].cycleKey, userId, "asset"))
+      .rejects.toMatchObject({ code: "auctioneer2_timeout" });
+    expect(await AuctioneerWorkItem.countDocuments()).toBe(0);
+
+    // A fresh read that works again drops the note.
+    upstream.listIncomingContracts.mockImplementation(() => upstream.listContracts());
+    const back = await request(app).get("/api/auctioneer/incoming?refresh=true").set("Authorization", `Bearer ${token}`);
+    expect(back.status).toBe(200);
+    expect(back.body).not.toHaveProperty("staleSince");
+  });
+
+  it("still fails without a last good list, after a reassignment or Re-Open, and after 30 minutes", async () => {
+    const userId = String((await createUser("slow-no-fallback"))._id);
+    upstream.listIncomingTasks.mockImplementation((id: string) => Promise.resolve([assignedTask(id)]));
+    upstream.listIncomingContracts.mockRejectedValue(timeout());
+    await expect(integration.listAuctioneerIncoming(true, userId)).rejects.toMatchObject({ statusCode: 504 });
+
+    upstream.listIncomingContracts.mockImplementation(() => upstream.listContracts());
+    await integration.listAuctioneerIncoming(true, userId);
+    integration.clearAuctioneer2IncomingCacheForUser(userId);
+    upstream.listIncomingContracts.mockRejectedValue(timeout());
+    await expect(integration.listAuctioneerIncoming(true, userId)).rejects.toMatchObject({ statusCode: 504 });
+
+    upstream.listIncomingContracts.mockImplementation(() => upstream.listContracts());
+    const rows = await integration.listAuctioneerIncoming(true, userId);
+    expect(integration.incomingStaleSince(rows)).toBeUndefined();
+    upstream.listIncomingContracts.mockRejectedValue(timeout());
+    const stale = await integration.listAuctioneerIncoming(true, userId);
+    expect(integration.incomingStaleSince(stale)).toEqual(expect.any(Number));
+    const now = Date.now();
+    const later = vi.spyOn(Date, "now").mockReturnValue(now + 31 * 60_000);
+    try {
+      await expect(integration.listAuctioneerIncoming(true, userId)).rejects.toMatchObject({ statusCode: 504 });
+    } finally {
+      later.mockRestore();
+    }
+  });
+
+  it("never hides a wrong answer from Auctioneer 2.0 behind the last good list", async () => {
+    const userId = String((await createUser("slow-domain"))._id);
+    upstream.listIncomingContracts.mockResolvedValue([proposalContract(userId, "825291")]);
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    await integration.listAuctioneerIncoming(true, userId);
+
+    upstream.listIncomingContracts.mockResolvedValue([
+      proposalContract(new mongoose.Types.ObjectId().toString(), "825291"),
+    ]);
+    await expect(integration.listAuctioneerIncoming(true, userId)).rejects.toMatchObject({
+      statusCode: 502,
+      code: "auctioneer2_invalid_response",
+    });
+  });
+});

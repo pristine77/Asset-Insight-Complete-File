@@ -1,6 +1,6 @@
 import React from 'react';
 import { StyleSheet } from 'react-native';
-import { act, fireEvent, render as nativeRender, screen } from '@testing-library/react-native';
+import { act, fireEvent, render as nativeRender, screen, waitFor } from '@testing-library/react-native';
 import { ThemeProvider } from '../../context/ThemeContext';
 import AuctioneerIncoming, { retainAuctioneerAccessRevision } from './AuctioneerIncoming';
 import AuctionManagementScreen from '../../screens/AuctionManagementScreen';
@@ -245,6 +245,44 @@ it('shows a retryable connection error without opening a form', async () => {
   expect(await screen.findByText('Contract 93530')).toBeTruthy();
   expect(auctioneerService.getIncoming).toHaveBeenLastCalledWith(true);
   expect(auctioneerService.claim).not.toHaveBeenCalled();
+});
+
+/*
+ * Owner, 2026-12-07 ("fix it"): Auctioneer 2.0 took 10–15 s for a fresh read,
+ * and the phone forced one each time a form closed, so it showed "could not
+ * connect" far more than the website. Only the refresh button, pull-down,
+ * Retry and Re-Open ask for a fresh read now; a list the server sent from its
+ * last good reads says since when instead of showing an error.
+ */
+it('reloads without a fresh Auctioneer read after a form closes', async () => {
+  await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+  expect(auctioneerService.getIncoming).toHaveBeenLastCalledWith(false);
+  await fireEvent.press(await screen.findByRole('button', { name: 'Open contract 93530 as Asset' }));
+  await fireEvent.press(await screen.findByRole('button', { name: 'Close Asset form' }));
+  await waitFor(() => expect(auctioneerService.getIncoming).toHaveBeenCalledTimes(2));
+  expect(auctioneerService.getIncoming).toHaveBeenLastCalledWith(false);
+});
+
+it('asks for a fresh read when the refresh button is pressed', async () => {
+  const view = await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+  await screen.findByText('Contract 93530');
+  await view.rerender(<ThemeProvider><AuctioneerIncoming refreshVersion={1} onOpenReport={jest.fn()} /></ThemeProvider>);
+  await waitFor(() => expect(auctioneerService.getIncoming).toHaveBeenLastCalledWith(true));
+});
+
+it('shows the last good list with its time when Auctioneer 2.0 is slow', async () => {
+  jest.mocked(auctioneerService.getIncoming).mockResolvedValue(
+    Object.assign([available], { staleSince: '2026-12-07T19:42:00.000Z' })
+  );
+  await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+  expect(await screen.findByText('Contract 93530')).toBeTruthy();
+  expect(screen.getByText(/^Auctioneer 2.0 is slow to answer, so this is your list as of .+. Pull down to check again.$/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Retry assigned contracts' })).toBeNull();
+
+  jest.mocked(auctioneerService.getIncoming).mockResolvedValue([available]);
+  await fireEvent.press(screen.getByRole('button', { name: 'Open contract 93530 as Asset' }));
+  await fireEvent.press(await screen.findByRole('button', { name: 'Close Asset form' }));
+  await waitFor(() => expect(screen.queryByText(/slow to answer/)).toBeNull());
 });
 
 it('does not expose open actions for work claimed by another user', async () => {

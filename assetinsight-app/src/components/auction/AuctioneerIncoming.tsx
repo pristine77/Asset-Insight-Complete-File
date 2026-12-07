@@ -37,6 +37,7 @@ import {
   plural,
   readableCase,
   sameName,
+  staleListText,
 } from './incomingText';
 import ListNumberBadge from '../ListNumberBadge';
 
@@ -97,6 +98,8 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   const [unavailableMessage, setUnavailableMessage] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // Set when Auctioneer 2.0 was slow and the server sent its last good list.
+  const [staleSince, setStaleSince] = useState('');
   const [permissionRevision, setPermissionRevision] = useState(0);
   const [opening, setOpening] = useState<string | null>(null);
   const [setup, setSetup] = useState<AuctioneerWorkItemSetup | null>(null);
@@ -109,7 +112,14 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   const queueOwner = useRef(OfflineCaptureStore.getOwnerId());
   const queueAuthEpoch = useRef(getAuthOperationEpoch());
 
-  const load = useCallback(async (refresh = false) => {
+  /*
+    refresh shows the pull-down spinner. fresh asks the server to read
+    Auctioneer 2.0 again rather than reuse its list from the last few seconds:
+    only the refresh button, pull-down, Retry and Re-Open do, as on the
+    website (2026-12-07: fresh reads took 10–15 s, and closing every form
+    forced one, so the phone showed "could not connect" far more often).
+  */
+  const load = useCallback(async (refresh = false, fresh = refresh) => {
     const revision = ++readRevision.current;
     const owner = OfflineCaptureStore.getOwnerId();
     const authEpoch = getAuthOperationEpoch();
@@ -124,6 +134,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       setArrivalErrors({ waiting: '', completed: '' });
       setArrivalRequest(null);
       setNotice('');
+      setStaleSince('');
     }
     const isCurrent = () =>
       mounted.current &&
@@ -155,7 +166,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
         return false;
       }
       const [next, arrival, sent] = await Promise.all([
-        auctioneerService.getIncoming(refresh),
+        auctioneerService.getIncoming(fresh),
         // An unreadable arrival list keeps the last one; contracts still load.
         auctioneerService.getArrivalPhotoRequests().then(rows => ({ rows, error: '' }), cause => ({ rows: null, error: auctioneerErrorMessage(cause, 'Could not load waiting arrival photos. Retry to check for updates.') })),
         auctioneerService.getCompletedArrivalPhotoRequests().then(rows => ({ rows, error: '' }), cause => ({ rows: null, error: auctioneerErrorMessage(cause, 'Could not load completed arrival photos. Retry to check for updates.') })),
@@ -164,6 +175,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       if (arrival.rows) setArrivalRequests(arrival.rows);
       if (sent.rows) setCompletedArrival(sent.rows);
       setArrivalErrors({ waiting: arrival.error, completed: sent.error });
+      setStaleSince(next.staleSince ?? '');
       setItems(next.map((item) => retainAuctioneerAccessRevision(
         item,
         receivedRevisions.current.get(item.contractId)
@@ -337,14 +349,16 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
     }
   }, []);
 
+  // Closing a form or Arrival Photos reloads without a fresh Auctioneer 2.0
+  // read: the server rebuilds the rows from its own claims and reports.
   const close = useCallback(() => {
     setSetup(null);
     setDraftId(undefined);
-    void load(true);
+    void load(true, false);
   }, [load]);
   const closeArrival = useCallback(() => {
     setArrivalRequest(null);
-    void load(true);
+    void load(true, false);
   }, [load]);
 
   const renderArrivalRequest = useCallback(
@@ -417,7 +431,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   const nextForm = useCallback(
     (next: AuctioneerWorkItemSetup) => {
       setSetup(next);
-      void load(true);
+      void load(true, false);
     },
     [load]
   );
@@ -742,6 +756,9 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
               </View>
             )}
             {!!notice && <Text accessibilityLiveRegion="polite" style={styles.meta}>{notice}</Text>}
+            {!!staleSince && !error && (
+              <Text accessibilityLiveRegion="polite" style={styles.meta}>{staleListText(staleSince)}</Text>
+            )}
             {!!error && (
               <View accessibilityLiveRegion="polite" style={styles.error}>
                 <Text style={styles.errorText}>{error}</Text>

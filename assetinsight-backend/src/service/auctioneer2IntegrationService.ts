@@ -1063,6 +1063,77 @@ async function loadIncomingSource(
   return { contracts, tasks, proposalLists };
 }
 
+/*
+   ── LAST GOOD READS (owner 2026-12-07: "fix it") ───────────────────────────
+
+   Auctioneer 2.0 was slow to answer: fresh Incoming reads took 9.8 s and
+   15.1 s against the 15 s limit, and every one over it showed users the red
+   "could not connect to Auctioneer" message instead of their list. When a
+   read for the Incoming LIST times out, cannot reach Auctioneer 2.0, or is
+   refused as busy (429 / 5xx), the list is built from the user's last good
+   reads instead, for up to INCOMING_LAST_GOOD_MS, and says since when.
+
+   Only the list does this. Claiming, setup, Re-Open and sending read
+   Auctioneer 2.0 fresh and still fail closed, so an old read can show a
+   contract but never grant work on it. The rows themselves are still built
+   from this server's own claims and reports, so a claim made since shows.
+   A reassignment or Re-Open (clearAuctioneer2IncomingCacheForUser) drops
+   the user's last good reads, since they no longer match Auctioneer.
+*/
+const INCOMING_LAST_GOOD_MS = 30 * 60_000;
+const lastGoodIncomingSources = new Map<string, { source: IncomingSource; at: number }>();
+
+function isSlowOrUnreachable(error: unknown): boolean {
+  if (!(error instanceof Auctioneer2ClientError)) return false;
+  if (error.code === "auctioneer2_timeout" || error.code === "auctioneer2_unreachable") return true;
+  const upstream = Number(error.upstreamStatus);
+  return error.code === "auctioneer2_upstream_error" && (upstream === 429 || upstream >= 500);
+}
+
+async function loadIncomingSourceForList(
+  userId: string,
+  force: boolean
+): Promise<{ source: IncomingSource; staleSince?: number }> {
+  const key = contractCacheKey(userId);
+  const generation = incomingCacheGenerations.get(key) || 0;
+  try {
+    const source = await loadIncomingSource(userId, force);
+    if ((incomingCacheGenerations.get(key) || 0) === generation) {
+      lastGoodIncomingSources.set(key, { source, at: Date.now() });
+    }
+    return { source };
+  } catch (error) {
+    const lastGood = lastGoodIncomingSources.get(key);
+    if (!isSlowOrUnreachable(error) || !lastGood) throw error;
+    const ageMs = Date.now() - lastGood.at;
+    if (ageMs > INCOMING_LAST_GOOD_MS) {
+      lastGoodIncomingSources.delete(key);
+      throw error;
+    }
+    console.warn("[Auctioneer2] Incoming built from the last good reads", {
+      userId,
+      code: (error as Auctioneer2ClientError).code,
+      ageMs,
+    });
+    return { source: lastGood.source, staleSince: lastGood.at };
+  }
+}
+
+/* Marks a list built from last good reads, without changing its JSON. */
+const INCOMING_STALE_SINCE = Symbol("incomingStaleSince");
+
+function withStaleSince<T extends unknown[]>(rows: T, staleSince: number | undefined): T {
+  if (staleSince !== undefined) Object.defineProperty(rows, INCOMING_STALE_SINCE, { value: staleSince });
+  return rows;
+}
+
+/** When an Incoming list was built from last good reads: their time (ms), else undefined. */
+export function incomingStaleSince(rows: unknown): number | undefined {
+  if (!Array.isArray(rows)) return undefined;
+  const value = (rows as unknown as Record<symbol, unknown>)[INCOMING_STALE_SINCE];
+  return typeof value === "number" ? value : undefined;
+}
+
 export function clearAuctioneer2IncomingCacheForTests() {
   contractCaches.clear();
   contractPromises.clear();
@@ -1076,6 +1147,7 @@ export function clearAuctioneer2IncomingCacheForTests() {
   reassignedAwayCheckedAt.clear();
   reassignedAwayReads.clear();
   incomingListReads.clear();
+  lastGoodIncomingSources.clear();
   reassignedAwayUnavailableUntil = 0;
   clearScheduleADescriptionCacheForTests();
   clearSalvageAppraisalCacheForTests();
@@ -1177,6 +1249,7 @@ export function clearAuctioneer2IncomingCacheForUser(userId: string) {
   incomingCacheGenerations.set(userKey, (incomingCacheGenerations.get(userKey) || 0) + 1);
   contractPromises.delete(userKey);
   contractCaches.delete(contractCacheKey(userId));
+  lastGoodIncomingSources.delete(userKey);
   const prefix = `${userId.trim().toLowerCase()}\u0000`;
   for (const key of taskCaches.keys()) {
     if (key.startsWith(prefix)) taskCaches.delete(key);
@@ -1611,11 +1684,16 @@ async function buildAuctioneerIncoming(
   const salvageRowsRead = options.includeSalvage === true ? salvageAppraisalIncomingRows(userId, force) : Promise.resolve([]);
   // Asked beside the contracts and tasks, not after them; it never rejects.
   const reassignedAwayRead = readReassignedAway(userId, force);
-  const source = await loadIncomingSource(userId, force);
-  try {
-    await settleAuctioneerReassignments(userId, source, force, reassignedAwayRead);
-  } catch (error) {
-    console.error("[Auctioneer2] reassignment hand-over skipped for this read", { userId, error });
+  const { source, staleSince } = await loadIncomingSourceForList(userId, force);
+  // A hand-over compares Auctioneer's current assignments with saved work, so
+  // it never runs on last good reads; nor does any further fresh read.
+  const freshReads = force && staleSince === undefined;
+  if (staleSince === undefined) {
+    try {
+      await settleAuctioneerReassignments(userId, source, force, reassignedAwayRead);
+    } catch (error) {
+      console.error("[Auctioneer2] reassignment hand-over skipped for this read", { userId, error });
+    }
   }
   const contracts = source.contracts.map(normalizeAuctioneer2Contract).filter((c): c is NormalizedContract => Boolean(c));
   const captureStates = await AuctioneerContractClose.find({ user: userId, contractId: { $in: contracts.map(c => c.id) } }).lean();
@@ -1893,7 +1971,9 @@ async function buildAuctioneerIncoming(
     .map(({ row }) => row);
   const activeRows = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows];
   const salvageRows = await salvageRowsRead;
-  if (options.describeScheduleA === false) return [...activeRows, ...frozenRows, ...completedRows, ...salvageRows];
+  if (options.describeScheduleA === false) {
+    return withStaleSince([...activeRows, ...frozenRows, ...completedRows, ...salvageRows], staleSince);
+  }
 
   // A historical work item or an individual incoming task does not authorize
   // reading the contract's current inventory. Require the scoped contract feed.
@@ -1908,10 +1988,13 @@ async function buildAuctioneerIncoming(
   const described = await withScheduleADescriptions(eligible, userId, (contractId, scope) => {
     // Proposal list admission already refreshed the scoped read, but the
     // description may be the first whole-contract read on this refresh.
-    return readProposalList(contractId, scope, { fresh: force && !scope });
-  }, { fresh: force, scheduleAContractIds });
+    return readProposalList(contractId, scope, { fresh: freshReads && !scope });
+  }, { fresh: freshReads, scheduleAContractIds });
   const replacement = new Map(eligible.map((row, index) => [row, described[index]]));
-  return [...activeRows.map((row) => replacement.get(row) ?? row), ...frozenRows, ...completedRows, ...salvageRows];
+  return withStaleSince(
+    [...activeRows.map((row) => replacement.get(row) ?? row), ...frozenRows, ...completedRows, ...salvageRows],
+    staleSince
+  );
 }
 
 /*

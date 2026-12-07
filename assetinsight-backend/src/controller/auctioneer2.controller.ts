@@ -15,6 +15,7 @@ import {
   getAuctioneerIncomingSummary,
   getAuctioneerWorkItemSetup,
   listAuctioneerDeliveries,
+  incomingStaleSince,
   listAuctioneerIncoming,
   markAuctioneerProposalItemsNotFound,
   queueAuctioneerDelivery,
@@ -105,9 +106,14 @@ export async function getAuctioneerIncoming(req: AuthRequest, res: Response) {
     // Refresh is explicit because an upstream fetch can be slower and less reliable
     // than serving the integration service's current view.
     const force = String(req.query.refresh || "").toLowerCase() === "true";
+    const rows = await listAuctioneerIncoming(force, requireUserId(req), { includeSalvage: req.query.includeSalvage === "1" });
+    // Auctioneer 2.0 slow or unreachable (2026-12-07): the list from the last
+    // good reads, and since when, instead of an error.
+    const staleSince = incomingStaleSince(rows);
     return res.json({
       success: true,
-      data: await listAuctioneerIncoming(force, requireUserId(req), { includeSalvage: req.query.includeSalvage === "1" }),
+      data: rows,
+      ...(staleSince !== undefined ? { staleSince: new Date(staleSince).toISOString() } : {}),
     });
   } catch (error) {
     return sendIntegrationError(res, error);

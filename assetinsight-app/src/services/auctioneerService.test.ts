@@ -48,6 +48,20 @@ it('loads Incoming through the protected production API path and preserves contr
   expect(result[0]).toMatchObject({ ...row, customerName: '', eventTitle: '', location: '' });
 });
 
+// Owner, 2026-12-07: Auctioneer 2.0 slow; the server sends its last good list and since when.
+it('passes on when a list came from the last good reads', async () => {
+  const row = { cycleKey: 'cycle', contractId: 'contract', contractNo: '93530', kind: 'unknown', lotCount: 0, status: 'available' };
+  jest.mocked(api.get).mockResolvedValue({ data: { data: [row], staleSince: '2026-12-07T19:42:00.000Z' } });
+  const stale = await auctioneerService.getIncoming();
+  expect(stale.staleSince).toBe('2026-12-07T19:42:00.000Z');
+  expect(stale).toHaveLength(1);
+
+  jest.mocked(api.get).mockResolvedValue({ data: { data: [row], staleSince: 'not a time' } });
+  expect((await auctioneerService.getIncoming()).staleSince).toBeUndefined();
+  jest.mocked(api.get).mockResolvedValue({ data: { data: [row] } });
+  expect((await auctioneerService.getIncoming()).staleSince).toBeUndefined();
+});
+
 it('rejects malformed metadata instead of rendering an incomplete queue as success', async () => {
   jest
     .mocked(api.get)
