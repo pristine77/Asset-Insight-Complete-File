@@ -7,6 +7,8 @@ import AssetForm from "./AssetForm";
 import type { MixedLot } from "./mixed/types";
 import type { BackgroundUploadRequest } from "@/services/backgroundUploadManager";
 import { advanceAuthSession } from "@/lib/auth-storage";
+import { UploadPersistenceError } from "@/services/uploadResumeStore";
+import { IN_PAGE_UPLOAD_NOTICE } from "./inPageUploadNotice";
 
 type DraftProgress = {
   phase: "preparing" | "uploading" | "verifying" | "complete";
@@ -554,6 +556,39 @@ describe("AssetForm manual save and submission workflow", () => {
     expect(mocks.deleteScopedDraft).not.toHaveBeenCalled();
     expect(mocks.deleteDraftByClientId).not.toHaveBeenCalled();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Owner, 2026-12-07 (Colin, contract 94726: 44 lots, 289 photos): the browser
+   * had no room for the background copy and Submit stopped. It now uploads from
+   * the page and says so; any other refusal still stops for a decision.
+   */
+  it("uploads from the page when this browser cannot keep the background copy", async () => {
+    const onSuccess = vi.fn();
+    mocks.enqueue.mockRejectedValueOnce(new UploadPersistenceError(undefined, { storageUnavailable: true }));
+    mocks.createAsset.mockResolvedValueOnce({ reportId: "accepted-in-page", jobId: "job-in-page", status: "processing" });
+    render(<AssetForm onSuccess={onSuccess} />);
+    await waitForResolvedAssetLocation(); fillRequiredReportFields(); addTestMedia();
+    fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledWith(expect.stringContaining("Submission accepted")));
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+    expect(mocks.createAsset).toHaveBeenCalledOnce();
+    const request = mocks.enqueue.mock.calls[0][0] as BackgroundUploadRequest;
+    expect(mocks.createAsset.mock.calls[0][0]).toMatchObject({ client_submission_id: request.clientSubmissionId });
+    expect(mocks.toastWarning).toHaveBeenCalledWith(IN_PAGE_UPLOAD_NOTICE);
+    expect(screen.queryByText(/could not safely save/)).not.toBeInTheDocument();
+  });
+
+  it("still stops when the refusal is about the upload itself", async () => {
+    const onSuccess = vi.fn();
+    mocks.enqueue.mockRejectedValueOnce(new UploadPersistenceError("This upload is already saved. Use Finish upload to continue the original submission."));
+    render(<AssetForm onSuccess={onSuccess} />);
+    await waitForResolvedAssetLocation(); fillRequiredReportFields(); addTestMedia();
+    fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+    expect(await screen.findByText(/This upload is already saved/)).toBeInTheDocument();
+    expect(mocks.createAsset).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(mocks.toastWarning).not.toHaveBeenCalledWith(IN_PAGE_UPLOAD_NOTICE);
   });
 
   it.each([{}, { reportId: "unaccepted-placeholder", phase: "upload", status: "uploading" }])("does not clear a form for an incomplete acceptance receipt %j", async (receipt) => {

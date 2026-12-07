@@ -45,6 +45,8 @@ import { createLotListing } from "@/services/lotListing";
 import AuctioneerService, { type ArrivalPhotoRequest } from "@/services/auctioneer";
 import { invalidateArrivalPhotoLists } from "@/services/arrivalPhotoCache";
 import { backgroundUploads } from "@/services/backgroundUploadManager";
+import { browserStorageUnavailable } from "@/services/uploadResumeStore";
+import { IN_PAGE_UPLOAD_NOTICE } from "./inPageUploadNotice";
 import { describeOrderedFiles, orderedSubmissionFiles } from "@/services/uploadJobFiles";
 import { captureAuthSession, assertAuthSessionCurrent, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { isUploadReviewScope, type UploadReviewIdentity } from "@/services/uploadReviewNavigation";
@@ -485,6 +487,8 @@ export default function LotListingForm({
   const [submissionFinalizing, setSubmissionFinalizing] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
   const [preparingBackgroundUpload, setPreparingBackgroundUpload] = useState(false);
+  // The browser had no room for the background copy; uploading from the page.
+  const [uploadingInPage, setUploadingInPage] = useState(false);
   const [uploadStats, setUploadStats] = useState<{
     totalFiles: number;
     totalSize: number;
@@ -1885,6 +1889,13 @@ export default function LotListingForm({
         (await backgroundUploads.requiresFormSubmission(userId || "", "lot-listing", draftScopeId, jobId, { signal: controller.signal }));
       assertAuthSessionCurrent(submitSession);
       controller.signal.throwIfAborted();
+      /*
+         Owner, 2026-12-07 (Colin's 289-photo Asset report, as in AssetForm):
+         when this browser cannot keep the copy a background upload needs, the
+         listing uploads from this page instead of stopping. Any other refusal
+         still stops here for a decision.
+      */
+      let storageFallback = false;
       if (!mustStayInForm && userId) {
         setPreparingBackgroundUpload(true);
         const orderedFiles = orderedSubmissionFiles("lot-listing", lotsForSubmission);
@@ -1893,7 +1904,7 @@ export default function LotListingForm({
         }, requestedRevisionRef.current);
         assertAuthSessionCurrent(submitSession);
         controller.signal.throwIfAborted();
-        await backgroundUploads.enqueue({
+        storageFallback = !(await backgroundUploads.enqueue({
           ownerId: userId,
           kind: "lot-listing",
           scopeId: draftScopeId,
@@ -1916,7 +1927,15 @@ export default function LotListingForm({
             // Exact immutable retries are reconciled by the manager.
             return response;
           },
-        });
+        }).then(
+          () => true,
+          (handOffError) => {
+            if (browserStorageUnavailable(handOffError) && !controller.signal.aborted) return false;
+            throw handOffError;
+          }
+        ));
+      }
+      if (!mustStayInForm && userId && !storageFallback) {
         assertAuthSessionCurrent(submitSession);
         controller.signal.throwIfAborted();
         /*
@@ -1961,6 +1980,13 @@ export default function LotListingForm({
         toast.success(handedOff);
         onSuccess?.(handedOff);
         return;
+      }
+      if (storageFallback) {
+        assertAuthSessionCurrent(submitSession);
+        controller.signal.throwIfAborted();
+        setPreparingBackgroundUpload(false);
+        setUploadingInPage(true);
+        toast.warning(IN_PAGE_UPLOAD_NOTICE);
       }
       // This attempt is answering the conflict that sent it back here.
       backgroundUploads.clearForegroundRequirement("lot-listing", draftScopeId);
@@ -2024,6 +2050,7 @@ export default function LotListingForm({
         }
       } catch (submitError: any) {
         setPreparingBackgroundUpload(false);
+        setUploadingInPage(false);
         const isConflict =
           submitError?.response?.status === 409 &&
           submitError?.response?.data?.code === "ACTIVE_REPORT_EXISTS";
@@ -2096,6 +2123,7 @@ export default function LotListingForm({
         return;
       }
 
+      setUploadingInPage(false);
       setSubmitting(false);
       submitLockRef.current = false;
       if (activeFormOperationRef.current === "submit") {
@@ -2237,7 +2265,7 @@ export default function LotListingForm({
         <FormTransferProgressScreen
           mode="report-upload"
           percent={uploadPercent}
-          message={arrivalPhotos ? "Sending photos to Auctioneer. Keep this page open while their receipt is confirmed." : preparingBackgroundUpload ? "Saving the report and original media on this browser before closing the form. Keep this page open." : `Uploading ${uploadStats.totalFiles} file${
+          message={arrivalPhotos ? "Sending photos to Auctioneer. Keep this page open while their receipt is confirmed." : preparingBackgroundUpload ? "Saving the report and original media on this browser before closing the form. Keep this page open." : `${uploadingInPage ? `${IN_PAGE_UPLOAD_NOTICE} ` : ""}Uploading ${uploadStats.totalFiles} file${
             uploadStats.totalFiles === 1 ? "" : "s"
           }`}
           totalFiles={uploadStats.totalFiles}

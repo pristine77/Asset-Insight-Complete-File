@@ -1559,6 +1559,24 @@ describe("LotListingForm explicit save and upload workflow", () => {
     );
   });
 
+  // Owner, 2026-12-07 (Colin's 289-photo Asset report): no room for the
+  // background copy uploads the listing from the page instead of stopping.
+  it("uploads from the page when this browser cannot keep the background copy", async () => {
+    const { UploadPersistenceError } = await import("@/services/uploadResumeStore");
+    const { IN_PAGE_UPLOAD_NOTICE } = await import("./inPageUploadNotice");
+    mocks.enqueue.mockRejectedValueOnce(new UploadPersistenceError(undefined, { storageUnavailable: true }));
+    mocks.uploadReportFilesDirectToR2.mockReturnValueOnce(new Promise(() => {}));
+    render(<LotListingForm />);
+    await waitForResolvedLotLocation();
+    addValidListing();
+    fireEvent.click(screen.getByRole("button", { name: "Create Lot Listing" }));
+    const uploadScreen = await screen.findByRole("dialog", { name: "Uploading your report" });
+    await waitFor(() => expect(mocks.uploadReportFilesDirectToR2).toHaveBeenCalledOnce());
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+    expect(mocks.toastWarning).toHaveBeenCalledWith(IN_PAGE_UPLOAD_NOTICE);
+    expect(within(uploadScreen).getByText(/uploading from this page/)).toBeInTheDocument();
+  });
+
   it("cancels the legacy multipart fallback after upload-session incompatibility", async () => {
     let fallbackSignal: AbortSignal | undefined;
     const pendingFallback = deferred<Record<string, unknown>>();

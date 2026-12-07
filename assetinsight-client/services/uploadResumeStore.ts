@@ -32,9 +32,22 @@ interface ResumeDatabase extends DBSchema {
 const DATABASE_NAME = "cv-upload-snapshots";
 let databasePromise: Promise<IDBPDatabase<ResumeDatabase>> | null = null;
 export class UploadPersistenceError extends Error {
-  constructor(message = "This browser could not safely save the report and original photos for background upload. Keep the form open and retry, or free device storage first.") {
+  /**
+   * The browser itself could not keep the copy: no room (Colin's 289-photo
+   * report, 2026-12-07), site storage blocked or unavailable, or an original
+   * it could not read. The form can then upload from the page instead. False
+   * for every refusal about the upload itself (already saved, wrong account,
+   * changed media), which still needs a decision.
+   */
+  readonly storageUnavailable: boolean;
+  constructor(message = "This browser could not safely save the report and original photos for background upload. Keep the form open and retry, or free device storage first.", options: { storageUnavailable?: boolean } = {}) {
     super(message); this.name = "UploadPersistenceError";
+    this.storageUnavailable = options.storageUnavailable === true;
   }
+}
+/** Whether a hand-off failed only because this browser could not store its copy. */
+export function browserStorageUnavailable(error: unknown): boolean {
+  return error instanceof UploadPersistenceError && error.storageUnavailable;
 }
 export type UploadStoreGuard = { signal?: AbortSignal; isCurrent?: () => boolean };
 function guard(options?: UploadStoreGuard) {
@@ -45,7 +58,7 @@ function guard(options?: UploadStoreGuard) {
   };
 }
 function getDatabase() {
-  if (typeof indexedDB === "undefined") throw new UploadPersistenceError("Durable browser storage is unavailable. Keep this form open; enable site storage before starting a background upload.");
+  if (typeof indexedDB === "undefined") throw new UploadPersistenceError("Durable browser storage is unavailable. Keep this form open; enable site storage before starting a background upload.", { storageUnavailable: true });
   if (!databasePromise) databasePromise = openDB<ResumeDatabase>(DATABASE_NAME, 1, {
     upgrade(database) {
       database.createObjectStore("resumable", { keyPath: "key" }).createIndex("by-owner", "ownerId");
@@ -128,7 +141,8 @@ export async function rememberResumableUpload(
   } catch (error) {
     current();
     if (error instanceof UploadPersistenceError) throw error;
-    throw new UploadPersistenceError();
+    // Quota, blocked or broken site storage, or an unreadable original.
+    throw new UploadPersistenceError(undefined, { storageUnavailable: true });
   }
 }
 

@@ -4,7 +4,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { openDB } from "idb";
 import { advanceAuthSession } from "@/lib/auth-storage";
 import { describeOrderedFiles } from "./uploadJobFiles";
-import { attachResumableSession, forgetOwnerResumableUploads, forgetResumableUpload, getResumableUpload, listResumableUploads, loadResumableDraft, markResumableNeedsForm, recordResumableProgress, rememberResumableUpload, resetUploadResumeStoreForTests, resumeKey } from "./uploadResumeStore";
+import { attachResumableSession, browserStorageUnavailable, forgetOwnerResumableUploads, forgetResumableUpload, getResumableUpload, listResumableUploads, loadResumableDraft, markResumableNeedsForm, recordResumableProgress, rememberResumableUpload, resetUploadResumeStoreForTests, resumeKey } from "./uploadResumeStore";
 
 let sequence = 0;
 beforeEach(() => { vi.stubGlobal("Blob", NativeBlob); vi.stubGlobal("File", NativeFile); });
@@ -63,6 +63,30 @@ describe("immutable background upload storage", () => {
     expect((await database.getAllKeys("snapshots")).filter((key) => String(key).includes(f.record.ownerId))).toEqual([]);
     expect((await database.getAllKeys("media")).filter((key) => String(key).includes(f.record.ownerId))).toEqual([]);
     database.close();
+  });
+  // Owner, 2026-12-07 (Colin, 289 photos): only a browser storage failure lets
+  // the form upload from the page instead; a refusal about the upload does not.
+  it("marks only browser storage failures as storage unavailable", async () => {
+    const f = fixture();
+    const originalAdd = IDBObjectStore.prototype.add;
+    const failing = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (this: IDBObjectStore, ...args) {
+      if (this.name === "media") throw new DOMException("Storage is full", "QuotaExceededError");
+      return originalAdd.apply(this, args);
+    });
+    const full = await rememberResumableUpload(f.record, f.media, f.snapshot).catch((error) => error);
+    failing.mockRestore();
+    expect(browserStorageUnavailable(full)).toBe(true);
+    await rememberResumableUpload(f.record, f.media, f.snapshot);
+    const again = await rememberResumableUpload(f.record, f.media, f.snapshot).catch((error) => error);
+    expect(again.message).toMatch(/already saved/);
+    expect(browserStorageUnavailable(again)).toBe(false);
+    const otherAccount = await rememberResumableUpload(f.record, f.media, { ...f.snapshot, userId: "other" }).catch((error) => error);
+    expect(browserStorageUnavailable(otherAccount)).toBe(false);
+    expect(browserStorageUnavailable(new Error("Storage is full"))).toBe(false);
+  });
+  it("marks missing browser storage as storage unavailable", async () => {
+    const f = fixture(); resetUploadResumeStoreForTests(); vi.stubGlobal("indexedDB", undefined);
+    expect(browserStorageUnavailable(await rememberResumableUpload(f.record, f.media, f.snapshot).catch((error) => error))).toBe(true);
   });
   it("rejects missing original bytes instead of restoring an empty photo list", async () => {
     const f = fixture(); const saved = await rememberResumableUpload(f.record, f.media, f.snapshot);

@@ -56,6 +56,8 @@ import AuctioneerContinueAction from "./AuctioneerContinueAction";
 import { acceptedAuctioneerReportId } from "./auctioneerContinuation";
 import { assertReportUploadAccepted, canSaveSeparateReportDraft, isPreviousReportReceipt, reportTransferErrorData, reportTransferErrorMessage, safeReportOperationError } from "@/services/reportTransferErrors";
 import { backgroundUploads } from "@/services/backgroundUploadManager";
+import { browserStorageUnavailable } from "@/services/uploadResumeStore";
+import { IN_PAGE_UPLOAD_NOTICE } from "./inPageUploadNotice";
 import { describeOrderedFiles } from "@/services/uploadJobFiles";
 import { captureAuthSession, assertAuthSessionCurrent, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { isUploadReviewScope, type UploadReviewIdentity } from "@/services/uploadReviewNavigation";
@@ -501,6 +503,8 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
   const activeFormOperationRef = useRef<"draft-save" | "submit" | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [preparingBackgroundUpload, setPreparingBackgroundUpload] = useState(false);
+  // The browser had no room for the background copy; uploading from the page.
+  const [uploadingInPage, setUploadingInPage] = useState(false);
   const [uploadStats, setUploadStats] = useState<{
     totalFiles: number;
     totalSize: number;
@@ -2189,6 +2193,14 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         (await backgroundUploads.requiresFormSubmission(userId, "asset", draftScopeId, jobId, { signal: controller.signal }));
       assertAuthSessionCurrent(submitSession);
       controller.signal.throwIfAborted();
+      /*
+         Owner, 2026-12-07 (Colin, contract 94726: 44 lots, 289 photos): when
+         this browser cannot keep the copy a background upload needs (no room,
+         site storage blocked, an unreadable original), the report uploads from
+         this page instead of stopping, exactly as "Create Lot & Continue"
+         always does. Any other refusal still stops here for a decision.
+      */
+      let storageFallback = false;
       if (!mustStayInForm) {
         const orderedFiles = [...filesToSend, ...videosToSend];
         setPreparingBackgroundUpload(true);
@@ -2196,7 +2208,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         setUploadStats({ totalFiles: orderedFiles.length, totalSize: orderedFiles.reduce((sum, file) => sum + file.size, 0), uploadedBytes: 0, startTime: Date.now() });
         const handedOffScopeId = draftScopeId;
         const snapshot = makeSnapshot(saveRevisionRef.current);
-        await backgroundUploads.enqueue({
+        storageFallback = !(await backgroundUploads.enqueue({
           ownerId: userId,
           kind: "asset",
           scopeId: handedOffScopeId,
@@ -2227,7 +2239,15 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
             // exact immutable snapshot after an uncertain acceptance.
             return response;
           },
-        });
+        }).then(
+          () => true,
+          (handOffError) => {
+            if (browserStorageUnavailable(handOffError) && !controller.signal.aborted) return false;
+            throw handOffError;
+          }
+        ));
+      }
+      if (!mustStayInForm && !storageFallback) {
         assertAuthSessionCurrent(submitSession);
         controller.signal.throwIfAborted();
         // The immutable upload now owns its lifetime; closing this form must
@@ -2258,6 +2278,13 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         toast.success(handedOff);
         onSuccess?.(handedOff);
         return;
+      }
+      if (storageFallback) {
+        assertAuthSessionCurrent(submitSession);
+        controller.signal.throwIfAborted();
+        setPreparingBackgroundUpload(false);
+        setUploadingInPage(true);
+        toast.warning(IN_PAGE_UPLOAD_NOTICE);
       }
       // This attempt is answering the conflict that sent it back here.
       backgroundUploads.clearForegroundRequirement("asset", draftScopeId);
@@ -2398,6 +2425,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
       }
     } finally {
       setPreparingBackgroundUpload(false);
+      setUploadingInPage(false);
       setSubmitting(false);
       submitLockRef.current = false;
       if (activeFormOperationRef.current === "submit") {
@@ -2497,7 +2525,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
         <FormTransferProgressScreen
           mode="report-upload"
           percent={uploadProgress}
-          message={preparingBackgroundUpload ? "Saving the report and original media on this browser before closing the form. Keep this page open." : `Uploading ${uploadStats.totalFiles} file${
+          message={preparingBackgroundUpload ? "Saving the report and original media on this browser before closing the form. Keep this page open." : `${uploadingInPage ? `${IN_PAGE_UPLOAD_NOTICE} ` : ""}Uploading ${uploadStats.totalFiles} file${
             uploadStats.totalFiles === 1 ? "" : "s"
           } · ${uploadTimeRemaining()}`}
           totalFiles={uploadStats.totalFiles}
