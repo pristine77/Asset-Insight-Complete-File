@@ -491,7 +491,9 @@ describe.sequential("Auctioneer 2.0 incoming claims", () => {
       statusCode: 502,
       code: "auctioneer2_invalid_response",
     });
-    expect(upstream.listIncomingTasks).not.toHaveBeenCalled();
+    // Tasks are read alongside contracts (2026-12-07, Incoming speed), so the
+    // tasks read may happen; what matters is that nothing is saved.
+    expect(await AuctioneerWorkItem.countDocuments()).toBe(0);
   });
 
   it("revalidates a proposal contract before creating its claim snapshot", async () => {

@@ -565,6 +565,40 @@ describe("Auctioneer 2.0 client", () => {
     });
   });
 
+  // So the server log shows which Auctioneer 2.0 call is slow (2026-12-07:
+  // Incoming took 8–15 s against the 15-second limit).
+  it("logs a call that took 3 seconds or more, by method and path without its query", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [] }), { status: 200 })));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const now = vi.spyOn(Date, "now").mockReturnValueOnce(1_000).mockReturnValue(4_250);
+    try {
+      await auctioneer2Request("/contracts?status=Open&userId=user-1");
+      expect(warn).toHaveBeenCalledWith("[Auctioneer2] slow request", { method: "GET", path: "/contracts", ms: 3_250, outcome: "ok" });
+    } finally {
+      now.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("logs a slow failure with its code, and stays quiet for a quick call", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("busy", { status: 503 })));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const now = vi.spyOn(Date, "now").mockReturnValueOnce(1_000).mockReturnValue(16_000);
+    try {
+      await expect(auctioneer2Request("/tasks/incoming?userId=user-1", { method: "get" })).rejects.toMatchObject({ code: "auctioneer2_upstream_error" });
+      expect(warn).toHaveBeenCalledWith("[Auctioneer2] slow request", { method: "GET", path: "/tasks/incoming", ms: 15_000, outcome: "auctioneer2_upstream_error" });
+
+      warn.mockClear();
+      now.mockReset().mockReturnValueOnce(1_000).mockReturnValue(1_400);
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [] }), { status: 200 })));
+      await auctioneer2Request("/contracts?userId=user-1");
+      expect(warn).not.toHaveBeenCalledWith("[Auctioneer2] slow request", expect.anything());
+    } finally {
+      now.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it("normalizes request timeouts without exposing credentials", async () => {
     vi.useFakeTimers();
     delete process.env.AUCTIONEER2_API_TIMEOUT_MS;

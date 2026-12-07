@@ -55,6 +55,7 @@ let User: typeof import("../src/models/user.model.js")["default"];
 let AuctioneerWorkItem: typeof import("../src/models/auctioneerWorkItem.model.js")["default"];
 let AuctioneerReassignment: typeof import("../src/models/auctioneerReassignment.model.js")["default"];
 let ReportDraft: typeof import("../src/models/reportDraft.model.js")["default"];
+let AuctioneerContractClose: typeof import("../src/models/auctioneerContractClose.model.js")["default"];
 let integration: typeof import("../src/service/auctioneer2IntegrationService.js");
 let reportLink: typeof import("../src/service/auctioneerReportLinkService.js");
 let handOver: typeof import("../src/service/auctioneerReassignmentService.js");
@@ -520,6 +521,76 @@ describe("the notices", () => {
   });
 });
 
+/*
+  Incoming took 8–15 s against Auctioneer 2.0's 15-second limit and users saw
+  "Auctioneer 2.0 did not respond before the timeout" (2026-12-07). These pin
+  the reads that no longer wait on each other or repeat.
+*/
+describe("how much an Incoming load asks Auctioneer 2.0", () => {
+  it("asks for the contracts, the tasks and the lots taken away at the same time", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    await annStartsTheLot(ann);
+    let releaseContracts!: (value: unknown[]) => void;
+    upstream.listIncomingContracts.mockImplementationOnce(() => new Promise((resolve) => { releaseContracts = resolve; }));
+    upstream.listIncomingTasks.mockClear();
+    upstream.listIncomingTasks.mockResolvedValue([lotTask(ann)]);
+
+    const reading = integration.listAuctioneerIncoming(true, ann);
+    // The contracts have not answered, and the other two were already asked.
+    await vi.waitFor(() => {
+      expect(upstream.listIncomingTasks).toHaveBeenCalledTimes(1);
+      expect(upstream.listReassignedAwayTasks).toHaveBeenCalledWith(ann);
+    });
+    releaseContracts([]);
+    expect(await reading).toHaveLength(1);
+  });
+
+  it("reads the tasks afresh only while a reassigned lot still has a hand-over to do", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    const bob = String((await createUser("Bob"))._id);
+    await annStartsTheLot(ann);
+    upstream.listIncomingTasks.mockResolvedValue([lotTask(bob, ann)]);
+    await integration.listAuctioneerIncoming(true, bob);
+    expect(await AuctioneerReassignment.countDocuments()).toBe(1);
+
+    // Auctioneer 2.0 keeps the reassignedFrom note on Bob's task; the hand-over
+    // is done, so the cached tasks serve the next loads and the count.
+    upstream.listIncomingTasks.mockClear();
+    await integration.listAuctioneerIncoming(false, bob);
+    await integration.getAuctioneerIncomingSummary(bob);
+    expect(upstream.listIncomingTasks).not.toHaveBeenCalled();
+    expect(await AuctioneerReassignment.countDocuments()).toBe(1);
+  });
+
+  it("builds the list once when the page asks for the list and its count together", async () => {
+    const ann = String((await createUser("Ann"))._id);
+    upstream.listIncomingTasks.mockResolvedValue([lotTask(ann)]);
+    const builds = vi.spyOn(AuctioneerContractClose, "find");
+    try {
+      const alone = await integration.listAuctioneerIncoming(false, ann);
+      const perList = builds.mock.calls.length;
+      expect(perList).toBeGreaterThan(0);
+
+      integration.clearAuctioneer2IncomingCacheForTests();
+      builds.mockClear();
+      const [rows, summary] = await Promise.all([
+        integration.listAuctioneerIncoming(false, ann),
+        integration.getAuctioneerIncomingSummary(ann),
+      ]);
+      expect(builds.mock.calls.length).toBe(perList);
+      expect(rows).toEqual(alone);
+      expect(summary.availableCount).toBe(1);
+
+      // Refresh is never served from a list already being built.
+      builds.mockClear();
+      await Promise.all([integration.listAuctioneerIncoming(true, ann), integration.listAuctioneerIncoming(true, ann)]);
+      expect(builds.mock.calls.length).toBe(perList * 2);
+    } finally {
+      builds.mockRestore();
+    }
+  });
+});
+
 beforeAll(async () => {
   process.env.AUCTIONEER2_API_BASE_URL = "https://auctioneer.example/api/external";
   process.env.AUCTIONEER2_API_KEY = "test-secret";
@@ -531,6 +602,7 @@ beforeAll(async () => {
   ({ default: AuctioneerWorkItem } = await import("../src/models/auctioneerWorkItem.model.js"));
   ({ default: AuctioneerReassignment } = await import("../src/models/auctioneerReassignment.model.js"));
   ({ default: ReportDraft } = await import("../src/models/reportDraft.model.js"));
+  ({ default: AuctioneerContractClose } = await import("../src/models/auctioneerContractClose.model.js"));
   integration = await import("../src/service/auctioneer2IntegrationService.js");
   reportLink = await import("../src/service/auctioneerReportLinkService.js");
   handOver = await import("../src/service/auctioneerReassignmentService.js");

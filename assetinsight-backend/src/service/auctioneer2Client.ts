@@ -464,14 +464,48 @@ async function parseResponse(response: Response): Promise<unknown> {
   }
 }
 
+type Auctioneer2RequestOptions = {
+  ambiguousWriteOnNetworkFailure?: boolean;
+  expectedStatuses?: readonly number[];
+  deadlineIncludesBody?: boolean;
+};
+
+/**
+ * A call slower than this is logged with its method, path (no query) and time,
+ * so the server log shows which Auctioneer 2.0 call is slow. Incoming took
+ * 8–15 s against a 15 s limit and users saw timeouts (2026-12-07).
+ */
+const AUCTIONEER2_SLOW_REQUEST_MS = 3_000;
+
 export async function auctioneer2Request<T = Auctioneer2Record>(
   path: string,
   init: RequestInit = {},
-  options: {
-    ambiguousWriteOnNetworkFailure?: boolean;
-    expectedStatuses?: readonly number[];
-    deadlineIncludesBody?: boolean;
-  } = {}
+  options: Auctioneer2RequestOptions = {}
+): Promise<T> {
+  const startedAt = Date.now();
+  let outcome = "ok";
+  try {
+    return await sendAuctioneer2Request<T>(path, init, options);
+  } catch (error) {
+    outcome = error instanceof Auctioneer2ClientError ? error.code : "error";
+    throw error;
+  } finally {
+    const ms = Date.now() - startedAt;
+    if (ms >= AUCTIONEER2_SLOW_REQUEST_MS) {
+      console.warn("[Auctioneer2] slow request", {
+        method: String(init.method || "GET").toUpperCase(),
+        path: path.split("?")[0],
+        ms,
+        outcome,
+      });
+    }
+  }
+}
+
+async function sendAuctioneer2Request<T = Auctioneer2Record>(
+  path: string,
+  init: RequestInit = {},
+  options: Auctioneer2RequestOptions = {}
 ): Promise<T> {
   const { baseUrl, apiKey, timeoutMs } = getConfig();
   const controller = new AbortController();

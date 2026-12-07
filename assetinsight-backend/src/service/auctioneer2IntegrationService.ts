@@ -23,6 +23,7 @@ import AuctioneerWorkItem, {
   type IAuctioneerSourceLot,
   type IAuctioneerWorkItem,
 } from "../models/auctioneerWorkItem.model.js";
+import AuctioneerReassignment from "../models/auctioneerReassignment.model.js";
 import {
   PROPOSAL_ITEM_INVALID_CODE,
   PROPOSAL_ITEM_INVALID_MESSAGE,
@@ -1028,7 +1029,14 @@ async function loadIncomingSource(
   userId: string,
   force = false
 ): Promise<IncomingSource> {
-  const { records: contracts, proposalLists } = await loadContractsForUser(userId, force);
+  // The contracts and the tasks are read at the same time: neither needs the
+  // other, and one after the other they pushed Incoming toward the 15-second
+  // Auctioneer timeout (2026-12-07: loads took 8–15 s). A task failure is
+  // judged below, once the contracts are known.
+  const contractsRead = loadContractsForUser(userId, force);
+  const tasksRead = loadTasksForUser(userId, force);
+  tasksRead.catch(() => undefined);
+  const { records: contracts, proposalLists } = await contractsRead;
   // Proposal contracts are the current visibility authority and must remain
   // usable even when the legacy task feed is unavailable. Keep successful
   // task rows additive for older assignments, but never make proposal cards
@@ -1039,7 +1047,7 @@ async function loadIncomingSource(
   });
   let tasks: Auctioneer2Record[];
   try {
-    tasks = await loadTasksForUser(userId, force);
+    tasks = await tasksRead;
   } catch (error) {
     // Only tolerate an unavailable/unsupported legacy provider route. Domain
     // validation failures (especially a cross-user task assignment) still fail
@@ -1066,6 +1074,8 @@ export function clearAuctioneer2IncomingCacheForTests() {
   proposalListCaches.clear();
   proposalListPromises.clear();
   reassignedAwayCheckedAt.clear();
+  reassignedAwayReads.clear();
+  incomingListReads.clear();
   reassignedAwayUnavailableUntil = 0;
   clearScheduleADescriptionCacheForTests();
   clearSalvageAppraisalCacheForTests();
@@ -1172,6 +1182,7 @@ export function clearAuctioneer2IncomingCacheForUser(userId: string) {
     if (key.startsWith(prefix)) taskCaches.delete(key);
   }
   for (const key of taskPromises.keys()) if (key.startsWith(prefix)) taskPromises.delete(key);
+  for (const key of incomingListReads.keys()) if (key.startsWith(prefix)) incomingListReads.delete(key);
   // The user's own Proposal lists: a not-found return or a delivery changes them.
   const listSuffix = `\u0000${userId.trim().toLowerCase()}`;
   for (const key of proposalListCaches.keys()) if (key.endsWith(listSuffix)) proposalListCaches.delete(key);
@@ -1402,13 +1413,10 @@ function reassignmentDate(value: unknown): Date | undefined {
   return Number.isFinite(at.getTime()) ? at : undefined;
 }
 
-async function settleAuctioneerReassignments(userId: string, source: IncomingSource, force: boolean) {
+/** The new holder's side: their tasks that name who each lot came from. */
+function newHolderHandOverCandidates(tasks: Auctioneer2Record[], userId: string): AuctioneerHandOverCandidate[] {
   const candidates: AuctioneerHandOverCandidate[] = [];
-  // Cached tasks can render Incoming, but cannot authorize a hand-over.
-  if (!force && source.tasks.some((task) => nestedRecord(task, ["reassignedFrom"]))) {
-    source.tasks = await loadTasksForUser(userId, true);
-  }
-  for (const raw of source.tasks) {
+  for (const raw of tasks) {
     const from = nestedRecord(raw, ["reassignedFrom"]);
     const priorHolder = from && textValue(from, ["userId"]);
     const at = from && reassignmentDate(firstValue(from, ["at"]));
@@ -1426,18 +1434,62 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
       trigger: "new_holder",
     });
   }
+  return candidates;
+}
 
-  // Only a user holding a claim that is still a draft has anything to hand
-  // over, so nobody else's poll costs Auctioneer 2.0 a request.
-  const userKey = userId.trim().toLowerCase();
-  const now = Date.now();
-  for (const [key, checkedAt] of reassignedAwayCheckedAt) {
-    if (now - checkedAt >= REASSIGNED_AWAY_POLL_MS) reassignedAwayCheckedAt.delete(key);
+/**
+ * Could handing these lots over change anything? Yes while a claim on one of
+ * them has not recorded this reassignment yet, or a hand-over to this user was
+ * left half-done; otherwise handOverReassignedAuctioneerLots would do nothing.
+ * A lot keeps its reassignedFrom note in Auctioneer 2.0 after the hand-over, and
+ * every load used to read the tasks again because of it (2026-12-07: Incoming
+ * took 8–15 s). Errs toward true: a contract mismatch still counts as pending.
+ */
+async function handOverMayBePending(candidates: AuctioneerHandOverCandidate[], userId: string): Promise<boolean> {
+  if (!candidates.length) return false;
+  const workItems: any[] = await AuctioneerWorkItem.find({ cycleKey: { $in: [...new Set(candidates.map((candidate) => candidate.cycleKey))] } })
+    .select("_id cycleKey claimedBy auctioneerReassignedAt")
+    .lean();
+  const byCycle = new Map(workItems.map((workItem) => [String(workItem.cycleKey), workItem]));
+  const heldByUser: Types.ObjectId[] = [];
+  for (const candidate of candidates) {
+    const workItem = byCycle.get(candidate.cycleKey);
+    if (!workItem) continue;
+    const eventTime = candidate.reassignedAt?.getTime();
+    const recorded = workItem.auctioneerReassignedAt ? new Date(workItem.auctioneerReassignedAt).getTime() : undefined;
+    if (eventTime !== undefined && Number.isFinite(eventTime) && (recorded === undefined || eventTime > recorded)) return true;
+    if (userIdsMatch(String(workItem.claimedBy), userId)) heldByUser.push(workItem._id);
   }
-  const lastAway = reassignedAwayCheckedAt.get(userKey) ?? 0;
-  const due = now >= reassignedAwayUnavailableUntil && (force || now - lastAway >= REASSIGNED_AWAY_POLL_MS);
-  if (due && await AuctioneerWorkItem.exists({ claimedBy: userId, status: "claimed", linkedReportId: { $exists: false } })) {
+  return heldByUser.length > 0 &&
+    Boolean(await AuctioneerReassignment.exists({ workItem: { $in: heldByUser }, toUser: userId, status: "moving" }));
+}
+
+/**
+ * The first holder's side: their own lots taken away (GET /tasks/reassigned),
+ * asked at most every two minutes and only for a user with a draft claim.
+ * Started beside the Incoming reads rather than after them, shared by
+ * simultaneous reads, and never rejects: a failure is logged and the list is
+ * built as before.
+ */
+const reassignedAwayReads = new Map<string, Promise<AuctioneerHandOverCandidate[]>>();
+
+function readReassignedAway(userId: string, force: boolean): Promise<AuctioneerHandOverCandidate[]> {
+  const userKey = userId.trim().toLowerCase();
+  // A forced refresh always asks; an ordinary read may have found it not due.
+  const inFlight = reassignedAwayReads.get(userKey);
+  if (inFlight && !force) return inFlight;
+  const read = (async (): Promise<AuctioneerHandOverCandidate[]> => {
+    // Only a user holding a claim that is still a draft has anything to hand
+    // over, so nobody else's poll costs Auctioneer 2.0 a request.
+    const now = Date.now();
+    for (const [key, checkedAt] of reassignedAwayCheckedAt) {
+      if (now - checkedAt >= REASSIGNED_AWAY_POLL_MS) reassignedAwayCheckedAt.delete(key);
+    }
+    const lastAway = reassignedAwayCheckedAt.get(userKey) ?? 0;
+    const due = now >= reassignedAwayUnavailableUntil && (force || now - lastAway >= REASSIGNED_AWAY_POLL_MS);
+    if (!due || !await AuctioneerWorkItem.exists({ claimedBy: userId, status: "claimed", linkedReportId: { $exists: false } })) return [];
     reassignedAwayCheckedAt.set(userKey, Date.now());
+    const candidates: AuctioneerHandOverCandidate[] = [];
     try {
       for (const lot of await listReassignedAwayTasks(userId)) {
         const lotId = textValue(lot, ["lotId"]);
@@ -1471,7 +1523,37 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
       }
       console.warn("[Auctioneer2] lots reassigned away could not be read", { code: error.code });
     }
+    return candidates;
+  })()
+    .catch((error) => {
+      console.error("[Auctioneer2] reassignment hand-over skipped for this read", { userId, error });
+      return [];
+    })
+    .finally(() => {
+      if (reassignedAwayReads.get(userKey) === read) reassignedAwayReads.delete(userKey);
+    });
+  reassignedAwayReads.set(userKey, read);
+  return read;
+}
+
+async function settleAuctioneerReassignments(
+  userId: string,
+  source: IncomingSource,
+  force: boolean,
+  reassignedAway: Promise<AuctioneerHandOverCandidate[]>
+) {
+  let candidates = newHolderHandOverCandidates(source.tasks, userId);
+  // Cached tasks can render Incoming, but cannot authorize a hand-over: read
+  // them afresh, but only when a hand-over could still change something.
+  if (!force && candidates.length) {
+    if (await handOverMayBePending(candidates, userId)) {
+      source.tasks = await loadTasksForUser(userId, true);
+      candidates = newHolderHandOverCandidates(source.tasks, userId);
+    } else {
+      candidates = [];
+    }
   }
+  candidates.push(...await reassignedAway);
   if (!candidates.length) return;
   const { affectedUserIds } = await handOverReassignedAuctioneerLots(candidates);
   for (const affected of affectedUserIds) {
@@ -1479,10 +1561,43 @@ async function settleAuctioneerReassignments(userId: string, source: IncomingSou
   }
 }
 
-export async function listAuctioneerIncoming(
+type IncomingListOptions = { describeScheduleA?: boolean; includeSalvage?: boolean };
+type IncomingListRows = Awaited<ReturnType<typeof buildAuctioneerIncoming>>;
+
+/*
+   The website asks for the Incoming list and its count at the same moment, and
+   each used to build the whole list (2026-12-07: Incoming took 8–15 s). An
+   ordinary (not forced) read now shares a list already being built for the same
+   user and options, and the count shares the list with descriptions. Rows are
+   only read by callers, never changed. A change to the user's work
+   (clearAuctioneer2IncomingCacheForUser) drops the shared read.
+*/
+const incomingListReads = new Map<string, Promise<IncomingListRows>>();
+
+function incomingListKey(userId: string, options: IncomingListOptions): string {
+  return [contractCacheKey(userId), options.includeSalvage === true ? "salvage" : "", options.describeScheduleA === false ? "bare" : "described"].join("\u0000");
+}
+
+export function listAuctioneerIncoming(
   force: boolean,
   userId: string,
-  options: { describeScheduleA?: boolean; includeSalvage?: boolean } = {}
+  options: IncomingListOptions = {}
+): Promise<IncomingListRows> {
+  if (force) return buildAuctioneerIncoming(true, userId, options);
+  const key = incomingListKey(userId, options);
+  const inFlight = incomingListReads.get(key);
+  if (inFlight) return inFlight;
+  const read = buildAuctioneerIncoming(false, userId, options).finally(() => {
+    if (incomingListReads.get(key) === read) incomingListReads.delete(key);
+  });
+  incomingListReads.set(key, read);
+  return read;
+}
+
+async function buildAuctioneerIncoming(
+  force: boolean,
+  userId: string,
+  options: IncomingListOptions = {}
 ) {
   if (!userId || !Types.ObjectId.isValid(userId)) {
     throw new Auctioneer2ServiceError(
@@ -1494,9 +1609,11 @@ export async function listAuctioneerIncoming(
   // Read beside the ordinary contracts; it never rejects, so a Salvage
   // Appraisal problem can never change or fail the rest of the list.
   const salvageRowsRead = options.includeSalvage === true ? salvageAppraisalIncomingRows(userId, force) : Promise.resolve([]);
+  // Asked beside the contracts and tasks, not after them; it never rejects.
+  const reassignedAwayRead = readReassignedAway(userId, force);
   const source = await loadIncomingSource(userId, force);
   try {
-    await settleAuctioneerReassignments(userId, source, force);
+    await settleAuctioneerReassignments(userId, source, force, reassignedAwayRead);
   } catch (error) {
     console.error("[Auctioneer2] reassignment hand-over skipped for this read", { userId, error });
   }
@@ -2169,8 +2286,10 @@ export async function markAuctioneerProposalItemsNotFound(
 }
 
 export async function getAuctioneerIncomingSummary(userId: string, options: { includeSalvage?: boolean } = {}) {
-  // Counts only: no Schedule A reads for descriptions nobody sees.
-  const incoming = await listAuctioneerIncoming(false, userId, { ...options, describeScheduleA: false });
+  // Counts only: the list being built for the same page is shared when there
+  // is one; otherwise no Schedule A reads for descriptions nobody sees.
+  const listing = incomingListReads.get(incomingListKey(userId, options));
+  const incoming = await (listing ?? listAuctioneerIncoming(false, userId, { ...options, describeScheduleA: false }));
   return {
     availableCount: incoming.reduce(
       (count, item) => count + (item.status === "available" ? 1 : 0),
