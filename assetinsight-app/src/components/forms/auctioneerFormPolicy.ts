@@ -1,5 +1,9 @@
 import type { MixedLot } from '../camera/types';
-import type { AuctioneerScheduleAChoice, AuctioneerWorkItemSetup } from '../../services/auctioneerService';
+import type {
+  AuctioneerAppraisalItem,
+  AuctioneerScheduleAChoice,
+  AuctioneerWorkItemSetup,
+} from '../../services/auctioneerService';
 import { isProposalListSetup, normalizeProposalLots, proposalLotSource, proposalSeedLots } from './proposalListPolicy';
 
 // owner 2026-10-28: a lot on a Schedule A contract is not sent until the
@@ -38,17 +42,70 @@ export function scheduleAItemBlockMessage(
 
 export { scheduleAItemLotField } from '../../services/scheduleAItemLotField';
 
+/**
+ * The title an Appraisal item's lot starts with: year, make and model, else
+ * its description, else "Item 3". The appraiser can change it.
+ */
+export function appraisalItemTitle(item: AuctioneerAppraisalItem): string {
+  return [item.year, item.make, item.model].filter(Boolean).join(' ') || item.description || `Item ${item.itemNumber}`;
+}
+
 export function auctioneerSeedLots(setup: AuctioneerWorkItemSetup): MixedLot[] {
   // owner 2026-10-28: a Proposal worked from its list starts with one lot per
   // listed item still to capture. Only a setup that carries the list; every
   // other kind "unknown" setup still starts empty.
   if (isProposalListSetup(setup)) return proposalSeedLots(setup);
+  // owner 2026-12-04: an Appraisal worked as an Asset report starts with one
+  // lot per Schedule A item Auctioneer 2.0 pushed, as on the website. Its lots
+  // never go to Auctioneer (the report goes back as one PDF), so they carry no
+  // source key and can be removed or added to.
+  if (setup.kind === 'salvageAppraisal' && setup.reportType === 'asset') {
+    return (setup.salvageAppraisal?.items ?? []).map((item, index) => ({
+      id: `auctioneer-${setup.workItemId}-${index + 1}`,
+      mode: 'single_lot' as const,
+      title: appraisalItemTitle(item),
+      files: [], extraFiles: [], coverIndex: 0,
+    }));
+  }
   const count = setup.kind === 'scheduleA' ? setup.lots.length : 0;
   return Array.from({ length: count }, (_, index) => ({
     id: `auctioneer-${setup.workItemId}-${index + 1}`,
     mode: 'single_lot' as const,
     files: [], extraFiles: [], coverIndex: 0,
   }));
+}
+
+/**
+ * What each lot of an Appraisal's form shows: "Item 2 · 2019 CAT 320" and its
+ * serial, hours and odometer, for the lots seeded from the items. A lot the
+ * appraiser added shows as usual. Undefined for every other setup.
+ */
+export function appraisalLotPresentation(
+  setup: AuctioneerWorkItemSetup | undefined,
+  lots: Pick<MixedLot, 'id'>[]
+): { labels: string[]; details: (string | undefined)[] } | undefined {
+  if (setup?.kind !== 'salvageAppraisal') return undefined;
+  const items = setup.salvageAppraisal?.items ?? [];
+  const prefix = `auctioneer-${setup.workItemId}-`;
+  const labels: string[] = [];
+  const details: (string | undefined)[] = [];
+  for (const lot of lots) {
+    const position = lot.id.startsWith(prefix) ? Number(lot.id.slice(prefix.length)) : NaN;
+    const item = Number.isInteger(position) && position > 0 ? items[position - 1] : undefined;
+    if (!item) {
+      labels.push('');
+      details.push(undefined);
+      continue;
+    }
+    const title = appraisalItemTitle(item);
+    labels.push(title === `Item ${item.itemNumber}` ? title : `Item ${item.itemNumber} · ${title}`);
+    details.push([
+      item.serialNumber ? `S/N ${item.serialNumber}` : '',
+      item.hoursShowing ? `Hours ${item.hoursShowing}` : '',
+      item.odometerShowing ? `Odometer ${item.odometerShowing}` : '',
+    ].filter(Boolean).join(' · ') || undefined);
+  }
+  return { labels, details };
 }
 
 export function hasValidAuctioneerLotStructure(setup: AuctioneerWorkItemSetup | undefined, lots: MixedLot[]): boolean {

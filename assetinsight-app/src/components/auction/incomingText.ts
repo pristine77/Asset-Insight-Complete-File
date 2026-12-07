@@ -1,3 +1,5 @@
+import type { AuctioneerIncomingItem } from '../../services/auctioneerService';
+
 /*
   Text helpers for the Incoming contract cards (owner, 2026-12-04: "fix the
   Incoming contract cards"). Auctioneer sends some event titles in capitals
@@ -61,4 +63,42 @@ export function hasValue(value?: string | null): value is string {
 
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+/*
+  Appraisals on the phone (2026-12-07): the same words the website's Incoming
+  uses, so Riley reads one story on both. An Appraisal is worked as an Asset
+  report and its approved, released PDF is sent back by the user.
+*/
+/** "3 Schedule A items · Appraisal". */
+export function appraisalScope(itemCount: number): string {
+  return `${plural(itemCount, 'Schedule A item')} · Appraisal`;
+}
+
+/** "Also with: Riley, Sam" for an Appraisal pushed to several people, or null. */
+export function alsoWithText(item: Pick<AuctioneerIncomingItem, 'alsoWith'>): string | null {
+  const names = (item.alsoWith ?? []).map((person) => person.name || 'another user');
+  return names.length ? `Also with: ${names.join(', ')}` : null;
+}
+
+/** An Appraisal's report on its way back to Auctioneer 2.0, in words, or null. */
+export function appraisalReturnText(item: Pick<AuctioneerIncomingItem, 'salvageReturn'>): string | null {
+  const value = item.salvageReturn;
+  switch (value?.state) {
+    case 'awaiting_approval':
+      return 'You can send the report to Auctioneer 2.0 once it is approved and released. If several people work this Appraisal, merge their reports first.';
+    case 'ready':
+      return 'The report is approved and released. Send it to Auctioneer 2.0 when you are ready; it finishes the Appraisal for everyone it was pushed to.';
+    case 'pending':
+    case 'sending':
+      return 'Sending the approved report to Auctioneer 2.0…';
+    case 'sent':
+      return value.withAnotherReport
+        ? 'Done: this Appraisal went back to Auctioneer 2.0 with another report (the merged one, or the first one returned).'
+        : 'The approved report is filed on the contract in Auctioneer 2.0.';
+    case 'failed':
+      return value.error || 'The approved report could not be sent to Auctioneer 2.0.';
+    default:
+      return null;
+  }
 }

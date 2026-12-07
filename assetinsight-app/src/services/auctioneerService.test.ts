@@ -5,6 +5,7 @@ import auctioneerService, {
   validateAuctioneerSuccessor,
 } from './auctioneerService';
 import {
+  appraisalLotPresentation,
   auctioneerSeedLots,
   auctioneerLotSource,
   hasValidAuctioneerLotStructure,
@@ -42,7 +43,8 @@ it('loads Incoming through the protected production API path and preserves contr
   };
   jest.mocked(api.get).mockResolvedValue({ data: { data: { items: [row] } } });
   const result = await auctioneerService.getIncoming(true);
-  expect(api.get).toHaveBeenCalledWith('/auctioneer/incoming', { params: { refresh: true } });
+  // includeSalvage: Appraisals too, as the website asks (2026-12-07, contract 826095).
+  expect(api.get).toHaveBeenCalledWith('/auctioneer/incoming', { params: { includeSalvage: '1', refresh: true } });
   expect(result[0]).toMatchObject({ ...row, customerName: '', eventTitle: '', location: '' });
 });
 
@@ -613,5 +615,159 @@ describe('Completed arrival history boundary', () => {
   it('rejects an explicit unsuccessful response even with an empty data array', async () => {
     jest.mocked(api.get).mockResolvedValue({data:{success:false,data:[]}});
     await expect(auctioneerService.getCompletedArrivalPhotoRequests()).rejects.toThrow('could not be read');
+  });
+});
+
+/*
+  Appraisals (2026-12-07): Riley saw contract 826095 in Incoming on the
+  website but not on the phone, because the app never asked for Appraisals.
+*/
+describe('Appraisals from Auctioneer 2.0', () => {
+  const appraisalRow = {
+    cycleKey: 'appraisal-cycle',
+    contractId: 'a2-contract',
+    contractNo: '826095',
+    kind: 'salvageAppraisal',
+    lotCount: 2,
+    status: 'report_created',
+    claimedByMe: true,
+    workItemId: 'appraisal-work',
+    selectedReportType: 'asset',
+  };
+  const appraisalSetup = (extra: Record<string, unknown> = {}) => ({
+    workItemId: 'appraisal-work',
+    cycleKey: 'appraisal-cycle',
+    kind: 'salvageAppraisal',
+    reportType: 'asset',
+    clientSubmissionId: 'appraisal-submission',
+    status: 'claimed',
+    reportId: null,
+    requiresScheduleAItem: false,
+    scheduleAChoices: [],
+    canResumeUpload: false,
+    contract: { id: 'a2-contract', contractNo: '826095', currency: 'CAD' },
+    lots: [],
+    salvageAppraisal: {
+      currency: 'CAD',
+      notes: 'kept on the server only',
+      items: [
+        { id: 'i1', itemNumber: 1, year: 2019, make: 'CAT', model: '320', serialNumber: ' SN-1 ', hoursShowing: '4,200' },
+        { itemNumber: 'x', description: 'Shop tools' },
+        'not an item',
+      ],
+    },
+    salvageReturn: { state: 'ready' },
+    alsoWith: [{ id: 'u2', name: 'Sam' }],
+    ...extra,
+  });
+
+  it('keeps an Appraisal row with its send state and the other people, and drops malformed ones', async () => {
+    jest.mocked(api.get).mockResolvedValue({ data: { data: [
+      { ...appraisalRow, salvageReturn: { state: 'failed', error: 'Auctioneer refused the PDF.' }, alsoWith: [{ id: 'u2', name: 'Sam' }, { name: 'no id' }] },
+      { ...appraisalRow, cycleKey: 'odd', salvageReturn: { state: 'lost' }, alsoWith: 'Sam' },
+      { ...appraisalRow, cycleKey: 'ordinary', kind: 'unknown', salvageReturn: { state: 'ready' }, alsoWith: [{ id: 'u2' }] },
+    ] } });
+    const [appraisal, odd, ordinary] = await auctioneerService.getIncoming();
+    expect(api.get).toHaveBeenCalledWith('/auctioneer/incoming', { params: { includeSalvage: '1' } });
+    expect(appraisal).toMatchObject({
+      kind: 'salvageAppraisal',
+      contractNo: '826095',
+      salvageReturn: { state: 'failed', error: 'Auctioneer refused the PDF.' },
+      alsoWith: [{ id: 'u2', name: 'Sam' }],
+    });
+    expect(odd).not.toHaveProperty('salvageReturn');
+    expect(odd).not.toHaveProperty('alsoWith');
+    expect(ordinary).not.toHaveProperty('salvageReturn');
+    expect(ordinary).not.toHaveProperty('alsoWith');
+  });
+
+  it('opens an Appraisal setup as an Asset report with its items', () => {
+    const setup = parseAuctioneerSetup(appraisalSetup());
+    expect(setup.kind).toBe('salvageAppraisal');
+    expect(setup.reportType).toBe('asset');
+    expect(isEditableAuctioneerSetup(setup, 'asset')).toBe(true);
+    expect(setup.salvageAppraisal).toEqual({ items: [
+      { id: 'i1', itemNumber: 1, year: '2019', make: 'CAT', model: '320', serialNumber: 'SN-1', hoursShowing: '4,200' },
+      { id: 'item-2', itemNumber: 2, description: 'Shop tools' },
+      { id: 'item-3', itemNumber: 3 },
+    ] });
+    // Only the checked fields pass through.
+    expect(setup).not.toHaveProperty('salvageReturn');
+    expect(setup).not.toHaveProperty('alsoWith');
+  });
+
+  it('starts the Asset form with one lot per Appraisal item', () => {
+    const setup = parseAuctioneerSetup(appraisalSetup());
+    expect(auctioneerSeedLots(setup)).toEqual([
+      { id: 'auctioneer-appraisal-work-1', mode: 'single_lot', title: '2019 CAT 320', files: [], extraFiles: [], coverIndex: 0 },
+      { id: 'auctioneer-appraisal-work-2', mode: 'single_lot', title: 'Shop tools', files: [], extraFiles: [], coverIndex: 0 },
+      { id: 'auctioneer-appraisal-work-3', mode: 'single_lot', title: 'Item 3', files: [], extraFiles: [], coverIndex: 0 },
+    ]);
+    // Its lots never go to Auctioneer, so none carries a source key.
+    expect(auctioneerLotSource(setup, 0, { id: 'auctioneer-appraisal-work-1' })).toEqual({});
+    expect(hasValidAuctioneerLotStructure(setup, [])).toBe(true);
+  });
+
+  it('sends an Appraisal claimed as a Salvage report to the website, and refuses any other report type', () => {
+    expect(() => parseAuctioneerSetup(appraisalSetup({ reportType: 'salvage' }))).toThrow('Open it on the Asset Insight website');
+    expect(() => parseAuctioneerSetup(appraisalSetup({ reportType: 'lotListing' }))).toThrow('incomplete');
+  });
+
+  it('sends the approved report and returns the confirmed outcome', async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { success: true, data: {
+      workItemId: 'appraisal-work', status: 'sent', salvageReturn: { state: 'sent', sentAt: '2026-12-07T16:00:00.000Z', attempts: 1 },
+    } } });
+    await expect(auctioneerService.sendAppraisalReport('appraisal-work')).resolves.toEqual({
+      workItemId: 'appraisal-work',
+      status: 'sent',
+      salvageReturn: { state: 'sent', sentAt: '2026-12-07T16:00:00.000Z' },
+    });
+    expect(api.post).toHaveBeenCalledWith('/auctioneer/work-items/appraisal-work/salvage-report/send', {}, { timeout: 120_000 });
+  });
+
+  it.each([
+    { success: false, data: { workItemId: 'appraisal-work', status: 'sent', salvageReturn: { state: 'sent' } } },
+    { success: true, data: { workItemId: 'other-work', status: 'sent', salvageReturn: { state: 'sent' } } },
+    { success: true, data: { workItemId: 'appraisal-work', status: 'report_created', salvageReturn: { state: 'sent' } } },
+    { success: true, data: { workItemId: 'appraisal-work', status: 'sent', salvageReturn: { state: 'failed' } } },
+    { success: true, data: { workItemId: 'appraisal-work', status: 'report_created' } },
+  ])('refuses an unconfirmed send answer %#', async (body) => {
+    jest.mocked(api.post).mockResolvedValue({ data: body });
+    await expect(auctioneerService.sendAppraisalReport('appraisal-work')).rejects.toThrow('did not confirm');
+  });
+
+  it('keeps a failed send as an answer, with its reason', async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { success: true, data: {
+      workItemId: 'appraisal-work', status: 'report_created', salvageReturn: { state: 'failed', error: 'Auctioneer 2.0 is busy.' },
+    } } });
+    await expect(auctioneerService.sendAppraisalReport('appraisal-work')).resolves.toMatchObject({
+      status: 'report_created',
+      salvageReturn: { state: 'failed', error: 'Auctioneer 2.0 is busy.' },
+    });
+  });
+});
+
+describe('Appraisal lots in the form and camera (2026-12-07)', () => {
+  const setup = parseAuctioneerSetup({
+    workItemId: 'appraisal-work', cycleKey: 'appraisal-cycle', kind: 'salvageAppraisal', reportType: 'asset',
+    clientSubmissionId: 'appraisal-submission', status: 'claimed', reportId: null,
+    contract: { id: 'a2-contract', contractNo: '826095' }, lots: [],
+    salvageAppraisal: { items: [
+      { itemNumber: 4, year: '2019', make: 'CAT', model: '320', serialNumber: 'SN-1', hoursShowing: '4,200', odometerShowing: '12 km' },
+      { itemNumber: 5 },
+    ] },
+  });
+
+  it('labels each item lot with its number, title and serial, and leaves added lots alone', () => {
+    const lots = [...auctioneerSeedLots(setup), { id: 'lot-added' }];
+    expect(appraisalLotPresentation(setup, lots)).toEqual({
+      labels: ['Item 4 · 2019 CAT 320', 'Item 5', ''],
+      details: ['S/N SN-1 · Hours 4,200 · Odometer 12 km', undefined, undefined],
+    });
+  });
+
+  it('presents nothing for any other setup', () => {
+    expect(appraisalLotPresentation(parseAuctioneerSetup(fixture()), [{ id: 'auctioneer-parent-1' }])).toBeUndefined();
+    expect(appraisalLotPresentation(undefined, [])).toBeUndefined();
   });
 });

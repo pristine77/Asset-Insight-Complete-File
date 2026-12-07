@@ -11,6 +11,59 @@ export type AuctioneerWorkItemStatus =
   | 'sent'
   | 'abandoned';
 
+/*
+  "salvageAppraisal" (owner 2026-12-03, renamed Appraisal 2026-12-04): an
+  Appraisal Auctioneer 2.0 pushed to this user. It is worked as an Asset
+  report, one per person, and its approved and released PDF goes back to the
+  contract when the user sends it. Riley saw contract 826095 on the website
+  but not on the phone (2026-12-07): the app had never asked for these rows.
+*/
+export type AuctioneerIncomingKind = 'scheduleA' | 'unknown' | 'salvageAppraisal';
+
+/** Where an Appraisal's report stands on its way back to Auctioneer 2.0. */
+export type AuctioneerAppraisalReturnState =
+  | 'awaiting_approval'
+  | 'ready'
+  | 'pending'
+  | 'sending'
+  | 'failed'
+  | 'sent';
+export interface AuctioneerAppraisalReturn {
+  state: AuctioneerAppraisalReturnState;
+  error?: string;
+  sentAt?: string;
+  /** Went back with another report (the merged one, or another person's returned first). */
+  withAnotherReport?: true;
+}
+
+/** Another person the same Appraisal was pushed to. */
+export interface AuctioneerAlsoWith {
+  id: string;
+  name?: string;
+}
+
+/** One Schedule A item of an Appraisal, as Auctioneer 2.0 pushed it. */
+export interface AuctioneerAppraisalItem {
+  id: string;
+  itemNumber: number;
+  year?: string;
+  make?: string;
+  model?: string;
+  serialNumber?: string;
+  description?: string;
+  hoursShowing?: string;
+  odometerShowing?: string;
+}
+
+/** An Appraisal's own items; the Asset form starts with one lot per item. */
+export interface AuctioneerAppraisal {
+  items: AuctioneerAppraisalItem[];
+}
+
+export function isAppraisal(item: { kind?: string } | null | undefined): boolean {
+  return item?.kind === 'salvageAppraisal';
+}
+
 export interface AuctioneerIncomingItem {
   cycleKey: string;
   workItemId?: string;
@@ -24,13 +77,22 @@ export interface AuctioneerIncomingItem {
   eventTitle: string;
   eventDate?: string;
   location: string;
-  kind: 'scheduleA' | 'unknown';
+  kind: AuctioneerIncomingKind;
+  /** For an Appraisal: its number of Schedule A items. */
   lotCount: number;
   status: AuctioneerWorkItemStatus;
   claimedByMe?: boolean;
   /** Sent only for the signed-in user's own claim. */
   claimedBy?: { id: string; name?: string };
-  selectedReportType?: AuctioneerReportType;
+  /**
+   * "salvage" only for an Appraisal claimed as a Salvage report on
+   * 2026-12-03, which the phone does not open (the website does).
+   */
+  selectedReportType?: AuctioneerReportType | 'salvage';
+  /** An Appraisal's report on its way back to Auctioneer 2.0. */
+  salvageReturn?: AuctioneerAppraisalReturn;
+  /** An Appraisal pushed to several people: the others. */
+  alsoWith?: AuctioneerAlsoWith[];
   reopenUntil?: string | null;
   eventTime?: string | null;
   eventClosed?: boolean;
@@ -154,7 +216,7 @@ export interface AuctioneerProposalNotFoundResult {
 export interface AuctioneerWorkItemSetup {
   workItemId: string;
   cycleKey: string;
-  kind: 'scheduleA' | 'unknown';
+  kind: AuctioneerIncomingKind;
   reportType: AuctioneerReportType;
   clientSubmissionId?: string;
   status?: AuctioneerWorkItemStatus;
@@ -193,6 +255,8 @@ export interface AuctioneerWorkItemSetup {
    * every other work item, which then behaves exactly as before.
    */
   proposalList?: AuctioneerProposalList;
+  /** Present only for an Appraisal (kind "salvageAppraisal"). */
+  salvageAppraisal?: AuctioneerAppraisal;
 }
 
 const record =(value: unknown): value is Record<string, unknown> =>
@@ -219,11 +283,17 @@ async function withPermissionSlot<T>(read: () => Promise<T>): Promise<T> {
 }
 
 export function parseAuctioneerSetup(value: unknown): AuctioneerWorkItemSetup {
+  // An Appraisal claimed as a Salvage report (2026-12-03 only) opens the
+  // website's Salvage form, which the phone does not have.
+  if (record(value) && value.kind === 'salvageAppraisal' && value.reportType === 'salvage') {
+    throw new Error(APPRAISAL_SALVAGE_ON_WEBSITE);
+  }
   if (
     !record(value) ||
     !id(value.workItemId) ||
     !id(value.cycleKey) ||
-    !['scheduleA', 'unknown'].includes(String(value.kind)) ||
+    !['scheduleA', 'unknown', 'salvageAppraisal'].includes(String(value.kind)) ||
+    (value.kind === 'salvageAppraisal' && value.reportType !== 'asset') ||
     !['asset', 'lotListing'].includes(String(value.reportType)) ||
     !record(value.contract) ||
     !id(value.contract.id) ||
@@ -256,8 +326,15 @@ export function parseAuctioneerSetup(value: unknown): AuctioneerWorkItemSetup {
     throw new Error('The Auctioneer work-item setup is incomplete. Reload Incoming and try again.');
   }
   // The raw list never passes through unchecked: either the normalized one or none.
-  const { proposalList: rawProposalList, ...fields } = value;
+  const {
+    proposalList: rawProposalList,
+    salvageAppraisal: rawAppraisal,
+    salvageReturn: _salvageReturn,
+    alsoWith: _alsoWith,
+    ...fields
+  } = value;
   const proposalList = parseProposalList(rawProposalList);
+  const salvageAppraisal = value.kind === 'salvageAppraisal' ? parseAppraisal(rawAppraisal) : undefined;
   return {
     ...fields,
     contract: {
@@ -273,7 +350,67 @@ export function parseAuctioneerSetup(value: unknown): AuctioneerWorkItemSetup {
     requiresScheduleAItem: value.requiresScheduleAItem === true,
     scheduleAChoices: parseScheduleAChoices(value.scheduleAChoices),
     ...(proposalList ? { proposalList } : {}),
+    ...(salvageAppraisal ? { salvageAppraisal } : {}),
   } as unknown as AuctioneerWorkItemSetup;
+}
+
+export const APPRAISAL_SALVAGE_ON_WEBSITE =
+  'This Appraisal was started as a Salvage report. Open it on the Asset Insight website.';
+
+/** A trimmed, non-blank string or number (Auctioneer may send a year as a number), or nothing. */
+function appraisalField<K extends string>(key: K, value: unknown): Partial<Record<K, string>> {
+  const textValue =
+    typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) ? String(value).trim() : '';
+  return textValue ? ({ [key]: textValue } as Record<K, string>) : {};
+}
+
+/** An Appraisal's items, as the website reads them; a malformed item keeps its place. */
+function parseAppraisal(value: unknown): AuctioneerAppraisal {
+  const items = (record(value) && Array.isArray(value.items) ? value.items : []).slice(0, 500).map(
+    (entry: unknown, index: number): AuctioneerAppraisalItem => {
+      const item = record(entry) ? entry : {};
+      const itemNumber = Number(item.itemNumber);
+      return {
+        id: id(item.id) ? item.id.trim() : `item-${index + 1}`,
+        itemNumber: Number.isInteger(itemNumber) && itemNumber > 0 ? itemNumber : index + 1,
+        ...appraisalField('year', item.year),
+        ...appraisalField('make', item.make),
+        ...appraisalField('model', item.model),
+        ...appraisalField('serialNumber', item.serialNumber),
+        ...appraisalField('description', item.description),
+        ...appraisalField('hoursShowing', item.hoursShowing),
+        ...appraisalField('odometerShowing', item.odometerShowing),
+      };
+    }
+  );
+  return { items };
+}
+
+const APPRAISAL_RETURN_STATES: readonly AuctioneerAppraisalReturnState[] = [
+  'awaiting_approval', 'ready', 'pending', 'sending', 'failed', 'sent',
+];
+
+function parseAppraisalReturn(value: unknown): AuctioneerAppraisalReturn | undefined {
+  if (!record(value) || !APPRAISAL_RETURN_STATES.includes(value.state as AuctioneerAppraisalReturnState)) return undefined;
+  return {
+    state: value.state as AuctioneerAppraisalReturnState,
+    ...(id(value.error) && value.error.length < 500 ? { error: value.error.trim() } : {}),
+    ...(id(value.sentAt) ? { sentAt: value.sentAt } : {}),
+    ...(value.withAnotherReport === true ? { withAnotherReport: true as const } : {}),
+  };
+}
+
+/** The other people an Appraisal went to; anyone without an id is dropped. */
+function parseAlsoWith(value: unknown): AuctioneerAlsoWith[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const people = value
+    .filter((person): person is Record<string, unknown> => record(person) && id(person.id))
+    .slice(0, 20)
+    .map((person) => ({
+      id: (person.id as string).trim(),
+      ...(id(person.name) ? { name: person.name.trim() } : {}),
+    }));
+  return people.length ? people : undefined;
 }
 
 const PROPOSAL_ITEM_STATES: readonly AuctioneerProposalItemState[] = [
@@ -568,10 +705,10 @@ class AuctioneerService {
   }
 
   async getIncoming(forceRefresh = false): Promise<AuctioneerIncomingItem[]> {
-    const response = await api.get(
-      '/auctioneer/incoming',
-      forceRefresh ? { params: { refresh: true } } : undefined
-    );
+    // includeSalvage asks for this user's Appraisals too, as the website does.
+    const response = await api.get('/auctioneer/incoming', {
+      params: { includeSalvage: '1', ...(forceRefresh ? { refresh: true } : {}) },
+    });
     const value = response.data?.data;
     const rows = Array.isArray(value) ? value : value?.items;
     if (
@@ -600,14 +737,50 @@ class AuctioneerService {
     ) {
       throw new Error('The Auctioneer incoming list is incomplete. Try refreshing it.');
     }
-    return rows.map(({ proposalList, ...row }) => ({
-      ...row,
-      customerName: row.customerName || '',
-      eventTitle: row.eventTitle || '',
-      location: row.location || '',
-      // owner 2026-10-28: only a real true marks a Proposal list row.
-      ...(proposalList === true ? { proposalList: true } : {}),
-    })) as AuctioneerIncomingItem[];
+    return rows.map(({ proposalList, salvageReturn: rawReturn, alsoWith: rawAlsoWith, ...row }) => {
+      const appraisal = row.kind === 'salvageAppraisal';
+      const salvageReturn = appraisal ? parseAppraisalReturn(rawReturn) : undefined;
+      const alsoWith = appraisal ? parseAlsoWith(rawAlsoWith) : undefined;
+      return {
+        ...row,
+        customerName: row.customerName || '',
+        eventTitle: row.eventTitle || '',
+        location: row.location || '',
+        // owner 2026-10-28: only a real true marks a Proposal list row.
+        ...(proposalList === true ? { proposalList: true } : {}),
+        ...(salvageReturn ? { salvageReturn } : {}),
+        ...(alsoWith ? { alsoWith } : {}),
+      };
+    }) as AuctioneerIncomingItem[];
+  }
+
+  /**
+   * Sends an Appraisal's approved and released report PDF to Auctioneer 2.0:
+   * the user's Send (owner 2026-12-05), and Retry after a failed send.
+   * Auctioneer files the same PDF once, so repeating it is harmless. The answer
+   * is the outcome, a failed send included.
+   */
+  async sendAppraisalReport(workItemId: string): Promise<{
+    workItemId: string;
+    status: AuctioneerWorkItemStatus;
+    salvageReturn: AuctioneerAppraisalReturn;
+  }> {
+    if (!id(workItemId)) throw new Error('Refresh Incoming to check this Appraisal.');
+    const response = await api.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/salvage-report/send`,
+      {},
+      { timeout: 120_000 }
+    );
+    const value = response.data?.data;
+    const salvageReturn = record(value) ? parseAppraisalReturn(value.salvageReturn) : undefined;
+    const status = record(value) ? value.status : undefined;
+    if (
+      response.data?.success !== true || !record(value) || value.workItemId !== workItemId || !salvageReturn ||
+      (salvageReturn.state === 'sent' ? status !== 'sent' : status !== 'report_created')
+    ) {
+      throw new Error('Auctioneer 2.0 did not confirm the report. Refresh Incoming before trying again.');
+    }
+    return { workItemId, status: status as AuctioneerWorkItemStatus, salvageReturn };
   }
 
   async getCapturePermission(contractId: string): Promise<AuctioneerCapturePermission> {

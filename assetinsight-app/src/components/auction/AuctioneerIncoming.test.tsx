@@ -31,7 +31,9 @@ jest.mock('../../services/auctioneerService', () => ({
   isEditableAuctioneerSetup: jest.requireActual('../../services/auctioneerService')
     .isEditableAuctioneerSetup,
   isOwnIncomingWork: jest.requireActual('../../services/auctioneerService').isOwnIncomingWork,
-  default: { getStatus: jest.fn(), getIncoming: jest.fn(), getArrivalPhotoRequests: jest.fn(), getCompletedArrivalPhotoRequests: jest.fn(), getSetup: jest.fn(), claim: jest.fn(), getCapturePermission: jest.fn(), reopenContract: jest.fn() },
+  isAppraisal: jest.requireActual('../../services/auctioneerService').isAppraisal,
+  APPRAISAL_SALVAGE_ON_WEBSITE: jest.requireActual('../../services/auctioneerService').APPRAISAL_SALVAGE_ON_WEBSITE,
+  default: { getStatus: jest.fn(), getIncoming: jest.fn(), getArrivalPhotoRequests: jest.fn(), getCompletedArrivalPhotoRequests: jest.fn(), getSetup: jest.fn(), claim: jest.fn(), getCapturePermission: jest.fn(), reopenContract: jest.fn(), sendAppraisalReport: jest.fn() },
 }));
 jest.mock('../../services/auctionManagementService', () => ({
   __esModule: true,
@@ -767,4 +769,103 @@ describe('Arrival Photos tab', () => {
     expect(screen.getByRole('tab', { name:'Completed arrival photo requests, 0' }).props.accessibilityState.selected).toBe(true);
   });
 
+});
+
+/*
+  Appraisals on the phone (2026-12-07): contract 826095 was in Riley's
+  Incoming on the website but not in the app.
+*/
+describe('an Appraisal from Auctioneer 2.0', () => {
+  let owner: jest.SpyInstance;
+  beforeEach(() => {
+    owner = jest.spyOn(OfflineCaptureStore, 'getOwnerId').mockReturnValue('owner');
+  });
+  afterEach(() => owner.mockRestore());
+
+  const appraisal: AuctioneerIncomingItem = {
+    cycleKey: 'appraisal-cycle',
+    contractId: 'a2-contract',
+    contractNo: '826095',
+    customerName: 'Insurer Ltd',
+    eventTitle: '',
+    location: 'Regina, Saskatchewan, Canada',
+    kind: 'salvageAppraisal',
+    lotCount: 2,
+    status: 'available',
+    claimedByMe: false,
+    selectedReportType: 'asset',
+    alsoWith: [{ id: 'u2', name: 'Sam' }],
+  };
+  const mine = (extra: Partial<AuctioneerIncomingItem>): AuctioneerIncomingItem => ({
+    ...appraisal,
+    status: 'report_created',
+    claimedByMe: true,
+    claimedBy: { id: 'owner', name: 'Test appraiser' },
+    workItemId: 'appraisal-work',
+    ...extra,
+  });
+
+  it('is listed with its items and the other people, opens only as an Asset report, and offers no Re-Open', async () => {
+    // Signed out, as the other open-form tests are: no saved draft is looked up.
+    owner.mockReturnValue(null);
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([appraisal]);
+    jest.mocked(auctioneerService.claim).mockResolvedValue({ ...setup, workItemId: 'appraisal-work', kind: 'salvageAppraisal', lots: [] });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('Contract 826095')).toBeTruthy();
+    expect(screen.getByText('2 Schedule A items · Appraisal')).toBeTruthy();
+    expect(screen.getByText('Also with: Sam')).toBeTruthy();
+    const lotListing = screen.getByRole('button', { name: 'Open contract 826095 as Lot Listing' });
+    expect(lotListing.props.accessibilityState).toMatchObject({ disabled: true });
+    await fireEvent.press(lotListing);
+    expect(auctioneerService.claim).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByRole('button', { name: 'Open contract 826095 as Asset' }));
+    expect(auctioneerService.claim).toHaveBeenCalledWith('appraisal-cycle', 'asset');
+    expect(await screen.findByText('Asset form appraisal-work')).toBeTruthy();
+    expect(auctioneerService.getCapturePermission).not.toHaveBeenCalled();
+  });
+
+  it('sends the approved report to Auctioneer 2.0 and moves it to Completed', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([mine({ salvageReturn: { state: 'ready' } })]);
+    jest.mocked(auctioneerService.sendAppraisalReport).mockResolvedValue({
+      workItemId: 'appraisal-work', status: 'sent', salvageReturn: { state: 'sent' },
+    });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText(/The report is approved and released/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Send the report for contract 826095 to Auctioneer 2.0' }));
+    });
+    expect(auctioneerService.sendAppraisalReport).toHaveBeenCalledWith('appraisal-work');
+    expect(await screen.findByText(/the report was sent to Auctioneer 2.0/)).toBeTruthy();
+    expect(screen.queryByText('Contract 826095')).toBeNull();
+  });
+
+  it('shows a failed send with its reason and Retry', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      mine({ salvageReturn: { state: 'failed', error: 'Auctioneer 2.0 refused the PDF.' } }),
+    ]);
+    jest.mocked(auctioneerService.sendAppraisalReport).mockResolvedValue({
+      workItemId: 'appraisal-work', status: 'report_created', salvageReturn: { state: 'failed', error: 'Still refused.' },
+    });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('Auctioneer 2.0 refused the PDF.')).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Retry sending the report for contract 826095 to Auctioneer 2.0' }));
+    });
+    expect(await screen.findAllByText('Still refused.')).not.toHaveLength(0);
+  });
+
+  it('says to wait for approval, without a Send button, until the report is approved', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([mine({ salvageReturn: { state: 'awaiting_approval' } })]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText(/once it is approved and released/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /to Auctioneer 2.0/ })).toBeNull();
+    expect(screen.getByText('View report')).toBeTruthy();
+  });
+
+  it('sends an Appraisal claimed as a Salvage report to the website', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([mine({ status: 'claimed', selectedReportType: 'salvage' })]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText(/Open it on the Asset Insight website/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Open contract 826095/ })).toBeNull();
+  });
 });

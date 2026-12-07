@@ -13,15 +13,19 @@ export default function AuctioneerFormHeader({ setup, disabled, closeDisabled, s
   onSubmit: () => void;
 }) {
   const { colors } = useAppTheme();
+  // An Appraisal is one report per person, merged in Reports (owner
+  // 2026-12-04): it never starts a Create Lot & Continue form, which the server
+  // refuses for it.
+  const appraisal = setup.kind === 'salvageAppraisal';
   return <View style={[styles.container, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-    <Text style={[styles.title, { color: colors.text }]}>Contract {setup.contract.contractNo}{setup.kind === 'scheduleA' ? ' · Schedule A lots are locked' : setup.proposalList ? ' · Proposal list' : ''}</Text>
+    <Text style={[styles.title, { color: colors.text }]}>Contract {setup.contract.contractNo}{setup.kind === 'scheduleA' ? ' · Schedule A lots are locked' : setup.proposalList ? ' · Proposal list' : appraisal ? ' · Appraisal' : ''}</Text>
     <View testID="auctioneer-create-actions" style={styles.actions}>
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Create Lot & Continue"
+      {appraisal ? null : <TouchableOpacity accessibilityRole="button" accessibilityLabel="Create Lot & Continue"
         accessibilityHint="Submit this report and open a new form for the same contract."
         accessibilityState={{ disabled }} style={[styles.button, styles.continueButton, disabled && styles.disabled]}
         disabled={disabled} onPress={onPress}>
         <Text style={styles.buttonText}>{'Create Lot &\nContinue'}</Text>
-      </TouchableOpacity>
+      </TouchableOpacity>}
       <TouchableOpacity accessibilityRole="button" accessibilityLabel={paused ? 'Resume upload' : 'Create Lot & Close'}
         accessibilityHint="Submit this report and close the form."
         accessibilityState={{ disabled: closeDisabled, busy: submitting }}

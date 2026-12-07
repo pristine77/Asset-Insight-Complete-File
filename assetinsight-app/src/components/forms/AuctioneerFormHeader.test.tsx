@@ -131,3 +131,14 @@ it('allows labels to wrap and grow for narrow screens and larger text', async ()
     expect(StyleSheet.flatten(label.props.style)).toMatchObject({ color: '#fff', textAlign: 'center' });
   }
 });
+
+// An Appraisal is one report per person (owner 2026-12-04); the server refuses a next lot for it.
+describe('an Appraisal form (2026-12-07)', () => {
+  it('names the Appraisal and offers only Create Lot & Close', async () => {
+    const { onSubmit } = await mount({ setup: { ...setup, kind: 'salvageAppraisal', reportType: 'asset' } });
+    expect(screen.getByText('Contract 03434 · Appraisal')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create Lot & Continue' })).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'Create Lot & Close' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+});

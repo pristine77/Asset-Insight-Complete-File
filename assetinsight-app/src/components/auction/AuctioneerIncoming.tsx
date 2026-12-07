@@ -21,13 +21,23 @@ import auctioneerService, {
   type AuctioneerIncomingItem,
   type AuctioneerReportType,
   type AuctioneerWorkItemSetup,
+  APPRAISAL_SALVAGE_ON_WEBSITE,
+  isAppraisal,
   isEditableAuctioneerSetup,
   isOwnIncomingWork,
 } from '../../services/auctioneerService';
 import AssetFormSheet from '../forms/AssetFormSheet';
 import LotListingFormSheet from '../forms/LotListingFormSheet';
 import AuctioneerReopenAction from './AuctioneerReopenAction';
-import { hasValue, plural, readableCase, sameName } from './incomingText';
+import {
+  alsoWithText,
+  appraisalReturnText,
+  appraisalScope,
+  hasValue,
+  plural,
+  readableCase,
+  sameName,
+} from './incomingText';
 import ListNumberBadge from '../ListNumberBadge';
 
 type ChipTone = 'info' | 'warning' | 'violet' | 'success' | 'neutral';
@@ -288,6 +298,45 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
     }
   }, [load]);
 
+  /*
+    An Appraisal's approved and released report goes back to Auctioneer 2.0
+    when its user sends it (owner 2026-12-05), as on the website; a failed send
+    is kept and shown with Retry. Auctioneer files the same PDF once, so
+    sending again is always safe.
+  */
+  const sendAppraisal = useCallback(async (item: AuctioneerIncomingItem) => {
+    const state = item.salvageReturn?.state;
+    const owner = OfflineCaptureStore.getOwnerId();
+    if (
+      claimLock.current || !item.workItemId || !isAppraisal(item) ||
+      (state !== 'ready' && state !== 'failed') || !isOwnIncomingWork(item, owner)
+    ) return;
+    claimLock.current = true;
+    const epoch = getAuthOperationEpoch();
+    const isCurrent = () => mounted.current && owner === OfflineCaptureStore.getOwnerId() && epoch === getAuthOperationEpoch();
+    setOpening(item.cycleKey);
+    setNotice('');
+    setError('');
+    try {
+      const result = await auctioneerService.sendAppraisalReport(item.workItemId);
+      if (!isCurrent()) return;
+      setItems((current) => current.map((row) =>
+        row.workItemId === result.workItemId && row.cycleKey === item.cycleKey
+          ? { ...row, status: result.status, salvageReturn: result.salvageReturn }
+          : row));
+      if (result.salvageReturn.state === 'failed') {
+        setError(result.salvageReturn.error || 'The report could not be sent to Auctioneer 2.0. Try again.');
+      } else if (result.salvageReturn.state === 'sent') {
+        setNotice(`Contract ${item.contractNo}: the report was sent to Auctioneer 2.0. It is now under Completed.`);
+      }
+    } catch (cause) {
+      if (isCurrent()) setError(auctioneerErrorMessage(cause, 'The report could not be sent to Auctioneer 2.0. Try again.'));
+    } finally {
+      claimLock.current = false;
+      if (isCurrent()) setOpening(null);
+    }
+  }, []);
+
   const close = useCallback(() => {
     setSetup(null);
     setDraftId(undefined);
@@ -389,17 +438,28 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
         item.status !== 'available' && !isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId());
       const unavailable = claimedElsewhere || item.status === 'abandoned';
       const status = statusChip(item.status);
+      const appraisal = isAppraisal(item);
+      const mine = isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId());
+      // An Appraisal claimed as a Salvage report (2026-12-03) opens only on the website.
+      const websiteOnly = appraisal && item.selectedReportType === 'salvage';
+      const returnText = appraisal && mine ? appraisalReturnText(item) : null;
+      const returnState = item.salvageReturn?.state;
+      const others = appraisal ? alsoWithText(item) : null;
       const lots =
-        item.kind === 'scheduleA'
-          ? plural(item.lotCount, 'imported lot')
-          : item.proposalList
-            ? // owner 2026-10-28: lotCount is this user's listed items still to capture.
-              `Proposal list · ${item.lotCount} listed ${item.lotCount === 1 ? 'item' : 'items'} to capture`
-            : 'New lot capture';
+        appraisal
+          ? appraisalScope(item.lotCount)
+          : item.kind === 'scheduleA'
+            ? plural(item.lotCount, 'imported lot')
+            : item.proposalList
+              ? // owner 2026-10-28: lotCount is this user's listed items still to capture.
+                `Proposal list · ${item.lotCount} listed ${item.lotCount === 1 ? 'item' : 'items'} to capture`
+              : 'New lot capture';
       const details: { icon: React.ComponentProps<typeof Feather>['name']; text: string }[] = [
         ...(hasValue(item.eventTitle) ? [{ icon: 'calendar' as const, text: readableCase(item.eventTitle) }] : []),
         ...(hasValue(item.location) ? [{ icon: 'map-pin' as const, text: item.location }] : []),
         { icon: 'layers', text: lots },
+        // owner 2026-12-04: an Appraisal pushed to several people, whose reports merge into one.
+        ...(others ? [{ icon: 'users' as const, text: others }] : []),
       ];
       return (
         <View style={styles.card}>
@@ -444,30 +504,39 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
           </View>
           {unavailable ? (
             <Text style={styles.unavailable}>This work is not available to open.</Text>
+          ) : websiteOnly ? (
+            <Text style={styles.unavailable}>{APPRAISAL_SALVAGE_ON_WEBSITE}</Text>
           ) : (
             <View style={styles.actions}>
               {item.status === 'available' ? (
                 // Two equal choices, as on the website's Report type radio:
                 // tinted so a page of available contracts is not a wall of red.
-                (['asset', 'lotListing'] as const).map((type) => (
-                  <TouchableOpacity
-                    key={type}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Open contract ${item.contractNo} as ${type === 'asset' ? 'Asset' : 'Lot Listing'}`}
-                    accessibilityState={{ disabled: busy }}
-                    disabled={busy}
-                    style={[styles.choiceButton, busy && styles.disabled]}
-                    onPress={() => void open(item, type)}>
-                    <Feather name={type === 'asset' ? 'file-text' : 'list'} size={16} color={colors.accent} />
-                    <Text
-                      style={styles.choiceButtonText}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}>
-                      {type === 'asset' ? 'Asset Listing' : 'Lot Listing'}
-                    </Text>
-                  </TouchableOpacity>
-                ))
+                // An Appraisal is worked as an Asset report (owner 2026-12-04):
+                // Lot Listing is shown, as on the website, but cannot be chosen.
+                (['asset', 'lotListing'] as const).map((type) => {
+                  const refused = appraisal && type === 'lotListing';
+                  const off = busy || refused;
+                  return (
+                    <TouchableOpacity
+                      key={type}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open contract ${item.contractNo} as ${type === 'asset' ? 'Asset' : 'Lot Listing'}`}
+                      accessibilityHint={refused ? 'An Appraisal is worked as an Asset report.' : undefined}
+                      accessibilityState={{ disabled: off }}
+                      disabled={off}
+                      style={[styles.choiceButton, off && styles.disabled]}
+                      onPress={() => void open(item, type)}>
+                      <Feather name={type === 'asset' ? 'file-text' : 'list'} size={16} color={colors.accent} />
+                      <Text
+                        style={styles.choiceButtonText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}>
+                        {type === 'asset' ? 'Asset Listing' : 'Lot Listing'}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })
               ) : (
                 <TouchableOpacity
                   accessibilityRole="button"
@@ -475,7 +544,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
                   accessibilityState={{ disabled: busy }}
                   disabled={busy}
                   style={[styles.button, busy && styles.disabled]}
-                  onPress={() => void open(item, item.selectedReportType || 'asset')}>
+                  onPress={() => void open(item, item.selectedReportType === 'lotListing' ? 'lotListing' : 'asset')}>
                   <Feather
                     name={item.status === 'claimed' ? 'edit-3' : 'file-text'}
                     size={16}
@@ -488,19 +557,48 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
               )}
             </View>
           )}
-          <AuctioneerReopenAction
-            key={`${item.contractId}:${permissionRevision}`}
-            contractId={item.contractId}
-            contractNo={item.contractNo}
-            busy={busy}
-            blocked={uncertainReopens.current.has(item.contractId)}
-            onlyWhenOffered={item.status !== 'sent'}
-            onReopen={(recovery) => void reopen(item, recovery)}
-          />
+          {returnText ? (
+            <View
+              style={[styles.appraisalReturn, returnState === 'failed' && styles.appraisalReturnFailed]}
+              accessibilityRole={returnState === 'failed' ? 'alert' : 'text'}
+              testID="appraisal-return">
+              <Text style={styles.appraisalReturnText}>{returnText}</Text>
+              {returnState === 'ready' || returnState === 'failed' ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={`${returnState === 'ready' ? 'Send' : 'Retry sending'} the report for contract ${item.contractNo} to Auctioneer 2.0`}
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  style={[returnState === 'ready' ? styles.button : styles.choiceButton, busy && styles.disabled]}
+                  onPress={() => void sendAppraisal(item)}>
+                  <Feather
+                    name={returnState === 'ready' ? 'send' : 'refresh-cw'}
+                    size={16}
+                    color={returnState === 'ready' ? colors.accentText : colors.accent}
+                  />
+                  <Text style={returnState === 'ready' ? styles.buttonText : styles.choiceButtonText}>
+                    {returnState === 'ready' ? 'Send to Auctioneer 2.0' : 'Retry sending to Auctioneer'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+          {/* Re-Open is for lot capture; an Appraisal has no lots (as on the website). */}
+          {appraisal ? null : (
+            <AuctioneerReopenAction
+              key={`${item.contractId}:${permissionRevision}`}
+              contractId={item.contractId}
+              contractNo={item.contractNo}
+              busy={busy}
+              blocked={uncertainReopens.current.has(item.contractId)}
+              onlyWhenOffered={item.status !== 'sent'}
+              onReopen={(recovery) => void reopen(item, recovery)}
+            />
+          )}
         </View>
       );
     },
-    [colors.accent, colors.accentText, colors.textMuted, open, opening, permissionRevision, reopen, styles]
+    [colors.accent, colors.accentText, colors.textMuted, open, opening, permissionRevision, reopen, sendAppraisal, styles]
   );
 
   const completedItems = items.filter((item) => item.status === 'sent');
@@ -946,6 +1044,10 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
     },
     choiceButtonText: { flexShrink: 1, fontSize: 14, fontWeight: '700', color: colors.accent },
     disabled: { opacity: 0.55 },
+    // An Appraisal's report on its way back to Auctioneer 2.0 (Send / Retry).
+    appraisalReturn: { gap: 8, marginTop: 6, padding: 10, borderRadius: 10, backgroundColor: colors.surfaceMuted },
+    appraisalReturnFailed: { backgroundColor: colors.dangerSoft },
+    appraisalReturnText: { fontSize: 13, lineHeight: 19, color: colors.text },
     error: { padding: 12, backgroundColor: colors.dangerSoft, borderRadius: 8, gap: 10 },
     errorText: { color: colors.danger, fontSize: 13, lineHeight: 20 },
     retry: {

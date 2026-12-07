@@ -79,7 +79,7 @@ import AuctioneerFormBoundary, { type AuctioneerFormControl } from './Auctioneer
 import AuctioneerFormHeader from './AuctioneerFormHeader';
 import { confirmCloseLotting } from './confirmCloseLotting';
 import type { AuctioneerWorkItemSetup } from '../../services/auctioneerService';
-import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
+import { acceptAuctioneerLots, appraisalLotPresentation, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
 import ProposalListPanel, { useProposalList } from './ProposalListPanel';
 import { proposalLotPresentation, proposalLotsWithoutMedia, proposalLotsWithoutMediaPrompt } from './proposalListPolicy';
@@ -198,6 +198,9 @@ const AssetFormSheet = ({
     () => proposalLotPresentation(auctioneer, lots, proposalList.items),
     [auctioneer, lots, proposalList.items]
   );
+  // An Appraisal (2026-12-07): each item's lot shows its item number, title and serial.
+  const appraisalLots = useMemo(() => appraisalLotPresentation(auctioneer, lots), [auctioneer, lots]);
+  const sourceLots = proposalLots ?? appraisalLots;
   const [enhanceImages, setEnhanceImages] = useState(continuation?.enhanceImages ?? false); // Server-side enhancement toggle
 
   // Submission state
@@ -1088,6 +1091,8 @@ const AssetFormSheet = ({
   const handleSubmit = async (options: { forceNew?: boolean; nextLot?: boolean; replaceSubmissionId?: string; replacementSourceId?: string; newSubmissionFromId?: string; automaticResume?: boolean } = {}) => {
     if (submissionLockRef.current || saveLock.current || awaitingDraft || submitting || uploadAcceptedRef.current || auctioneerControl?.accepted) return;
     if (options.nextLot && captureMode === 'offline') return;
+    // An Appraisal is one report per person; the server refuses a next lot for it.
+    if (options.nextLot && auctioneer?.kind === 'salvageAppraisal') return;
     if (saveOnly) { await handleSaveOfflineAndClose(); return; }
     const submissionCurrency = currencyForSubmission();
     if (!submissionCurrency || submissionCurrency !== currency) {
@@ -2387,9 +2392,9 @@ const AssetFormSheet = ({
         <LotManager
           embedded
           lockedStructure={auctioneer?.kind === 'scheduleA'}
-          sourceLabels={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot, index) => lot.lotNumber ? `Lot ${lot.lotNumber}` : `Lot ${index + 1}`) : proposalLots?.labels}
+          sourceLabels={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot, index) => lot.lotNumber ? `Lot ${lot.lotNumber}` : `Lot ${index + 1}`) : sourceLots?.labels}
           sourceTags={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot) => lot.severalLots ? 'Several lots' : undefined) : proposalLots?.tags}
-          sourceDetails={proposalLots?.details}
+          sourceDetails={sourceLots?.details}
           listedItemLots={proposalLots?.listed}
           lots={lots}
           setLots={setLots}
@@ -2558,7 +2563,7 @@ const AssetFormSheet = ({
             manualSubmissionRequired={captureMode === 'offline' || manualSubmissionRequired}
             visible={cameraOpen}
             lockedStructure={auctioneer?.kind === 'scheduleA'}
-            sourceLabels={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot, index) => lot.lotNumber ? `Lot ${lot.lotNumber}` : `Lot ${index + 1}`) : proposalLots?.labels}
+            sourceLabels={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot, index) => lot.lotNumber ? `Lot ${lot.lotNumber}` : `Lot ${index + 1}`) : sourceLots?.labels}
             onClose={() => setCameraOpen(false)}
             lots={lots}
             setLots={setLots}
