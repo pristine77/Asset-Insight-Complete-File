@@ -1879,6 +1879,9 @@ describe.sequential("A send tries again by itself while Auctioneer is unavailabl
     expect(auctioneerWasUnavailable(timeout())).toBe(true);
     expect(auctioneerWasUnavailable(new Auctioneer2ClientError("Auctioneer 2.0 could not be reached.", { statusCode: 502, code: "auctioneer2_unreachable" }))).toBe(true);
     expect(auctioneerWasUnavailable(upstreamError(429))).toBe(true);
+    expect(auctioneerWasUnavailable(new Auctioneer2ClientError("Auctioneer rejected the request with status 429.", {
+      statusCode: 503, code: "auctioneer2_rate_limited", upstreamStatus: 429,
+    }))).toBe(true);
     expect(auctioneerWasUnavailable(upstreamError(503))).toBe(true);
     expect(auctioneerWasUnavailable(upstreamError(400))).toBe(false);
     expect(auctioneerWasUnavailable(new Auctioneer2ClientError("Lot number in use.", { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: 409 }))).toBe(false);
@@ -1941,6 +1944,30 @@ describe.sequential("A send tries again by itself while Auctioneer is unavailabl
     expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
   });
 
+  it("does not overwrite delivery checkpoints after losing the retry save", async () => {
+    const { workItemId } = await photoDelivery();
+    upstream.completeConditionReport.mockRejectedValueOnce(timeout());
+    const save = AuctioneerWorkItem.prototype.save;
+    const saveSpy = vi.spyOn(AuctioneerWorkItem.prototype, "save").mockImplementation(async function (...args) {
+      if (this.delivery.status === "queued" && this.delivery.retryAt) {
+        await AuctioneerWorkItem.collection.updateOne({ _id: this._id }, {
+          $set: { "delivery.lots.0.status": "sent" },
+        });
+        throw new mongoose.Error.DocumentNotFoundError({ _id: this._id });
+      }
+      return save.apply(this, args);
+    });
+    try {
+      await expect(runAuctioneerDeliveryJob(workItemId, { attempt: 1 })).rejects.toThrow("existing confirmed checkpoints have been preserved");
+      expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery).toMatchObject({
+        status: "sending",
+        lots: [{ status: "sent" }],
+      });
+    } finally {
+      saveSpy.mockRestore();
+    }
+  });
+
   it("fails at once when Auctioneer refuses the send for a reason waiting cannot fix", async () => {
     const { workItemId } = await photoDelivery();
     upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError(
@@ -1969,7 +1996,10 @@ describe.sequential("A send tries again by itself while Auctioneer is unavailabl
     expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery).toMatchObject({ status: "sent", contractCompletedAt: expect.any(Date) });
   });
 
-  it("never retries a lot creation whose outcome is unknown; it still needs reconciling", async () => {
+  it.each([
+    { statusCode: 504, code: "auctioneer2_timeout", ambiguousWrite: true },
+    { statusCode: 502, code: "auctioneer2_upstream_error", upstreamStatus: 503 },
+  ])("requires reconciliation for unconfirmed new lots after $code", async (failure) => {
     const user = await createUser();
     const lots = [{ lot_id: "unknown-lot", auctioneer_source_key: "unknown-retry-source", title: "Tractor", image_indexes: [] }];
     const report = await createReport(user._id, lots);
@@ -1995,9 +2025,7 @@ describe.sequential("A send tries again by itself while Auctioneer is unavailabl
         lots: [{ sourceKey: "unknown-retry-source", status: "pending" }],
       },
     });
-    upstream.submitLot.mockRejectedValueOnce(new Auctioneer2ClientError("Auctioneer 2.0 did not respond before the timeout.", {
-      statusCode: 504, code: "auctioneer2_timeout", ambiguousWrite: true,
-    }));
+    upstream.submitLot.mockRejectedValueOnce(new Auctioneer2ClientError("Auctioneer 2.0 did not confirm the request.", failure));
     await expect(runAuctioneerDeliveryJob(String(work._id), { attempt: 1 })).rejects.toThrow("Reconcile");
     const saved = await AuctioneerWorkItem.findById(work._id).lean();
     expect(saved?.delivery.status).toBe("needs_reconciliation");

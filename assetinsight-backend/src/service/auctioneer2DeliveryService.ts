@@ -869,9 +869,11 @@ async function deliverUnknownLot(input: {
       }
     } catch (error) {
       if (error instanceof ProposalHeldForReview) throw error;
+      // A gateway error can arrive after Auctioneer has created the lot.
+      // Require confirmation before repeating this creation.
       if (
         error instanceof Auctioneer2ClientError &&
-        error.ambiguousWrite
+        (error.ambiguousWrite || (error.upstreamStatus ?? 0) >= 500)
       ) {
         await requireUnknownLotReconciliation(
           workItem,
@@ -1558,7 +1560,13 @@ export async function runAuctioneerDeliveryJob(
       workItem.delivery.status = "queued";
       workItem.delivery.retryAt = retryAt;
       workItem.delivery.lastError = message;
-      const waiting = await persistDelivery(workItem).then(() => true, () => false);
+      const waiting = await persistDelivery(workItem).then(
+        () => true,
+        (saveError: unknown) => {
+          if (isDeliverySaveConflict(saveError)) throw new Error(safeDeliveryError(saveError));
+          return false;
+        }
+      );
       if (waiting) {
         console.warn("[Auctioneer2Delivery] Auctioneer unavailable; the send tries again", {
           workItemId: String(workItem._id),

@@ -50,7 +50,8 @@ export function auctioneerWasUnavailable(error: unknown): boolean {
   const { code, upstreamStatus } = error as Error & { code?: string; upstreamStatus?: number };
   if (code === "auctioneer2_timeout" || code === "auctioneer2_unreachable") return true;
   const status = Number(upstreamStatus);
-  return code === "auctioneer2_upstream_error" && (status === 429 || status >= 500);
+  return (code === "auctioneer2_rate_limited" && status === 429) ||
+    (code === "auctioneer2_upstream_error" && (status === 429 || status >= 500));
 }
 
 /**
