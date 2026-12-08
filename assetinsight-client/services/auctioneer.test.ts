@@ -740,3 +740,34 @@ describe("arrival photo receipts", () => {
     await expect(AuctioneerService.getArrivalPhotoRequests()).rejects.toThrow(/could not be confirmed/);
   });
 });
+
+// Owner 2026-12-08 (contract 826121): a send waiting to try again by itself.
+describe("AuctioneerService send waiting to try again", () => {
+  beforeEach(() => {
+    vi.mocked(API.get).mockReset();
+  });
+
+  it("keeps the retry time only while the send is queued and the time is real", async () => {
+    const reason = "Auctioneer 2.0 did not respond before the timeout.";
+    vi.mocked(API.get).mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: [
+          { workItemId: "waiting", state: "queued", retryAt: "2026-12-08T18:05:00.000Z", retryReason: reason },
+          { workItemId: "failed", state: "failed", retryAt: "2026-12-08T18:05:00.000Z", retryReason: reason, error: reason },
+          { workItemId: "garbled", state: "queued", retryAt: "soon" },
+          { workItemId: "plain", state: "queued" },
+        ],
+      },
+    });
+
+    const [waiting, failed, garbled, plain] = await AuctioneerService.getDeliveries();
+
+    expect(waiting).toMatchObject({ state: "queued", retryAt: "2026-12-08T18:05:00.000Z", retryReason: reason });
+    expect(failed).toMatchObject({ state: "failed", error: reason });
+    expect(failed.retryAt).toBeUndefined();
+    expect(garbled.retryAt).toBeUndefined();
+    expect(plain.retryAt).toBeUndefined();
+    expect(plain.retryReason).toBeUndefined();
+  });
+});

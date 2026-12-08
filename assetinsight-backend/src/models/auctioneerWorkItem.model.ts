@@ -177,6 +177,11 @@ export interface IAuctioneerDelivery {
   completedAt?: Date;
   failedAt?: Date;
   lastError?: string;
+  /**
+   * When a queued send tries again by itself, after Auctioneer 2.0 did not
+   * answer in time (A SEND TRIES AGAIN BY ITSELF, auctioneer2DeliveryError.ts).
+   */
+  retryAt?: Date;
   lots: IAuctioneerDeliveryLotCheckpoint[];
   /**
    * The delivery's contract close was confirmed by Auctioneer. This is the
@@ -604,6 +609,7 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
       completedAt: { type: Date },
       failedAt: { type: Date },
       lastError: { type: String },
+      retryAt: { type: Date },
       lots: { type: [DeliveryLotCheckpointSchema], default: [] },
       contractCompletedAt: { type: Date },
       contractClose: { type: ContractCloseSchema, default: undefined },

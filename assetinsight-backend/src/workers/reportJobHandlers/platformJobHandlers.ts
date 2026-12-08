@@ -11,7 +11,7 @@ export const platformJobHandlers = {
     if (!workItemId) {
       throw new Error("Auctioneer delivery job is missing its work item ID.");
     }
-    await runAuctioneerDeliveryJob(workItemId);
+    await runAuctioneerDeliveryJob(workItemId, { attempt: Number(job.attempts) || 1 });
   },
   "released-appraisal-analysis": runReleasedAppraisalAnalysisJob,
 } satisfies Partial<Record<ReportJobType, ReportJobHandler>>;

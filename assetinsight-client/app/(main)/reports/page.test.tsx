@@ -785,6 +785,30 @@ describe("My Reports thumbnails", () => {
     expect(within(table).getByRole("button", { name: /View receipt/ })).toBeEnabled();
   });
 
+  // Owner 2026-12-08 (contract 826121): Auctioneer did not answer in time.
+  it("says when a send waits to try again by itself after Auctioneer was slow", async () => {
+    const retryAt = "2026-12-08T18:05:00.000Z";
+    mocks.getAssetReports.mockResolvedValue({ data: [reportWithThumbnail] });
+    mocks.getDeliveries.mockResolvedValue([{
+      workItemId: "wi-waiting",
+      reportId: reportWithThumbnail._id,
+      reportModel: "AssetReport",
+      reportType: "asset",
+      contractNo: reportWithThumbnail.contract_no,
+      state: "queued",
+      canSend: false,
+      retryAt,
+      retryReason: "Auctioneer 2.0 did not respond before the timeout.",
+    }]);
+    render(<ReportsPage />);
+    const table = await screen.findByRole("table", { name: "Generated reports" });
+    const at = new Date(retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    expect(await within(table).findByText(`Auctioneer slow — trying again at ${at}`)).toBeInTheDocument();
+    const send = within(table).getByRole("button", { name: /^Sending for/ });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("title", expect.stringContaining("tries again by itself"));
+  });
+
   it("counts each tab so the rows on screen are explained", async () => {
     const tabs = await renderWithTwoDeliveries();
     await waitFor(() => {

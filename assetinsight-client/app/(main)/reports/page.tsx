@@ -115,6 +115,16 @@ function auctioneerDeliveryPresentation(
   delivery?: AuctioneerDeliverySummary
 ): { label: string; color: string; bg: string } | null {
   if (!delivery) return null;
+  // Auctioneer 2.0 did not answer in time; the send tries again by itself
+  // (owner 2026-12-08, contract 826121).
+  if (delivery.state === "queued" && delivery.retryAt) {
+    const at = new Date(delivery.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return {
+      label: `Auctioneer slow — trying again at ${at}`,
+      color: "var(--app-warning)",
+      bg: "var(--app-warning-soft)",
+    };
+  }
   const values: Record<string, { label: string; color: string; bg: string }> = {
     not_ready: {
       label: "Auctioneer: not ready",
@@ -1741,6 +1751,8 @@ export default function ReportsPage() {
           ? "This report has been sent to Auctioneer"
           : delivery?.state === "needs_reconciliation"
             ? "Resolve the uncertain Unknown Lot before retrying"
+            : delivery?.state === "queued" && delivery.retryAt
+              ? "Auctioneer 2.0 did not answer in time. This send tries again by itself; nothing already sent is sent twice."
             : delivery?.state === "failed"
               ? delivery.canSend === false
                 ? `Retry is available after ${deliveryReadinessRequirement}`

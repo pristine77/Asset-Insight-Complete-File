@@ -18,9 +18,50 @@
  * anything else is a bug worth logging.
  */
 export class AuctioneerDeliveryError extends Error {
-  constructor(message: string) {
+  /** Auctioneer 2.0 was slow, busy or unreachable underneath this failure. */
+  readonly auctioneerUnavailable: boolean;
+  constructor(message: string, options: { auctioneerUnavailable?: boolean } = {}) {
     super(message);
     this.name = "AuctioneerDeliveryError";
+    this.auctioneerUnavailable = Boolean(options.auctioneerUnavailable);
+  }
+}
+
+/*
+   ── A SEND TRIES AGAIN BY ITSELF (owner 2026-12-08, contract 826121) ──────
+
+   Charles's send failed with "Auctioneer 2.0 did not respond before the
+   timeout" while Auctioneer 2.0 was answering slowly, and stayed "Failed —
+   Retry" until a person pressed Retry. A send resumes from its saved
+   checkpoints, so a retry is safe; when one of its steps fails only because
+   Auctioneer 2.0 did not answer in time, was busy (429 / 5xx) or could not be
+   reached, the send now waits and tries again by itself
+   (AUCTIONEER_DELIVERY_RETRY_DELAYS_MS), and shows "Failed — Retry" only once
+   those tries have failed too. Anything else fails at once, as before, and a
+   lot whose creation Auctioneer did not confirm still stops for
+   reconciliation.
+*/
+export const AUCTIONEER_DELIVERY_RETRY_DELAYS_MS = [2, 5, 10].map((minutes) => minutes * 60_000);
+
+/** True when Auctioneer 2.0 did not answer in time, was busy, or could not be reached. */
+export function auctioneerWasUnavailable(error: unknown): boolean {
+  if (error instanceof AuctioneerDeliveryError) return error.auctioneerUnavailable;
+  if (!(error instanceof Error) || error.name !== "Auctioneer2ClientError") return false;
+  const { code, upstreamStatus } = error as Error & { code?: string; upstreamStatus?: number };
+  if (code === "auctioneer2_timeout" || code === "auctioneer2_unreachable") return true;
+  const status = Number(upstreamStatus);
+  return code === "auctioneer2_upstream_error" && (status === 429 || status >= 500);
+}
+
+/**
+ * Thrown by a send that will try again at `retryAt`. The job queue keeps the
+ * job and runs it again then (reportJobMongoQueue failJob); the send itself
+ * is already back to "queued" with the reason saved.
+ */
+export class AuctioneerDeliveryRetryLater extends Error {
+  constructor(message: string, readonly retryAt: Date) {
+    super(message);
+    this.name = "AuctioneerDeliveryRetryLater";
   }
 }
 

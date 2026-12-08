@@ -626,6 +626,7 @@ export async function createMongoReportJob(input: CreateReportJobInput) {
             lockedBy: 1,
             executionToken: 1,
             failureNotificationSentAt: 1,
+            runAfter: 1,
           },
         },
         { returnDocument: "after" }
@@ -840,6 +841,7 @@ async function claimNextJob(
             "delivery.lastError":
               "The delivery worker stopped before the current step was confirmed. Retry will resume from its saved checkpoints.",
           },
+          $unset: { "delivery.retryAt": 1 },
         }
       ).catch((error) => {
         terminalProjectionFailed = true;
@@ -1004,7 +1006,8 @@ async function claimNextJob(
       type: { $in: supportedTypes },
       $expr: { $lt: ["$attempts", "$maxAttempts"] },
       $or: [
-        { status: "queued" },
+        // runAfter: a send waiting to try again (failJob). Other jobs never set it.
+        { status: "queued", runAfter: { $not: { $gt: now } } },
         { status: "processing", leaseUntil: { $lte: now } },
       ],
     },
@@ -1098,8 +1101,15 @@ async function failJob(
   leaseMs: number,
 ): Promise<boolean> {
   const message = error instanceof Error ? error.message : String(error);
-  const canRetry = job.attempts < job.maxAttempts;
   const isAuctioneerDelivery = job.type === "auctioneer-delivery";
+  // An Auctioneer send that will try again by itself (A SEND TRIES AGAIN BY
+  // ITSELF, service/auctioneer2DeliveryError.ts): one more run, not before
+  // retryAt. The send decides how many times; it is already back to queued.
+  const retryAt = isAuctioneerDelivery && error instanceof Error && error.name === "AuctioneerDeliveryRetryLater" &&
+    (error as Error & { retryAt?: unknown }).retryAt instanceof Date
+    ? (error as Error & { retryAt: Date }).retryAt
+    : undefined;
+  const canRetry = Boolean(retryAt) || job.attempts < job.maxAttempts;
   const isFileGenerationJob = job.type.endsWith("-files");
   let reportFailureTransitioned = !job.reportId;
   let terminalProjectionFailed = false;
@@ -1121,6 +1131,7 @@ async function failJob(
         ...(!canRetry
           ? { leaseUntil: new Date(transitionAt.getTime() + leaseMs) }
           : {}),
+        ...(retryAt ? { runAfter: retryAt, maxAttempts: Math.max(job.maxAttempts, job.attempts + 1) } : {}),
         lastError: message,
         "progress.phase": canRetry ? "processing" : "error",
         "progress.stage": canRetry ? "queued" : "error",
@@ -1184,7 +1195,8 @@ async function failJob(
     );
   }
 
-  if (isAuctioneerDelivery && job.payload?.workItemId) {
+  // A send waiting to try again saved its own queued state and reason.
+  if (isAuctioneerDelivery && job.payload?.workItemId && !retryAt) {
     await AuctioneerWorkItem.updateOne(
       {
         _id: String(job.payload.workItemId),
@@ -1198,6 +1210,7 @@ async function failJob(
             ? "Retrying the Auctioneer delivery from its saved checkpoints."
             : message,
         },
+        $unset: { "delivery.retryAt": 1 },
       }
     ).catch((reconciliationError) => {
       if (!canRetry) terminalProjectionFailed = true;

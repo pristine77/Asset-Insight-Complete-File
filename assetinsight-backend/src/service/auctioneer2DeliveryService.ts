@@ -54,7 +54,13 @@ import {
 } from "./auctioneer2PayloadMapper.js";
 import { collectApprovedPhotoUrls, loadAuctioneerPhoto, trustedPhotoSource } from "./auctioneer2PhotoService.js";
 import { createLotPhotoResolver, firstReportImageManifest } from "../utils/lotPhotoOrder.js";
-import { AuctioneerDeliveryError, deliveryErrorDiagnostic } from "./auctioneer2DeliveryError.js";
+import {
+  AUCTIONEER_DELIVERY_RETRY_DELAYS_MS,
+  AuctioneerDeliveryError,
+  AuctioneerDeliveryRetryLater,
+  auctioneerWasUnavailable,
+  deliveryErrorDiagnostic,
+} from "./auctioneer2DeliveryError.js";
 import { frozenAuctioneerVideo } from "./auctioneer2VideoPolicy.js";
 import { resolveScheduleAMapping } from "./auctioneerScheduleAMapping.js";
 import { requiresScheduleAItem, scheduleAParentLotId } from "./auctioneerScheduleAItemLink.js";
@@ -1163,7 +1169,8 @@ async function closeContractAfterDelivery(
           ? clean(error.message)
           : "Auctioneer could not be asked to close it.";
       throw new AuctioneerDeliveryError(
-        `Every lot was delivered, but Auctioneer did not confirm closing your part of the contract. ${reason} Retry the same delivery to close it; lots already sent are not sent again.`
+        `Every lot was delivered, but Auctioneer did not confirm closing your part of the contract. ${reason} Retry the same delivery to close it; lots already sent are not sent again.`,
+        { auctioneerUnavailable: auctioneerWasUnavailable(error) }
       );
     }
 
@@ -1335,7 +1342,9 @@ async function returnProposalLots(input: {
  * the transport outcome is ambiguous.
  */
 export async function runAuctioneerDeliveryJob(
-  workItemId: string
+  workItemId: string,
+  /** Which run of this job this is (1 for the first), when the job queue runs it. */
+  run?: { attempt: number }
 ): Promise<void> {
   const workItem = await AuctioneerWorkItem.findById(workItemId);
   if (!workItem) {
@@ -1361,6 +1370,7 @@ export async function runAuctioneerDeliveryJob(
     workItem.delivery.startedAt = workItem.delivery.startedAt || new Date();
     workItem.delivery.failedAt = undefined;
     workItem.delivery.lastError = undefined;
+    workItem.delivery.retryAt = undefined;
     await persistDelivery(workItem);
 
     const report = await loadLinkedReport(workItem);
@@ -1533,6 +1543,33 @@ export async function runAuctioneerDeliveryJob(
     const message = safeDeliveryError(error);
     const needsReconciliation =
       clean((workItem.delivery as any).status) === "needs_reconciliation";
+    // Auctioneer 2.0 slow, busy or unreachable: wait and resume from the saved
+    // checkpoints (A SEND TRIES AGAIN BY ITSELF, auctioneer2DeliveryError.ts).
+    const retryDelay =
+      run && !needsReconciliation && !isDeliverySaveConflict(error) && auctioneerWasUnavailable(error)
+        ? AUCTIONEER_DELIVERY_RETRY_DELAYS_MS[run.attempt - 1]
+        : undefined;
+    if (retryDelay !== undefined) {
+      const retryAt = new Date(Date.now() + retryDelay);
+      if (activeCheckpoint && activeCheckpoint.status !== "sent") {
+        activeCheckpoint.status = "pending";
+        activeCheckpoint.lastError = message;
+      }
+      workItem.delivery.status = "queued";
+      workItem.delivery.retryAt = retryAt;
+      workItem.delivery.lastError = message;
+      const waiting = await persistDelivery(workItem).then(() => true, () => false);
+      if (waiting) {
+        console.warn("[Auctioneer2Delivery] Auctioneer unavailable; the send tries again", {
+          workItemId: String(workItem._id),
+          contractNo: clean(workItem.contract?.contractNo),
+          attempt: run!.attempt,
+          retryAt: retryAt.toISOString(),
+        });
+        throw new AuctioneerDeliveryRetryLater(message, retryAt);
+      }
+      workItem.delivery.retryAt = undefined;
+    }
     // A failed CAS means this document is stale. Saving a failure from it with
     // a fresh audit revision could erase another worker's confirmed checkpoints.
     // Stop immediately; never refresh-and-overwrite or blindly replay a write.
@@ -1544,6 +1581,7 @@ export async function runAuctioneerDeliveryJob(
       workItem.delivery.status = "failed";
       workItem.delivery.failedAt = new Date();
       workItem.delivery.lastError = message;
+      workItem.delivery.retryAt = undefined;
       // Preserve the original provider failure. A secondary MongoDB outage is important
       // operationally but must not replace the actionable delivery error returned to the job.
       await persistDelivery(workItem).catch(() => undefined);

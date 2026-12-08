@@ -319,6 +319,13 @@ export type AuctioneerDeliverySummary = {
     remainsInAssetInsight: boolean;
   };
   error?: string;
+  /**
+   * A queued send that tries again by itself at this time, after Auctioneer
+   * 2.0 did not answer in time (owner 2026-12-08, contract 826121).
+   */
+  retryAt?: string;
+  /** Why it is waiting to try again. */
+  retryReason?: string;
   sentAt?: string;
   updatedAt?: string;
 };
@@ -964,6 +971,12 @@ function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
       ? raw.contractCloseUserStatus : undefined,
     ...(hasProposalReceipt ? { proposalReturn: { returnedAt, itemCount, remainsInAssetInsight } } : {}),
     error: textValue(delivery.error, raw.error) || undefined,
+    ...(() => {
+      const retryAt = textValue(delivery.retryAt, raw.retryAt);
+      if (state !== "queued" || !Number.isFinite(Date.parse(retryAt))) return {};
+      const retryReason = textValue(delivery.retryReason, raw.retryReason);
+      return { retryAt, ...(retryReason ? { retryReason } : {}) };
+    })(),
     sentAt: textValue(delivery.sentAt, raw.sentAt) || undefined,
     updatedAt: textValue(delivery.updatedAt, raw.updatedAt) || undefined,
   };

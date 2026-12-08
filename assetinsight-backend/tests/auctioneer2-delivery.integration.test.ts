@@ -1843,3 +1843,171 @@ describe.sequential("Each lot's condition-report PDF reaches Auctioneer", () => 
     expect((await AuctioneerWorkItem.findById(work._id).lean())?.delivery).toMatchObject({ status: "sent", lots: [{ status: "sent" }] });
   });
 });
+
+/*
+   Owner 2026-12-08 (contract 826121): a send that fails only because
+   Auctioneer 2.0 did not answer in time, was busy or could not be reached
+   waits and tries again by itself — after 2, then 5, then 10 minutes —
+   resuming from its saved checkpoints. "Failed — Retry" shows only after that.
+*/
+describe.sequential("A send tries again by itself while Auctioneer is unavailable", () => {
+  const minutes = (count: number) => count * 60_000;
+  const timeout = () => new Auctioneer2ClientError("Auctioneer 2.0 did not respond before the timeout.", { statusCode: 504, code: "auctioneer2_timeout" });
+
+  async function photoDelivery(options: { completeContract?: boolean } = {}) {
+    const user = await createUser();
+    const lots = [{ lot_id: "auto-retry-lot", auctioneer_source_key: "auto-retry-source", title: "Loader", image_urls: ["https://images.sellsnap.store/first.jpg"] }];
+    const report = await createReport(user._id, lots);
+    const work = await createLinkedScheduleAWorkItem({
+      userId: user._id, reportId: report._id, reportType: "asset", lots, cycleKey: "auto-retry",
+      contractId: "contract-auto-retry", assignmentUserId: user._id, deliveryStatus: "ready",
+    });
+    await queueAuctioneerDelivery(String(work._id), String(user._id), { destination: "LottingBoard", completeContract: options.completeContract === true });
+    return { userId: String(user._id), workItemId: String(work._id) };
+  }
+
+  async function runExpectingWait(workItemId: string, attempt: number) {
+    const before = Date.now();
+    const error = await runAuctioneerDeliveryJob(workItemId, { attempt }).then(() => null, (caught) => caught);
+    expect(error).toMatchObject({ name: "AuctioneerDeliveryRetryLater" });
+    return { error, waitedMs: error.retryAt.getTime() - before };
+  }
+
+  it("counts only Auctioneer timeouts, busy answers and lost connections as unavailable", async () => {
+    const { auctioneerWasUnavailable, AuctioneerDeliveryError } = await import("../src/service/auctioneer2DeliveryError.js");
+    const upstreamError = (status: number) => new Auctioneer2ClientError("Auctioneer answered with an error.", { statusCode: 502, code: "auctioneer2_upstream_error", upstreamStatus: status });
+    expect(auctioneerWasUnavailable(timeout())).toBe(true);
+    expect(auctioneerWasUnavailable(new Auctioneer2ClientError("Auctioneer 2.0 could not be reached.", { statusCode: 502, code: "auctioneer2_unreachable" }))).toBe(true);
+    expect(auctioneerWasUnavailable(upstreamError(429))).toBe(true);
+    expect(auctioneerWasUnavailable(upstreamError(503))).toBe(true);
+    expect(auctioneerWasUnavailable(upstreamError(400))).toBe(false);
+    expect(auctioneerWasUnavailable(new Auctioneer2ClientError("Lot number in use.", { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: 409 }))).toBe(false);
+    expect(auctioneerWasUnavailable(new Error("Auctioneer 2.0 did not respond before the timeout."))).toBe(false);
+    expect(auctioneerWasUnavailable(new AuctioneerDeliveryError("Close failed.", { auctioneerUnavailable: true }))).toBe(true);
+    expect(auctioneerWasUnavailable(new AuctioneerDeliveryError("Close failed."))).toBe(false);
+  });
+
+  it("waits after a timeout, says so, and the next run resumes from its checkpoints", async () => {
+    const { userId, workItemId } = await photoDelivery();
+    upstream.completeConditionReport.mockRejectedValueOnce(timeout());
+
+    const { error, waitedMs } = await runExpectingWait(workItemId, 1);
+    expect(error.message).toContain("did not respond before the timeout");
+    expect(waitedMs).toBeGreaterThanOrEqual(minutes(2));
+    expect(waitedMs).toBeLessThan(minutes(2) + 30_000);
+    const waiting = await AuctioneerWorkItem.findById(workItemId).lean();
+    expect(waiting?.delivery).toMatchObject({
+      status: "queued",
+      retryAt: error.retryAt,
+      lastError: expect.stringContaining("did not respond before the timeout"),
+      lots: [{ status: "pending", photosUploadedAt: expect.any(Date) }],
+    });
+    expect(waiting?.delivery.failedAt).toBeUndefined();
+    await expect(getAuctioneerDeliverySummary(workItemId, userId)).resolves.toMatchObject({
+      state: "queued",
+      error: null,
+      retryAt: error.retryAt,
+      retryReason: expect.stringContaining("did not respond before the timeout"),
+    });
+
+    await runAuctioneerDeliveryJob(workItemId, { attempt: 2 });
+    // Nothing already accepted is sent twice; only the unconfirmed step runs again.
+    expect(upstream.patchLot).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
+    expect(upstream.completeConditionReport).toHaveBeenCalledTimes(2);
+    const sent = await AuctioneerWorkItem.findById(workItemId).lean();
+    expect(sent?.delivery.status).toBe("sent");
+    expect(sent?.delivery.retryAt).toBeUndefined();
+    const summary = await getAuctioneerDeliverySummary(workItemId, userId);
+    expect(summary).toMatchObject({ state: "sent" });
+    expect(summary).not.toHaveProperty("retryAt");
+  });
+
+  it("waits 2, then 5, then 10 minutes, and fails for a manual Retry only after that", async () => {
+    const { userId, workItemId } = await photoDelivery();
+    upstream.completeConditionReport.mockRejectedValue(timeout());
+
+    const waits = [];
+    for (const attempt of [1, 2, 3]) waits.push((await runExpectingWait(workItemId, attempt)).waitedMs);
+    expect(waits.map((waited) => Math.floor(waited / 60_000))).toEqual([2, 5, 10]);
+
+    await expect(runAuctioneerDeliveryJob(workItemId, { attempt: 4 })).rejects.toThrow("did not respond before the timeout");
+    const failed = await AuctioneerWorkItem.findById(workItemId).lean();
+    expect(failed?.delivery).toMatchObject({ status: "failed", lots: [{ status: "failed", photosUploadedAt: expect.any(Date) }] });
+    expect(failed?.delivery.retryAt).toBeUndefined();
+    const summary = await getAuctioneerDeliverySummary(workItemId, userId);
+    expect(summary).toMatchObject({ state: "failed", error: expect.stringContaining("did not respond before the timeout") });
+    expect(summary).not.toHaveProperty("retryAt");
+    expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails at once when Auctioneer refuses the send for a reason waiting cannot fix", async () => {
+    const { workItemId } = await photoDelivery();
+    upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError(
+      "Another lot in the same auction event already uses this lot number. Resolve the conflicting number in Auctioneer, then retry sending.",
+      { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: 409 }
+    ));
+    const error = await runAuctioneerDeliveryJob(workItemId, { attempt: 1 }).then(() => null, (caught) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).not.toBe("AuctioneerDeliveryRetryLater");
+    const failed = await AuctioneerWorkItem.findById(workItemId).lean();
+    expect(failed?.delivery.status).toBe("failed");
+    expect(failed?.delivery.retryAt).toBeUndefined();
+  });
+
+  it("waits when only closing the user's part timed out, then closes without resending the lot", async () => {
+    const { workItemId } = await photoDelivery({ completeContract: true });
+    upstream.closeContractPartForUser.mockRejectedValueOnce(timeout());
+
+    const { error } = await runExpectingWait(workItemId, 1);
+    expect(error.message).toContain("did not confirm closing your part of the contract");
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery).toMatchObject({ status: "queued", retryAt: error.retryAt, lots: [{ status: "sent" }] });
+
+    await runAuctioneerDeliveryJob(workItemId, { attempt: 2 });
+    expect(upstream.completeConditionReport).toHaveBeenCalledTimes(1);
+    expect(upstream.closeContractPartForUser).toHaveBeenCalledTimes(2);
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery).toMatchObject({ status: "sent", contractCompletedAt: expect.any(Date) });
+  });
+
+  it("never retries a lot creation whose outcome is unknown; it still needs reconciling", async () => {
+    const user = await createUser();
+    const lots = [{ lot_id: "unknown-lot", auctioneer_source_key: "unknown-retry-source", title: "Tractor", image_indexes: [] }];
+    const report = await createReport(user._id, lots);
+    const work = await AuctioneerWorkItem.create({
+      source: "auctioneer2",
+      cycleKey: "cycle-unknown-retry",
+      activeContractKey: "contract-unknown-retry",
+      contract: { id: "contract-unknown-retry", contractNo: "C-201", eventId: "event-3" },
+      kind: "unknown",
+      snapshot: { tasks: [], capturedAt: new Date(), lots: [{ sourceKey: "unknown-retry-source", raw: {} }] },
+      claimedBy: user._id,
+      selectedReportType: "asset",
+      clientSubmissionId: "auctioneer2-cycle-unknown-retry",
+      linkedReportModel: "AssetReport",
+      linkedReportId: report._id,
+      status: "report_created",
+      delivery: {
+        status: "queued",
+        destination: "LottingBoard",
+        completeContract: false,
+        attempts: 1,
+        manifest: { previewData: { lots }, destination: "LottingBoard", completeContract: false },
+        lots: [{ sourceKey: "unknown-retry-source", status: "pending" }],
+      },
+    });
+    upstream.submitLot.mockRejectedValueOnce(new Auctioneer2ClientError("Auctioneer 2.0 did not respond before the timeout.", {
+      statusCode: 504, code: "auctioneer2_timeout", ambiguousWrite: true,
+    }));
+    await expect(runAuctioneerDeliveryJob(String(work._id), { attempt: 1 })).rejects.toThrow("Reconcile");
+    const saved = await AuctioneerWorkItem.findById(work._id).lean();
+    expect(saved?.delivery.status).toBe("needs_reconciliation");
+    expect(saved?.delivery.retryAt).toBeUndefined();
+  });
+
+  it("fails at once when the send is not run by the job queue", async () => {
+    const { workItemId } = await photoDelivery();
+    upstream.completeConditionReport.mockRejectedValueOnce(timeout());
+    await expect(runAuctioneerDeliveryJob(workItemId)).rejects.toThrow("did not respond before the timeout");
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery.status).toBe("failed");
+  });
+});

@@ -70,6 +70,8 @@ export interface IReportJob extends Document {
   executionToken?: string;
   leaseUntil?: Date;
   queuedAt: Date;
+  /** A queued job is not picked up before this (an Auctioneer send waiting to try again). */
+  runAfter?: Date;
   startedAt?: Date;
   completedAt?: Date;
   failedAt?: Date;
@@ -109,6 +111,7 @@ const ReportJobSchema = new Schema<IReportJob>(
     executionToken: { type: String },
     leaseUntil: { type: Date, index: true },
     queuedAt: { type: Date, default: Date.now, index: true },
+    runAfter: { type: Date },
     startedAt: { type: Date },
     completedAt: { type: Date },
     failedAt: { type: Date },

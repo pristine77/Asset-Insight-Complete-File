@@ -3804,6 +3804,11 @@ function publicDeliverySummary(
       state === "failed" || state === "needs_reconciliation"
         ? workItem.delivery?.lastError || null
         : null,
+    // A send waiting to try again by itself after Auctioneer 2.0 did not
+    // answer in time (A SEND TRIES AGAIN BY ITSELF, auctioneer2DeliveryError.ts).
+    ...(state === "queued" && workItem.delivery?.retryAt
+      ? { retryAt: workItem.delivery.retryAt, retryReason: workItem.delivery?.lastError || null }
+      : {}),
     reconciliation:
       state === "needs_reconciliation"
         ? {
@@ -4102,6 +4107,8 @@ async function queueAuctioneerDeliveryLocked(
         "delivery.failedAt": 1,
         "delivery.startedAt": 1,
         "delivery.completedAt": 1,
+        // A send that was waiting to try again by itself starts afresh now.
+        "delivery.retryAt": 1,
       },
       $inc: { "delivery.attempts": 1 },
     },
