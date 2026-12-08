@@ -1086,8 +1086,9 @@ const lastGoodIncomingSources = new Map<string, { source: IncomingSource; at: nu
 function isSlowOrUnreachable(error: unknown): boolean {
   if (!(error instanceof Auctioneer2ClientError)) return false;
   if (error.code === "auctioneer2_timeout" || error.code === "auctioneer2_unreachable") return true;
+  if (error.code === "auctioneer2_rate_limited" && error.upstreamStatus === 429) return true;
   const upstream = Number(error.upstreamStatus);
-  return error.code === "auctioneer2_upstream_error" && (upstream === 429 || upstream >= 500);
+  return error.code === "auctioneer2_upstream_error" && upstream >= 500;
 }
 
 async function loadIncomingSourceForList(
@@ -1099,7 +1100,11 @@ async function loadIncomingSourceForList(
   try {
     const source = await loadIncomingSource(userId, force);
     if ((incomingCacheGenerations.get(key) || 0) === generation) {
-      lastGoodIncomingSources.set(key, { source, at: Date.now() });
+      const now = Date.now();
+      for (const [cachedUser, snapshot] of lastGoodIncomingSources) {
+        if (now - snapshot.at > INCOMING_LAST_GOOD_MS) lastGoodIncomingSources.delete(cachedUser);
+      }
+      lastGoodIncomingSources.set(key, { source: { ...source }, at: now });
     }
     return { source };
   } catch (error) {
@@ -1687,7 +1692,6 @@ async function buildAuctioneerIncoming(
   const { source, staleSince } = await loadIncomingSourceForList(userId, force);
   // A hand-over compares Auctioneer's current assignments with saved work, so
   // it never runs on last good reads; nor does any further fresh read.
-  const freshReads = force && staleSince === undefined;
   if (staleSince === undefined) {
     try {
       await settleAuctioneerReassignments(userId, source, force, reassignedAwayRead);
@@ -1971,7 +1975,8 @@ async function buildAuctioneerIncoming(
     .map(({ row }) => row);
   const activeRows = [...liveRows.filter(row => !completedIds.has(row.contractId)), ...proposalListRows];
   const salvageRows = await salvageRowsRead;
-  if (options.describeScheduleA === false) {
+  // An old assignment cannot authorize a new read of current inventory.
+  if (options.describeScheduleA === false || staleSince !== undefined) {
     return withStaleSince([...activeRows, ...frozenRows, ...completedRows, ...salvageRows], staleSince);
   }
 
@@ -1988,8 +1993,8 @@ async function buildAuctioneerIncoming(
   const described = await withScheduleADescriptions(eligible, userId, (contractId, scope) => {
     // Proposal list admission already refreshed the scoped read, but the
     // description may be the first whole-contract read on this refresh.
-    return readProposalList(contractId, scope, { fresh: freshReads && !scope });
-  }, { fresh: freshReads, scheduleAContractIds });
+    return readProposalList(contractId, scope, { fresh: force && !scope });
+  }, { fresh: force, scheduleAContractIds });
   const replacement = new Map(eligible.map((row, index) => [row, described[index]]));
   return withStaleSince(
     [...activeRows.map((row) => replacement.get(row) ?? row), ...frozenRows, ...completedRows, ...salvageRows],

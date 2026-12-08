@@ -1867,6 +1867,13 @@ describe.sequential("Incoming when Auctioneer 2.0 is slow", () => {
       .rejects.toMatchObject({ code: "auctioneer2_timeout" });
     expect(await AuctioneerWorkItem.countDocuments()).toBe(0);
 
+    upstream.listIncomingContracts.mockRejectedValue(new Auctioneer2ClientError("Rate limited", {
+      statusCode: 503, code: "auctioneer2_rate_limited", upstreamStatus: 429,
+    }));
+    const busy = await request(app).get("/api/auctioneer/incoming?refresh=true").set("Authorization", `Bearer ${token}`);
+    expect(busy.status).toBe(200);
+    expect(busy.body.staleSince).toBe(slow.body.staleSince);
+
     // A fresh read that works again drops the note.
     upstream.listIncomingContracts.mockImplementation(() => upstream.listContracts());
     const back = await request(app).get("/api/auctioneer/incoming?refresh=true").set("Authorization", `Bearer ${token}`);

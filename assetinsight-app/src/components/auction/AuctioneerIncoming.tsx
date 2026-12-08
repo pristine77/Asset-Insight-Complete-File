@@ -163,6 +163,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
         setCompletedArrival([]);
         setArrivalErrors({ waiting: '', completed: '' });
         setArrivalRequest(null);
+        setStaleSince('');
         return false;
       }
       const [next, arrival, sent] = await Promise.all([
@@ -180,7 +181,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
         item,
         receivedRevisions.current.get(item.contractId)
       )));
-      uncertainReopens.current.clear();
+      if (!next.staleSince) uncertainReopens.current.clear();
       setPermissionRevision((value) => value + 1);
       return true;
     } catch (cause) {
