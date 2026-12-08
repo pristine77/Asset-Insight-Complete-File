@@ -21,6 +21,13 @@ import mongoose, { Schema, Types } from "mongoose";
  */
 export type AuctioneerReassignmentStatus = "moving" | "done" | "raced";
 
+/**
+ * What changed hands: one lot, or (owner, 2026-12-08, contract 826105) a
+ * whole Proposal contract the office moved from one person to another. A
+ * record written before 2026-12-08 has no subject and is a lot.
+ */
+export type AuctioneerReassignmentSubject = "lot" | "contract";
+
 export interface IAuctioneerReassignment {
   _id: Types.ObjectId;
   handOverKey: string;
@@ -28,6 +35,8 @@ export interface IAuctioneerReassignment {
   cycleKey: string;
   contractId: string;
   contractNo?: string;
+  subject?: AuctioneerReassignmentSubject;
+  /** The lot's id; blank for a Proposal contract. */
   lotId: string;
   lotNumber?: string;
   fromUser: Types.ObjectId;
@@ -61,7 +70,13 @@ const AuctioneerReassignmentSchema = new Schema<IAuctioneerReassignment>(
     cycleKey: { type: String, required: true },
     contractId: { type: String, required: true },
     contractNo: { type: String },
-    lotId: { type: String, required: true },
+    subject: { type: String, enum: ["lot", "contract"] },
+    lotId: {
+      type: String,
+      // A Proposal contract has no lot; required as "" fails Mongoose's check.
+      required(this: { subject?: AuctioneerReassignmentSubject }) { return this.subject !== "contract"; },
+      default: "",
+    },
     lotNumber: { type: String },
     fromUser: { type: Schema.Types.ObjectId, ref: "User", required: true },
     fromUserName: { type: String },

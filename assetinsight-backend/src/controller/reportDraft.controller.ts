@@ -273,7 +273,7 @@ export const upsertReportDraft = async (req: AuthRequest, res: Response) => {
       if (!handedOver) return false;
       res.status(409).json({
         code: AUCTIONEER_LOT_REASSIGNED,
-        message: auctioneerLotReassignedMessage(handedOver.toUserName),
+        message: auctioneerLotReassignedMessage(handedOver.toUserName, handedOver.subject),
         toUserName: handedOver.toUserName,
         lotNumber: handedOver.lotNumber,
       });

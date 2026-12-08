@@ -518,7 +518,12 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
             ))}
           </View>
           {unavailable ? (
-            <Text style={styles.unavailable}>This work is not available to open.</Text>
+            // owner 2026-12-08: say who has it, e.g. a Proposal shared by adding a person.
+            <Text style={styles.unavailable}>
+              {claimedElsewhere && item.heldBy?.name
+                ? `${item.heldBy.name} is working on this contract, so it cannot be opened here.`
+                : 'This work is not available to open.'}
+            </Text>
           ) : websiteOnly ? (
             <Text style={styles.unavailable}>{APPRAISAL_SALVAGE_ON_WEBSITE}</Text>
           ) : (

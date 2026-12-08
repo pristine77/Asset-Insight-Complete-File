@@ -99,6 +99,12 @@ export interface AuctioneerIncomingItem {
   salvageReturn?: AuctioneerAppraisalReturn;
   /** An Appraisal pushed to several people: the others. */
   alsoWith?: AuctioneerAlsoWith[];
+  /**
+   * Who has this work open when it is someone else (owner 2026-12-08): a
+   * Proposal the office shared by adding a person stays with whoever opened
+   * it first. Only their name.
+   */
+  heldBy?: { name: string };
   reopenUntil?: string | null;
   eventTime?: string | null;
   eventClosed?: boolean;
@@ -752,10 +758,13 @@ class AuctioneerService {
     ) {
       throw new Error('The Auctioneer incoming list is incomplete. Try refreshing it.');
     }
-    return rows.map(({ proposalList, salvageReturn: rawReturn, alsoWith: rawAlsoWith, ...row }) => {
+    return rows.map(({ proposalList, salvageReturn: rawReturn, alsoWith: rawAlsoWith, heldBy: rawHeldBy, ...row }) => {
       const appraisal = row.kind === 'salvageAppraisal';
       const salvageReturn = appraisal ? parseAppraisalReturn(rawReturn) : undefined;
       const alsoWith = appraisal ? parseAlsoWith(rawAlsoWith) : undefined;
+      const heldByName = record(rawHeldBy) && id(rawHeldBy.name) && rawHeldBy.name.length <= 200
+        ? rawHeldBy.name.trim()
+        : undefined;
       return {
         ...row,
         customerName: row.customerName || '',
@@ -765,6 +774,7 @@ class AuctioneerService {
         ...(proposalList === true ? { proposalList: true } : {}),
         ...(salvageReturn ? { salvageReturn } : {}),
         ...(alsoWith ? { alsoWith } : {}),
+        ...(heldByName ? { heldBy: { name: heldByName } } : {}),
       };
     }) as AuctioneerIncomingItem[];
   }

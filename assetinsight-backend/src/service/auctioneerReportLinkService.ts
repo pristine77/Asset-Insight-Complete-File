@@ -356,7 +356,7 @@ export async function resolveAuctioneerReportContext(input: {
     const handedOver = await findAuctioneerHandOverAwayFrom(String(userId), { workItemId: String(workItemId) });
     if (handedOver) {
       throw new AuctioneerReportContextError(
-        auctioneerLotReassignedMessage(handedOver.toUserName),
+        auctioneerLotReassignedMessage(handedOver.toUserName, handedOver.subject),
         409,
         AUCTIONEER_LOT_REASSIGNED
       );
@@ -450,7 +450,7 @@ export async function linkAuctioneerReport(input: {
     const handedOver = await findAuctioneerHandOverAwayFrom(String(userId), { workItemId: String(workItemId) });
     if (handedOver) {
       throw new AuctioneerReportContextError(
-        auctioneerLotReassignedMessage(handedOver.toUserName),
+        auctioneerLotReassignedMessage(handedOver.toUserName, handedOver.subject),
         409,
         AUCTIONEER_LOT_REASSIGNED
       );

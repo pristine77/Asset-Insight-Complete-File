@@ -89,6 +89,8 @@ function Missing() {
 }
 
 function ownerLabel(item: AuctioneerIncomingItem) {
+  // Someone else's work names only them (owner 2026-12-08).
+  if (item.heldBy?.name) return item.heldBy.name;
   if (!item.claimedBy) return "another user";
   if (typeof item.claimedBy === "string") return "another user";
   return (

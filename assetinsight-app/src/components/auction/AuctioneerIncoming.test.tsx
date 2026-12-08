@@ -294,6 +294,17 @@ it('does not expose open actions for work claimed by another user', async () => 
   expect(screen.queryByRole('button', { name: /Open contract/ })).toBeNull();
 });
 
+// owner 2026-12-08: a Proposal the office shared by adding a person says who has it.
+it('names who is working on a contract held by someone else, still without open actions', async () => {
+  jest
+    .mocked(auctioneerService.getIncoming)
+    .mockResolvedValue([{ ...available, status: 'claimed', claimedByMe: false, heldBy: { name: 'Shane' } }]);
+  await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+  expect(await screen.findByText('Shane is working on this contract, so it cannot be opened here.')).toBeTruthy();
+  expect(screen.queryByText('This work is not available to open.')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Open contract/ })).toBeNull();
+});
+
 /*
  * Rows exactly as the server sent them before 2026-11-27: no claimedByMe at
  * all. claimedBy and workItemId are sent only for the signed-in user's own

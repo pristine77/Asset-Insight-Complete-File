@@ -813,6 +813,27 @@ describe("Incoming", () => {
     });
   });
 
+  // Owner 2026-12-08: a Proposal shared by adding a person says who has it open.
+  it("names who else has a contract open, with no way to claim or release it", async () => {
+    mocks.getIncoming.mockResolvedValue([
+      {
+        ...availableItem,
+        cycleKey: "cycle-held",
+        contractNo: "826105",
+        status: "claimed",
+        claimedByMe: false,
+        heldBy: { name: "Shane Mooyman" },
+      },
+    ]);
+    renderIncoming();
+    const panel = await selectContract("826105");
+
+    expect(within(panel).getByText("Claimed by Shane Mooyman.")).toBeInTheDocument();
+    expect(within(panel).getByText(/Claimed by Shane Mooyman\. It will remain visible/)).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "Unavailable" })).toBeDisabled();
+    expect(within(panel).queryByRole("button", { name: "Release claim" })).toBeNull();
+  });
+
   it("releases a claimed work item and immediately refreshes", async () => {
     mocks.getIncoming.mockResolvedValue([claimedItem]);
     renderIncoming();

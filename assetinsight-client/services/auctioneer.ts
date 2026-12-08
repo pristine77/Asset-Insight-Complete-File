@@ -106,6 +106,12 @@ export type AuctioneerIncomingItem = AuctioneerContractReopenMetadata & {
   salvageReturn?: AuctioneerSalvageReturn;
   /** The other people an Appraisal was pushed to (owner 2026-12-04). */
   alsoWith?: AuctioneerAlsoWith[];
+  /**
+   * Who has this work open when it is someone else (owner 2026-12-08): a
+   * Proposal the office shared by adding a person stays with whoever opened
+   * it first. Only their name.
+   */
+  heldBy?: { name: string };
 };
 
 /** Someone else an Appraisal was pushed to ("Also with: …"). */
@@ -633,7 +639,14 @@ function normalizeIncomingItem(value: unknown): AuctioneerIncomingItem {
     ...optionalText("reportId", item.reportId),
     ...(normalizeSalvageReturn(item.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(item.salvageReturn) } : {}),
     ...(normalizeAlsoWith(item.alsoWith) ? { alsoWith: normalizeAlsoWith(item.alsoWith) } : {}),
+    ...(normalizeHeldBy(item.heldBy) ? { heldBy: normalizeHeldBy(item.heldBy) } : {}),
   };
+}
+
+/** "heldBy": the name of whoever else has this work open, when the server sent one. */
+function normalizeHeldBy(value: unknown): { name: string } | undefined {
+  const name = textValue(asRecord(value).name);
+  return name && name.length <= 200 ? { name } : undefined;
 }
 
 function normalizeLot(value: unknown, index: number): AuctioneerSourceLot {

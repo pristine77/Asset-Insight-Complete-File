@@ -62,6 +62,20 @@ it('passes on when a list came from the last good reads', async () => {
   expect((await auctioneerService.getIncoming()).staleSince).toBeUndefined();
 });
 
+// Owner, 2026-12-08: who has a contract open when it is someone else; only a usable name passes.
+it('keeps the name of whoever else holds a contract, and drops anything else in its place', async () => {
+  const row = { cycleKey: 'cycle', contractId: 'contract', contractNo: '826105', kind: 'unknown', lotCount: 0, status: 'claimed', claimedByMe: false };
+  jest.mocked(api.get).mockResolvedValue({ data: { data: [
+    { ...row, heldBy: { name: ' Shane ' } },
+    { ...row, cycleKey: 'blank', heldBy: { name: '  ' } },
+    { ...row, cycleKey: 'text', heldBy: 'Shane' },
+  ] } });
+  const [named, blank, text] = await auctioneerService.getIncoming();
+  expect(named.heldBy).toEqual({ name: 'Shane' });
+  expect(blank).not.toHaveProperty('heldBy');
+  expect(text).not.toHaveProperty('heldBy');
+});
+
 it('rejects malformed metadata instead of rendering an incomplete queue as success', async () => {
   jest
     .mocked(api.get)

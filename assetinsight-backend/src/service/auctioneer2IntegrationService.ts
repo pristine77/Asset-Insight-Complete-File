@@ -399,16 +399,18 @@ function categoryText(record: Auctioneer2Record): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+const CONTRACT_ID_KEYS = [
+  "id",
+  "_id",
+  "contractId",
+  "contract_id",
+  "contractGuid",
+  "contract_guid",
+  "uuid",
+];
+
 export function normalizeAuctioneer2Contract(raw: Auctioneer2Record): NormalizedContract | null {
-  const id = textValue(raw, [
-    "id",
-    "_id",
-    "contractId",
-    "contract_id",
-    "contractGuid",
-    "contract_guid",
-    "uuid",
-  ]);
+  const id = textValue(raw, CONTRACT_ID_KEYS);
   if (!id) return null;
   const contractNo =
     textValue(raw, [
@@ -1036,7 +1038,45 @@ async function loadIncomingSource(
   const contractsRead = loadContractsForUser(userId, force);
   const tasksRead = loadTasksForUser(userId, force);
   tasksRead.catch(() => undefined);
-  const { records: contracts, proposalLists } = await contractsRead;
+  return withIncomingTasks(await contractsRead, tasksRead);
+}
+
+/*
+   ── A CLAIM READS ONLY ITS OWN PROPOSAL (owner 2026-12-08, contract 826109) ──
+
+   Riley's claim on 826109 failed with "Auctioneer 2.0 did not respond before
+   the timeout" on the website and the phone. A claim re-read Auctioneer 2.0
+   afresh for the contract list, the tasks, and the Schedule A list of EVERY
+   Proposal the user has: about 20 calls at once for Riley, at a time its
+   reads were already taking 5–15 s. A failed list was ignored, but the claim
+   still waited up to the 15 s limit for the slowest one, and the extra calls
+   slowed the reads the claim does need.
+
+   When the key asked for is a whole Proposal's (the contract-level cycle),
+   only that Proposal is admitted and only its own list is read. The contract
+   list and the tasks are still read fresh, and every check that follows is
+   unchanged, so the claim still fails closed. Any other key (a lot from a
+   Proposal list, an older task-first lot, an Appraisal) reads as before.
+*/
+async function loadClaimSource(userId: string, cycleKey: string): Promise<IncomingSource> {
+  const tasksRead = loadTasksForUser(userId, true);
+  tasksRead.catch(() => undefined);
+  const records = await listIncomingContracts(userId, true);
+  for (const raw of records) {
+    const contract = normalizeAuctioneer2Contract(raw);
+    if (!contract || !isIncomingProposalContract(contract) || proposalContractCycleKey(contract.id) !== cycleKey) continue;
+    const source = await withIncomingTasks(await admitIncomingContracts([raw], userId, { fresh: true }), tasksRead);
+    // Only this Proposal's tasks: another contract's tasks, without their
+    // contract here, would otherwise read as older task-first work.
+    return { ...source, tasks: source.tasks.filter((task) => taskBelongsToContract(normalizeTask(task), contract)) };
+  }
+  return withIncomingTasks(await admitIncomingContracts(records, userId, { fresh: true }), tasksRead);
+}
+
+async function withIncomingTasks(
+  { records: contracts, proposalLists }: AdmittedContracts,
+  tasksRead: Promise<Auctioneer2Record[]>
+): Promise<IncomingSource> {
   // Proposal contracts are the current visibility authority and must remain
   // usable even when the legacy task feed is unavailable. Keep successful
   // task rows additive for older assignments, but never make proposal cards
@@ -1151,6 +1191,8 @@ export function clearAuctioneer2IncomingCacheForTests() {
   proposalListPromises.clear();
   reassignedAwayCheckedAt.clear();
   reassignedAwayReads.clear();
+  proposalHoldersStillOn.clear();
+  movedProposalSettles.clear();
   incomingListReads.clear();
   lastGoodIncomingSources.clear();
   reassignedAwayUnavailableUntil = 0;
@@ -1639,6 +1681,173 @@ async function settleAuctioneerReassignments(
   }
 }
 
+/*
+   ── A PROPOSAL MOVED TO SOMEONE ELSE (owner 2026-12-08, contract 826105) ───
+
+   A Proposal pushed to one person is one claim for the whole contract
+   (proposalContractCycleKey): whoever opens it first holds it, and anyone
+   else sees "Capture in progress". Breanna pushed 826105 to Shane, Shane
+   opened it, and she then took Shane off and gave it to Tanner: Tanner could
+   see it but not open it, because the claim stayed Shane's.
+
+   Auctioneer 2.0 does not say who a Proposal came from, so the difference
+   between the office ADDING someone (shared: whoever has it open keeps it)
+   and REPLACING them (moved: the work follows) is read from Auctioneer 2.0's
+   own lists, afresh, when the new person loads Incoming. The claim moves only
+   when both hold:
+     - Auctioneer 2.0 gives this user the Proposal as its Asset Insight user
+       (the whole contract, not items of a Schedule A list), and
+     - it no longer lists the Proposal at all for the person whose claim
+       holds it.
+   It then moves exactly as a reassigned lot's does
+   (auctioneerReassignmentService.ts, subject "contract"): the same work
+   item, the draft and its saved photos, a notice to each person, and the
+   first person's phone refused with "This contract was reassigned to …". A
+   claim past the draft stage stays with its person
+   (auctioneerClaimHandOverRefusal), as does any claim on a Proposal list.
+
+   Cost: nothing is asked of Auctioneer 2.0 unless a Proposal given to this
+   user is held by someone else. A person found still on it (shared) is not
+   asked about again for two minutes. The list waits at most five seconds for
+   a hand-over; a slower one finishes on its own and the notices tell both.
+   A read that fails moves nothing.
+*/
+const PROPOSAL_HOLDER_RECHECK_MS = 2 * 60_000;
+const PROPOSAL_HAND_OVER_WAIT_MS = 5_000;
+/** `${contractId}\0${holderId}` → when Auctioneer 2.0 last still listed the Proposal for them. */
+const proposalHoldersStillOn = new Map<string, number>();
+const movedProposalSettles = new Map<string, Promise<void>>();
+
+/** Does Auctioneer 2.0 still list this Proposal for this person? Asked afresh; a failed read counts as yes. */
+async function proposalStillListedFor(contractId: string, holderId: string): Promise<boolean> {
+  const key = `${contractId}\u0000${holderId.trim().toLowerCase()}`;
+  const now = Date.now();
+  for (const [cachedKey, at] of proposalHoldersStillOn) {
+    if (now - at >= PROPOSAL_HOLDER_RECHECK_MS) proposalHoldersStillOn.delete(cachedKey);
+  }
+  if (proposalHoldersStillOn.has(key)) return true;
+  let listed: boolean;
+  try {
+    listed = (await listIncomingContracts(holderId, true))
+      .some((raw) => textValue(raw, CONTRACT_ID_KEYS) === contractId);
+  } catch (error) {
+    console.warn("[Auctioneer2] could not check whether a Proposal is still with the person holding it; nothing moved", {
+      contractId,
+      code: error instanceof Auctioneer2ClientError ? error.code : "unexpected",
+    });
+    return true;
+  }
+  if (listed) proposalHoldersStillOn.set(key, Date.now());
+  return listed;
+}
+
+/** The Proposals Auctioneer 2.0, asked afresh, gives this user as the whole contract. */
+async function proposalsGivenTo(userId: string, contractIds: ReadonlySet<string>): Promise<Set<string>> {
+  const given = new Set<string>();
+  for (const raw of await listIncomingContracts(userId, true)) {
+    const id = textValue(raw, CONTRACT_ID_KEYS) || "";
+    if (!id || !contractIds.has(id)) continue;
+    let contract: NormalizedContract | null;
+    try {
+      contract = normalizeAuctioneer2Contract(raw);
+    } catch {
+      continue;
+    }
+    if (contract && isIncomingProposalContract(contract) &&
+        userIdsMatch(String(contract.assignedUserId || ""), userId)) given.add(id);
+  }
+  return given;
+}
+
+async function settleMovedProposals(userId: string, source: IncomingSource): Promise<void> {
+  const givenByCycle = new Map<string, NormalizedContract>();
+  for (const raw of source.contracts) {
+    const contract = normalizeAuctioneer2Contract(raw);
+    if (!contract || !isIncomingProposalContract(contract) || source.proposalLists?.has(contract.id) ||
+        !userIdsMatch(String(contract.assignedUserId || ""), userId)) continue;
+    givenByCycle.set(proposalContractCycleKey(contract.id), contract);
+  }
+  if (!givenByCycle.size) return;
+  const cycleKeys = [...givenByCycle.keys()];
+  const user = new Types.ObjectId(userId);
+  const [heldByOthers, unfinished] = await Promise.all([
+    AuctioneerWorkItem.find({
+      cycleKey: { $in: cycleKeys },
+      claimedBy: { $ne: user },
+      status: "claimed",
+      linkedReportId: { $exists: false },
+    }).select("_id cycleKey claimedBy").lean(),
+    AuctioneerReassignment.find({ cycleKey: { $in: cycleKeys }, toUser: user, status: "moving", subject: "contract" })
+      .select("cycleKey reassignedAt").lean(),
+  ]);
+  const candidate = (contract: NormalizedContract, extra: Partial<AuctioneerHandOverCandidate>): AuctioneerHandOverCandidate => ({
+    cycleKey: proposalContractCycleKey(contract.id),
+    contractId: contract.id,
+    contractNo: contract.contractNo,
+    subject: "contract",
+    lotId: "",
+    toUserId: userId,
+    ...(contract.assignedUserName ? { toUserName: contract.assignedUserName } : {}),
+    trigger: "new_holder",
+    ...extra,
+  });
+  const candidates: AuctioneerHandOverCandidate[] = [];
+  // A hand-over to this user that was cut off half way: finish it. The same
+  // moment as before, so it only completes; nothing moves again.
+  for (const record of unfinished) {
+    const contract = givenByCycle.get(String(record.cycleKey));
+    if (contract) candidates.push(candidate(contract, { reassignedAt: record.reassignedAt }));
+  }
+  if (heldByOthers.length) {
+    const verdicts = await Promise.all(heldByOthers.map(async (workItem) => {
+      const contract = givenByCycle.get(String(workItem.cycleKey))!;
+      const holderId = String(workItem.claimedBy);
+      return { contract, holderId, stillOn: await proposalStillListedFor(contract.id, holderId) };
+    }));
+    const moved = verdicts.filter((verdict) => !verdict.stillOn);
+    if (moved.length) {
+      // The list may be up to 15 seconds old; only a fresh read authorizes a move.
+      const confirmed = await proposalsGivenTo(userId, new Set(moved.map((verdict) => verdict.contract.id)));
+      for (const { contract, holderId } of moved) {
+        if (confirmed.has(contract.id)) {
+          candidates.push(candidate(contract, { fromUserId: holderId, reassignedAt: new Date() }));
+        }
+      }
+    }
+  }
+  if (!candidates.length) return;
+  const { affectedUserIds } = await handOverReassignedAuctioneerLots(candidates);
+  for (const affected of affectedUserIds) {
+    if (!userIdsMatch(affected, userId)) clearAuctioneer2IncomingCacheForUser(affected);
+  }
+}
+
+/** Run settleMovedProposals for this read, sharing one already under way; wait for it at most a few seconds. Never rejects. */
+async function settleMovedProposalsWithin(userId: string, source: IncomingSource): Promise<void> {
+  const key = contractCacheKey(userId);
+  let settle = movedProposalSettles.get(key);
+  if (!settle) {
+    const started: Promise<void> = settleMovedProposals(userId, source)
+      .catch((error) => {
+        console.error("[Auctioneer2] Proposal hand-over skipped for this read", { userId, error });
+      })
+      .finally(() => {
+        if (movedProposalSettles.get(key) === started) movedProposalSettles.delete(key);
+      });
+    movedProposalSettles.set(key, started);
+    settle = started;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    settle,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PROPOSAL_HAND_OVER_WAIT_MS);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
+
 type IncomingListOptions = { describeScheduleA?: boolean; includeSalvage?: boolean };
 type IncomingListRows = Awaited<ReturnType<typeof buildAuctioneerIncoming>>;
 
@@ -1698,6 +1907,8 @@ async function buildAuctioneerIncoming(
     } catch (error) {
       console.error("[Auctioneer2] reassignment hand-over skipped for this read", { userId, error });
     }
+    // A Proposal the office moved to this user from someone else (owner 2026-12-08).
+    await settleMovedProposalsWithin(userId, source);
   }
   const contracts = source.contracts.map(normalizeAuctioneer2Contract).filter((c): c is NormalizedContract => Boolean(c));
   const captureStates = await AuctioneerContractClose.find({ user: userId, contractId: { $in: contracts.map(c => c.id) } }).lean();
@@ -1836,6 +2047,13 @@ async function buildAuctioneerIncoming(
       const claimedBy = belongsToCurrentUser
         ? publicClaimedBy(workItem?.claimedBy)
         : undefined;
+      // Owner 2026-12-08: say who has it, so work the office shared (someone
+      // added while the first person is still on it) reads as theirs rather
+      // than as an unexplained lock. Only the name: their claim, work item and
+      // report type stay theirs.
+      const heldByName = !belongsToCurrentUser && isRecord(workItem?.claimedBy)
+        ? textValue(workItem.claimedBy, ["username"])
+        : "";
       const publicContract = ownedWorkItem?.contract || contract;
       const publicKind = ownedWorkItem?.kind || kind;
       const description = options.describeScheduleA !== false && cycleSource === "task" &&
@@ -1894,6 +2112,7 @@ async function buildAuctioneerIncoming(
             }
           : {}),
         ...(claimedBy ? { claimedBy } : {}),
+        ...(heldByName ? { heldBy: { name: heldByName } } : {}),
         ...(belongsToCurrentUser && workItem?._id
           ? { workItemId: String(workItem._id) }
           : {}),
@@ -2618,7 +2837,8 @@ export async function claimAuctioneerIncoming(
     return claimPayload(existing);
   }
 
-  const source = await loadIncomingSource(userId, true);
+  // A Re-Open capture reads its own contract below, so it is looked up before
+  // the Incoming read, which it never used.
   const reopenState = await AuctioneerContractClose.findOne({ user: userId, status: "open", reopenCycleKey: cycleKey }).lean();
   if (reopenState) return withAuctioneerContractOperation(reopenState.contractId, userId, async lease => {
     await assertAuctioneerContractSendOpen(reopenState.contractId, userId, reopenState.accessRevision);
@@ -2649,6 +2869,7 @@ export async function claimAuctioneerIncoming(
       delivery: { status: "not_ready", completeContract: false, attempts: 0, lots: [], reconciliation: { required: false } } });
     return claimPayload(created);
   });
+  const source = await loadClaimSource(userId, cycleKey);
   // Owner 2026-10-28: a Proposal worked from its list is offered per user.
   if (source.proposalLists?.size) {
     const listContracts = source.contracts
@@ -3217,7 +3438,7 @@ export async function continueQueuedAuctioneerUpload(workItemId: string, req: Au
 async function rejectMissingOwnedWorkItem(workItemId: string, userId: string): Promise<never> {
   const handedOver = await findAuctioneerHandOverAwayFrom(userId, { workItemId });
   if (handedOver) {
-    throw new Auctioneer2ServiceError(auctioneerLotReassignedMessage(handedOver.toUserName), 409, AUCTIONEER_LOT_REASSIGNED);
+    throw new Auctioneer2ServiceError(auctioneerLotReassignedMessage(handedOver.toUserName, handedOver.subject), 409, AUCTIONEER_LOT_REASSIGNED);
   }
   throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
 }

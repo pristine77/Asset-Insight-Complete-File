@@ -31,6 +31,14 @@
  * The first person's phone then finds the draft gone: its next save is refused
  * with "This lot was reassigned to …" (findAuctioneerHandOverAwayFrom).
  *
+ * A WHOLE PROPOSAL (owner, 2026-12-08, contract 826105). A Proposal pushed to
+ * one person is claimed as one work item for the whole contract. When the
+ * office takes that person off and gives the Proposal to someone else, the
+ * same hand-over moves it (subject "contract"): auctioneer2IntegrationService
+ * (settleMovedProposals) makes the candidate only once Auctioneer 2.0 no
+ * longer lists the Proposal for the first person, so a Proposal the office
+ * shared by ADDING someone is never taken from whoever is working it.
+ *
  * WHAT IT LEAVES ALONE. A claim that has gone further than a draft — a report
  * created or being sent, a "Create Lot & Continue" in flight, a Re-Open
  * capture, a Proposal list — is kept by its user: that work reaches Auctioneer
@@ -43,18 +51,24 @@
  */
 import { Types } from "mongoose";
 
-import AuctioneerReassignment, { type IAuctioneerReassignment } from "../models/auctioneerReassignment.model.js";
+import AuctioneerReassignment, {
+  type AuctioneerReassignmentSubject,
+  type IAuctioneerReassignment,
+} from "../models/auctioneerReassignment.model.js";
 import AuctioneerWorkItem from "../models/auctioneerWorkItem.model.js";
 import ReportDraft from "../models/reportDraft.model.js";
 import User from "../models/user.model.js";
 import { auctioneer2ActiveContractKey } from "../utils/auctioneer2WorkItemKeys.js";
 import { notifyUser } from "./notificationService.js";
 
-/** One lot Auctioneer 2.0 says has changed hands, as an Incoming read saw it. */
+/** One lot (or Proposal) Auctioneer 2.0 says has changed hands, as an Incoming read saw it. */
 export type AuctioneerHandOverCandidate = {
   cycleKey: string;
   contractId: string;
   contractNo?: string;
+  /** "contract" for a whole Proposal; a lot when omitted. */
+  subject?: AuctioneerReassignmentSubject;
+  /** The lot's id; blank for a Proposal contract. */
   lotId: string;
   lotNumber?: string;
   /** Who holds the lot in Auctioneer 2.0 now. */
@@ -216,9 +230,11 @@ export function handOverDraftManifest(media: unknown, lots: unknown): {
 
 /**
  * The two notices. The first person's reads "This lot was reassigned to …",
- * the owner's own words; the new holder's says where the work is.
+ * the owner's own words; the new holder's says where the work is. A whole
+ * Proposal (subject "contract") is named by its contract number instead.
  */
 export function auctioneerHandOverNotices(input: {
+  subject?: AuctioneerReassignmentSubject;
   lotNumber?: string;
   contractNo?: string;
   fromName: string;
@@ -227,8 +243,14 @@ export function auctioneerHandOverNotices(input: {
   mediaHandedOver: number;
   mediaLeftOnDevice: number;
 }): { first: { title: string; body: string }; next: { title: string; body: string } } {
-  const lot = input.lotNumber ? `Lot ${input.lotNumber}` : "A lot";
-  const contract = input.contractNo ? ` (contract ${input.contractNo})` : "";
+  const wholeContract = input.subject === "contract";
+  const lot = wholeContract
+    ? input.contractNo ? `Contract ${input.contractNo}` : "A contract"
+    : input.lotNumber ? `Lot ${input.lotNumber}` : "A lot";
+  const contract = wholeContract ? "" : input.contractNo ? ` (contract ${input.contractNo})` : "";
+  const thisWork = wholeContract
+    ? input.contractNo ? `Contract ${input.contractNo}` : "This contract"
+    : `This lot${contract}`;
   const handed = input.draftCount === 0
     ? ""
     : input.mediaHandedOver > 0
@@ -245,8 +267,8 @@ export function auctioneerHandOverNotices(input: {
       ? ` Their draft and ${photoCount(input.mediaHandedOver)} came with it: open Drafts and tap Continue to carry on.`
       : " Their draft came with it: open Drafts and tap Continue to carry on.";
   return {
-    first: { title: `${lot} reassigned`, body: `This lot${contract} was reassigned to ${input.toName}.${handed}${left}` },
-    next: { title: `${lot} reassigned to you`, body: `This lot${contract} was reassigned to you from ${input.fromName}.${received}` },
+    first: { title: `${lot} reassigned`, body: `${thisWork} was reassigned to ${input.toName}.${handed}${left}` },
+    next: { title: `${lot} reassigned to you`, body: `${thisWork} was reassigned to you from ${input.fromName}.${received}` },
   };
 }
 
@@ -370,6 +392,7 @@ async function completeHandOver(record: IAuctioneerReassignment): Promise<boolea
   if (!audited) return true;
 
   const notices = auctioneerHandOverNotices({
+    subject: record.subject,
     lotNumber: record.lotNumber,
     contractNo: record.contractNo,
     fromName: record.fromUserName || "another user",
@@ -382,8 +405,9 @@ async function completeHandOver(record: IAuctioneerReassignment): Promise<boolea
     workItemId: String(record.workItem),
     cycleKey: record.cycleKey,
     contractId: record.contractId,
-    lotId: record.lotId,
+    lotId: record.lotId || "",
     lotNumber: record.lotNumber || "",
+    subject: record.subject || "lot",
   };
   await notifyUser({
     userId: String(record.fromUser),
@@ -478,6 +502,7 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
         cycleKey: candidate.cycleKey,
         contractId: candidate.contractId,
         contractNo: candidate.contractNo || workItem.contract?.contractNo,
+        ...(candidate.subject === "contract" ? { subject: "contract" } : {}),
         lotId: candidate.lotId,
         lotNumber: candidate.lotNumber,
         fromUser: new Types.ObjectId(holderId),
@@ -591,7 +616,7 @@ export async function handOverReassignedAuctioneerLots(candidates: AuctioneerHan
 export async function findAuctioneerHandOverAwayFrom(
   userId: string,
   input: { workItemId?: unknown; clientDraftId?: unknown; draftType?: unknown }
-): Promise<{ toUserName: string; lotNumber?: string; workItemId: string } | null> {
+): Promise<{ toUserName: string; lotNumber?: string; workItemId: string; subject: AuctioneerReassignmentSubject } | null> {
   if (!isObjectId(userId)) return null;
   const workItemId = typeof input.workItemId === "string" ? input.workItemId.trim() : "";
   const clientDraftId = typeof input.clientDraftId === "string" ? input.clientDraftId.trim() : "";
@@ -605,18 +630,30 @@ export async function findAuctioneerHandOverAwayFrom(
     fromUser: new Types.ObjectId(userId), $or: identities, status: { $in: ["moving", "done"] },
   })
     .sort({ createdAt: -1 })
-    .select("workItem toUser toUserName lotNumber")
+    .select("workItem toUser toUserName lotNumber subject")
     .lean();
   if (!record) return null;
   const current: any = await AuctioneerWorkItem.findById(record.workItem).select("claimedBy").lean();
   if (!current || sameId(current.claimedBy, userId)) return null;
   const currentHolder = String(current.claimedBy);
   const name = sameId(record.toUser, currentHolder) ? record.toUserName : (await userNames([currentHolder])).get(currentHolder.toLowerCase());
-  return { toUserName: name || "another user", lotNumber: record.lotNumber, workItemId: String(record.workItem) };
+  return {
+    toUserName: name || "another user",
+    lotNumber: record.lotNumber,
+    workItemId: String(record.workItem),
+    subject: record.subject === "contract" ? "contract" : "lot",
+  };
 }
 
-/** The refusal a phone sees for a lot handed on, as a code and the owner's words. */
+/**
+ * The refusal a phone sees for work handed on, as a code and the owner's
+ * words. The code keeps its name for a whole Proposal too: the phone already
+ * knows it and shows the message as it is.
+ */
 export const AUCTIONEER_LOT_REASSIGNED = "AUCTIONEER_LOT_REASSIGNED";
-export function auctioneerLotReassignedMessage(toUserName: string): string {
-  return `This lot was reassigned to ${toUserName}. Refresh Incoming to see your current assignments.`;
+export function auctioneerLotReassignedMessage(
+  toUserName: string,
+  subject: AuctioneerReassignmentSubject = "lot"
+): string {
+  return `This ${subject === "contract" ? "contract" : "lot"} was reassigned to ${toUserName}. Refresh Incoming to see your current assignments.`;
 }
