@@ -512,7 +512,8 @@ export class DraftMediaMissingError extends Error {
     readonly missing: MissingDraftMedia[],
     readonly total: number,
     /** Originals already loaded, so opening the draft does not download them again. */
-    readonly restored: Map<string, File>
+    readonly restored: Map<string, File>,
+    readonly revision: number
   ) {
     super(
       `${missing.length} of ${total} saved photo${total === 1 ? "" : "s"} never reached storage and cannot be loaded.`
@@ -525,8 +526,8 @@ export class DraftMediaMissingError extends Error {
 export type MissingDraftMediaPlan = {
   /** Photos chosen again by the user, by the saved photo they stand in for. */
   replacements: Map<string, File>;
-  /** Open without any saved photo that is still missing. */
-  leaveOut: boolean;
+  /** Missing files the user saw and agreed to leave out if still unavailable. */
+  leaveOut: ReadonlySet<string>;
   /** Originals already loaded by the attempt that found the missing ones. */
   restored?: Map<string, File>;
 };
@@ -1042,26 +1043,29 @@ export const ReportDraftService = {
         options.signal?.throwIfAborted();
         if (failureObserved) return;
         if (file) restored.set(item.clientFileId, file);
-        else if (plan?.replacements.has(item.clientFileId)) replaced.set(item.clientFileId, plan.replacements.get(item.clientFileId)!);
-        else missing.push({
-          clientFileId: item.clientFileId,
-          lotId: String(item.lotId || ""),
-          lotLabel: lotLabelFor(item),
-          slot: item.slot,
-          position: item.index + 1,
-          name: restoredFileName(item),
-          size: Number(item.size) || 0,
-        });
+        else {
+          const replacement = plan?.replacements.get(item.clientFileId);
+          if (replacement) replaced.set(item.clientFileId, replacement);
+          missing.push({
+            clientFileId: item.clientFileId,
+            lotId: String(item.lotId || ""),
+            lotLabel: lotLabelFor(item),
+            slot: item.slot,
+            position: item.index + 1,
+            name: restoredFileName(item),
+            size: Number(item.size) || 0,
+          });
+        }
         settle();
       },
       4,
       options.signal
     );
     options.signal?.throwIfAborted();
-    if (missing.length && !plan?.leaveOut) {
+    if (missing.some((item) => !replaced.has(item.clientFileId) && !plan?.leaveOut.has(item.clientFileId))) {
       const order = new Map(media.map((item, index) => [item.clientFileId, index]));
       missing.sort((a, b) => (order.get(a.clientFileId) ?? 0) - (order.get(b.clientFileId) ?? 0));
-      throw new DraftMediaMissingError(missing, media.length, restored);
+      throw new DraftMediaMissingError(missing, media.length, restored, record.revision);
     }
     for (const item of media) {
       const lot = lotById.get(String(item.lotId || ""));

@@ -519,6 +519,7 @@ export default function LotListingForm({
   } | null>(null);
   const missingMediaPlanRef = useRef<{
     draftId: string;
+    revision: number;
     plan: MissingDraftMediaPlan;
     leftOut: MissingDraftMedia[];
   } | null>(null);
@@ -1311,6 +1312,7 @@ export default function LotListingForm({
       if (record.user !== userId || record.type !== "lotListing" || record._id !== resumeDraft._id || record.clientDraftId !== resumeDraft.clientDraftId) {
         throw new Error("Return to Drafts and open a draft belonging to the signed-in account.");
       }
+      if (missingMediaPlanRef.current?.revision !== record.revision) missingMediaPlanRef.current = null;
       if (record !== resumeDraft) applyMetadata(record);
       savedServerDraftRef.current = record;
       if (record.storageMode === "smart_upload") {
@@ -1337,6 +1339,7 @@ export default function LotListingForm({
       .catch((restoreError) => {
         if (controller.signal.aborted) return;
         if (restoreError instanceof DraftMediaMissingError) {
+          missingMediaPlanRef.current = null;
           setMissingDraftMedia({ error: restoreError, matched: new Map() });
           reportDraftStatus("error", "Draft photos missing");
           return;
@@ -2361,10 +2364,12 @@ export default function LotListingForm({
               onMatchedChange={(matched) => setMissingDraftMedia((current) => current && { ...current, matched })}
               onOpen={() => {
                 const { error: missingError, matched } = missingDraftMedia;
+                const leftOut = missingError.missing.filter((item) => !matched.has(item.clientFileId));
                 missingMediaPlanRef.current = {
                   draftId: resumeDraft._id,
-                  plan: { replacements: matched, leaveOut: true, restored: missingError.restored },
-                  leftOut: missingError.missing.filter((item) => !matched.has(item.clientFileId)),
+                  revision: missingError.revision,
+                  plan: { replacements: matched, leaveOut: new Set(leftOut.map((item) => item.clientFileId)), restored: missingError.restored },
+                  leftOut,
                 };
                 setMissingDraftMedia(null);
                 setRestoreAttempt((value) => value + 1);

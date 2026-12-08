@@ -506,6 +506,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
   } | null>(null);
   const missingMediaPlanRef = useRef<{
     draftId: string;
+    revision: number;
     plan: MissingDraftMediaPlan;
     leftOut: MissingDraftMedia[];
   } | null>(null);
@@ -1333,6 +1334,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
       void (async () => {
         if (resumeDraft.user !== userId) throw new Error("Return to Drafts and open a draft belonging to the signed-in account.");
         const record = restoreAttempt ? await ReportDraftService.get(resumeDraft._id, controller.signal) : resumeDraft;
+        if (missingMediaPlanRef.current?.revision !== record.revision) missingMediaPlanRef.current = null;
         await restoreAccountDraft(record, controller.signal);
         controller.signal.throwIfAborted();
         const leftOut = missingMediaPlanRef.current?.draftId === record._id ? missingMediaPlanRef.current.leftOut : [];
@@ -2590,10 +2592,12 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
               onMatchedChange={(matched) => setMissingDraftMedia((current) => current && { ...current, matched })}
               onOpen={() => {
                 const { error: missingError, matched } = missingDraftMedia;
+                const leftOut = missingError.missing.filter((item) => !matched.has(item.clientFileId));
                 missingMediaPlanRef.current = {
                   draftId: resumeDraft._id,
-                  plan: { replacements: matched, leaveOut: true, restored: missingError.restored },
-                  leftOut: missingError.missing.filter((item) => !matched.has(item.clientFileId)),
+                  revision: missingError.revision,
+                  plan: { replacements: matched, leaveOut: new Set(leftOut.map((item) => item.clientFileId)), restored: missingError.restored },
+                  leftOut,
                 };
                 setMissingDraftMedia(null);
                 setRestoreAttempt((value) => value + 1);

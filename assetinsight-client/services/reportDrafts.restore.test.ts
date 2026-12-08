@@ -146,7 +146,7 @@ describe("a draft whose photos partly never reached storage", () => {
     const chosen = new File(["x"], "1.jpg", { type: "image/jpeg" });
 
     const lots = await ReportDraftService.restoreLots(fixture(5), {
-      missingMedia: { replacements: new Map([["photo-1", chosen]]), leaveOut: true, restored: error.restored },
+      missingMedia: { replacements: new Map([["photo-1", chosen]]), leaveOut: new Set(["photo-3"]), restored: error.restored },
     });
 
     expect(lots[0].files?.map((file) => file.name)).toEqual(["0.jpg"]);
@@ -163,16 +163,25 @@ describe("a draft whose photos partly never reached storage", () => {
     storageWithout([]);
     const chosen = new File(["x"], "1.jpg", { type: "image/jpeg" });
     const lots = await ReportDraftService.restoreLots(fixture(2), {
-      missingMedia: { replacements: new Map([["photo-1", chosen]]), leaveOut: true, restored: error.restored },
+      missingMedia: { replacements: new Map([["photo-1", chosen]]), leaveOut: new Set(["photo-3"]), restored: error.restored },
     });
     expect(lots[1].files).toHaveLength(1);
     expect(lots[1].files?.[0]).not.toBe(chosen);
   });
 
+  it("requires confirmation before omitting a photo that became unavailable after the prompt", async () => {
+    storageWithout(["photo-0", "photo-1"]);
+    const error = await ReportDraftService.restoreLots(fixture(2), {
+      missingMedia: { replacements: new Map(), leaveOut: new Set(["photo-0"]) },
+    }).catch((thrown) => thrown);
+    expect(error).toBeInstanceOf(DraftMediaMissingError);
+    expect(error.missing.map((item: MissingDraftMedia) => item.clientFileId)).toEqual(["photo-0", "photo-1"]);
+  });
+
   it("still asks again when a photo is still missing and the user has not chosen to leave it out", async () => {
     storageWithout(["photo-1"]);
     const restoring = ReportDraftService.restoreLots(fixture(2), {
-      missingMedia: { replacements: new Map(), leaveOut: false },
+      missingMedia: { replacements: new Map(), leaveOut: new Set() },
     });
     await expect(restoring).rejects.toBeInstanceOf(DraftMediaMissingError);
   });

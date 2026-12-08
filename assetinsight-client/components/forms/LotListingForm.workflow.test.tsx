@@ -670,7 +670,7 @@ describe("LotListingForm explicit save and upload workflow", () => {
     const missing: MissingDraftMedia[] = [
       { clientFileId: "photo-21", lotId: "lot-2", lotLabel: "2", slot: "main", position: 10, name: "20261117_100502.jpg", size: 3 },
     ];
-    mocks.restoreLots.mockRejectedValueOnce(new DraftMediaMissingError(missing, 289, new Map())).mockResolvedValueOnce([]);
+    mocks.restoreLots.mockRejectedValueOnce(new DraftMediaMissingError(missing, 289, new Map(), draft.revision)).mockResolvedValueOnce([]);
     render(<LotListingForm resumeDraft={draft} />);
 
     expect(await screen.findByText(/1 of 289 photos were never uploaded/)).toBeInTheDocument();
