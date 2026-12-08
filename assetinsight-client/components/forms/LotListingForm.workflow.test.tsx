@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuctioneerWorkItemSetup } from "@/services/auctioneer";
-import type { ReportDraftRecord } from "@/services/reportDrafts";
+import { DraftMediaMissingError, type MissingDraftMedia, type ReportDraftRecord } from "@/services/reportDrafts";
 import LotListingForm from "./LotListingForm";
 import { StrictMode } from "react";
 import { SWRConfig, unstable_serialize } from "swr";
@@ -188,7 +188,9 @@ vi.mock("@/services/browserLocation", () => ({
   BrowserLocationService: { reverseGeocode: mocks.reverseGeocode },
 }));
 
-vi.mock("@/services/reportDrafts", () => ({
+vi.mock("@/services/reportDrafts", async (importOriginal) => ({
+  // The real missing-photo error and matching (see MissingDraftMediaPanel).
+  ...(await importOriginal<typeof import("@/services/reportDrafts")>()),
   ReportDraftService: {
     deleteByClientId: mocks.deleteByClientId,
     delete: mocks.discardDraft,
@@ -659,6 +661,28 @@ describe("LotListingForm explicit save and upload workflow", () => {
     await act(async () => download.resolve(lots));
     expect(screen.getByRole("button", { name: "Create Lot Listing" })).toBeEnabled();
     expect(screen.getByTestId("test-lot-count")).toHaveTextContent("85");
+    expect(mocks.upsertWithMedia).not.toHaveBeenCalled();
+  });
+
+  it("asks for photos that never finished uploading and opens the draft with every one found (contract 94726)", async () => {
+    const draft = makeLotResumeDraft();
+    mocks.getDraft.mockResolvedValue(draft);
+    const missing: MissingDraftMedia[] = [
+      { clientFileId: "photo-21", lotId: "lot-2", lotLabel: "2", slot: "main", position: 10, name: "20261117_100502.jpg", size: 3 },
+    ];
+    mocks.restoreLots.mockRejectedValueOnce(new DraftMediaMissingError(missing, 289, new Map())).mockResolvedValueOnce([]);
+    render(<LotListingForm resumeDraft={draft} />);
+
+    expect(await screen.findByText(/1 of 289 photos were never uploaded/)).toBeInTheDocument();
+    expect(screen.queryByText("Draft restore failed")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Save Draft" })[0]).toBeDisabled();
+    const chosen = new File(["abc"], "20261117_100502.jpg", { type: "image/jpeg" });
+    fireEvent.change(screen.getByLabelText("Choose the missing photos"), { target: { files: [chosen] } });
+    fireEvent.click(screen.getByRole("button", { name: "Open draft" }));
+
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Save Draft" })[0]).toBeEnabled());
+    expect(mocks.restoreLots.mock.calls[1][1].missingMedia.replacements.get("photo-21")).toBe(chosen);
+    expect(screen.queryByText("Opened without some photos")).not.toBeInTheDocument();
     expect(mocks.upsertWithMedia).not.toHaveBeenCalled();
   });
 

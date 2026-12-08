@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/lib/api", () => ({ default: { get: mocks.get } }));
-import { ReportDraftService, type ReportDraftRecord } from "./reportDrafts";
+import {
+  DraftMediaMissingError,
+  ReportDraftService,
+  matchMissingDraftMedia,
+  type MissingDraftMedia,
+  type ReportDraftRecord,
+} from "./reportDrafts";
 
 function fixture(count = 693): ReportDraftRecord {
   return {
@@ -35,8 +41,10 @@ describe("account draft media restoration", () => {
   });
 
   it("shows the affected lot, photo and safe reason from a binary API error", async () => {
-    mocks.get.mockRejectedValue({ response: { status: 409, data: new Blob([JSON.stringify({ code: "DRAFT_MEDIA_MISSING", message: "private provider url" })]) } });
-    await expect(ReportDraftService.restoreLots(fixture(1))).rejects.toThrow(/Lot 1, photo 1.*missing from storage/);
+    mocks.get.mockRejectedValue({ response: { status: 502, data: new Blob([JSON.stringify({ code: "DRAFT_MEDIA_UNAVAILABLE", message: "private provider url" })]) } });
+    const restoring = ReportDraftService.restoreLots(fixture(1));
+    await expect(restoring).rejects.toThrow(/Lot 1, photo 1.*Storage is temporarily unavailable/);
+    await expect(restoring).rejects.not.toBeInstanceOf(DraftMediaMissingError);
   });
 
   it("shows useful retry guidance for older backends returning a generic 404", async () => {
@@ -93,5 +101,113 @@ describe("account draft media restoration", () => {
     expect(lot.files?.map((file) => file.name)).toEqual(["0.jpg"]);
     expect(lot.extraFiles?.map((file) => file.name)).toEqual(["1.jpg"]);
     expect(lot.videoFiles?.map((file) => file.name)).toEqual(["2.jpg"]);
+  });
+});
+
+/*
+  Colin's Asset draft for contract 94726 (2026-12-08): the lots and the list
+  of 289 photos were saved, but only the first 20 photos reached storage, and
+  every open stopped at "Lot 2, photo 10 … missing from storage".
+*/
+describe("a draft whose photos partly never reached storage", () => {
+  const notInStorage = (code: string) => ({ response: { status: 409, data: new Blob([JSON.stringify({ code })]) } });
+  const idIn = (path: string) => decodeURIComponent(path.split("/media/")[1].split("/")[0]);
+
+  /** Photos 1 and 3 of five (lots 2 and 4) never reached storage. */
+  function storageWithout(ids: string[], code = "DRAFT_MEDIA_MISSING") {
+    mocks.get.mockImplementation(async (path: string) => {
+      if (ids.includes(idIn(path))) throw notInStorage(code);
+      return { data: new Blob(["x"], { type: "image/jpeg" }) };
+    });
+  }
+
+  beforeEach(() => { mocks.get.mockReset(); });
+
+  it.each(["DRAFT_MEDIA_MISSING", "DRAFT_MEDIA_UPLOAD_INCOMPLETE", "DRAFT_MEDIA_SIZE_MISMATCH"])(
+    "loads the rest and lists each photo not in storage (%s) by lot, place and name",
+    async (code) => {
+      storageWithout(["photo-1", "photo-3"], code);
+      const error = await ReportDraftService.restoreLots(fixture(5)).catch((thrown) => thrown);
+      expect(error).toBeInstanceOf(DraftMediaMissingError);
+      expect(error.total).toBe(5);
+      expect(error.missing).toEqual([
+        { clientFileId: "photo-1", lotId: "lot-1", lotLabel: "2", slot: "main", position: 1, name: "1.jpg", size: 1 },
+        { clientFileId: "photo-3", lotId: "lot-3", lotLabel: "4", slot: "main", position: 1, name: "3.jpg", size: 1 },
+      ]);
+      expect([...error.restored.keys()].sort()).toEqual(["photo-0", "photo-2", "photo-4"]);
+      expect(mocks.get).toHaveBeenCalledTimes(5);
+    }
+  );
+
+  it("opens with the chosen photos in their places and without the one still missing, loading nothing twice", async () => {
+    storageWithout(["photo-1", "photo-3"]);
+    const error: DraftMediaMissingError = await ReportDraftService.restoreLots(fixture(5)).catch((thrown) => thrown);
+    mocks.get.mockClear();
+    const chosen = new File(["x"], "1.jpg", { type: "image/jpeg" });
+
+    const lots = await ReportDraftService.restoreLots(fixture(5), {
+      missingMedia: { replacements: new Map([["photo-1", chosen]]), leaveOut: true, restored: error.restored },
+    });
+
+    expect(lots[0].files?.map((file) => file.name)).toEqual(["0.jpg"]);
+    expect(lots[1].files?.[0]).toBe(chosen);
+    expect(lots[3].files).toEqual([]);
+    expect(lots.flatMap((lot) => lot.files || [])).toHaveLength(4);
+    // Only the two that were missing are asked for again, in case they arrived since.
+    expect(mocks.get.mock.calls.map(([path]) => idIn(path)).sort()).toEqual(["photo-1", "photo-3"]);
+  });
+
+  it("uses a saved original that reached storage since, rather than the chosen copy", async () => {
+    storageWithout(["photo-1"]);
+    const error: DraftMediaMissingError = await ReportDraftService.restoreLots(fixture(2)).catch((thrown) => thrown);
+    storageWithout([]);
+    const chosen = new File(["x"], "1.jpg", { type: "image/jpeg" });
+    const lots = await ReportDraftService.restoreLots(fixture(2), {
+      missingMedia: { replacements: new Map([["photo-1", chosen]]), leaveOut: true, restored: error.restored },
+    });
+    expect(lots[1].files).toHaveLength(1);
+    expect(lots[1].files?.[0]).not.toBe(chosen);
+  });
+
+  it("still asks again when a photo is still missing and the user has not chosen to leave it out", async () => {
+    storageWithout(["photo-1"]);
+    const restoring = ReportDraftService.restoreLots(fixture(2), {
+      missingMedia: { replacements: new Map(), leaveOut: false },
+    });
+    await expect(restoring).rejects.toBeInstanceOf(DraftMediaMissingError);
+  });
+});
+
+describe("matching chosen files to the missing photos", () => {
+  const missingPhoto = (id: string, name: string, size: number): MissingDraftMedia =>
+    ({ clientFileId: id, lotId: "lot", lotLabel: "1", slot: "main", position: 1, name, size });
+  const file = (name: string, bytes: number) => new File(["x".repeat(bytes)], name, { type: "image/jpeg" });
+
+  it("matches by name and size, ignores every other file, and keeps earlier matches", () => {
+    const missing = [missingPhoto("a", "20261117_100502.jpg", 3), missingPhoto("b", "20261117_100511.jpg", 4)];
+    const first = matchMissingDraftMedia(missing, [file("20261117_100502.jpg", 3), file("holiday.jpg", 3)]);
+    expect([...first.keys()]).toEqual(["a"]);
+    const second = matchMissingDraftMedia(missing, [file("20261117_100511.JPG", 4)], first);
+    expect(second.get("a")).toBe(first.get("a"));
+    expect(second.get("b")?.name).toBe("20261117_100511.JPG");
+  });
+
+  it("matches by name alone only when that name is unique on both sides", () => {
+    const resized = file("20261117_100502.jpg", 2);
+    expect(matchMissingDraftMedia([missingPhoto("a", "20261117_100502.jpg", 3)], [resized]).get("a")).toBe(resized);
+    expect(matchMissingDraftMedia(
+      [missingPhoto("a", "IMG_0001.jpg", 3), missingPhoto("b", "IMG_0001.jpg", 5)],
+      [file("IMG_0001.jpg", 2)]
+    ).size).toBe(0);
+    expect(matchMissingDraftMedia(
+      [missingPhoto("a", "IMG_0001.jpg", 3)],
+      [file("IMG_0001.jpg", 2), file("IMG_0001.jpg", 4)]
+    ).size).toBe(0);
+  });
+
+  it("uses each chosen file once", () => {
+    const missing = [missingPhoto("a", "same.jpg", 3), missingPhoto("b", "same.jpg", 3)];
+    const matched = matchMissingDraftMedia(missing, [file("same.jpg", 3)]);
+    expect(matched.size).toBe(1);
   });
 });

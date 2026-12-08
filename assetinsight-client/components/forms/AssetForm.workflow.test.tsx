@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { StrictMode } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuctioneerWorkItemSetup } from "@/services/auctioneer";
-import type { ReportDraftRecord } from "@/services/reportDrafts";
+import { DraftMediaMissingError, type MissingDraftMedia, type ReportDraftRecord } from "@/services/reportDrafts";
 import AssetForm from "./AssetForm";
 import type { MixedLot } from "./mixed/types";
 import type { BackgroundUploadRequest } from "@/services/backgroundUploadManager";
@@ -185,7 +185,9 @@ vi.mock("@/services/browserLocation", () => ({
   BrowserLocationService: { reverseGeocode: mocks.reverseGeocode },
 }));
 
-vi.mock("@/services/reportDrafts", () => ({
+vi.mock("@/services/reportDrafts", async (importOriginal) => ({
+  // The real missing-photo error and matching (see MissingDraftMediaPanel).
+  ...(await importOriginal<typeof import("@/services/reportDrafts")>()),
   ReportDraftService: {
     upsertWithMedia: mocks.upsertWithMedia,
     deleteByClientId: mocks.deleteDraftByClientId,
@@ -1099,6 +1101,33 @@ describe("AssetForm manual save and submission workflow", () => {
     render(<AssetForm resumeDraft={draft} onDraftStatusChange={onDraftStatusChange} />);
     await waitFor(() => expect(onDraftStatusChange).toHaveBeenCalledWith("saved", "Draft and photos restored"));
     await waitFor(() => expect(screen.getByRole("checkbox", { name: /Apply watermark/i })).toHaveProperty("checked", watermarkImages === true));
+  });
+
+  it("asks for photos that never finished uploading and opens the draft with them in place (contract 94726)", async () => {
+    const draft = makeAssetResumeDraft(RESOLVED_ASSET_LOCATION);
+    mocks.getDraft.mockResolvedValue(draft);
+    const missing: MissingDraftMedia[] = [
+      { clientFileId: "photo-21", lotId: "lot-2", lotLabel: "2", slot: "main", position: 10, name: "20261117_100502.jpg", size: 3 },
+      { clientFileId: "photo-22", lotId: "lot-2", lotLabel: "2", slot: "main", position: 11, name: "20261117_100511.jpg", size: 3 },
+    ];
+    const loaded = new Map([["photo-1", new File(["x"], "1.jpg", { type: "image/jpeg" })]]);
+    mocks.restoreLots.mockRejectedValueOnce(new DraftMediaMissingError(missing, 289, loaded)).mockResolvedValueOnce([]);
+    const onDraftStatusChange = vi.fn();
+    render(<AssetForm resumeDraft={draft} onDraftStatusChange={onDraftStatusChange} />);
+
+    expect(await screen.findByText(/2 of 289 photos were never uploaded/)).toBeInTheDocument();
+    expect(screen.queryByText("Draft needs attention")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create report" })).toBeDisabled();
+    const chosen = new File(["abc"], "20261117_100502.jpg", { type: "image/jpeg" });
+    fireEvent.change(screen.getByLabelText("Choose the missing photos"), { target: { files: [chosen] } });
+    fireEvent.click(screen.getByRole("button", { name: "Open draft without 1 photo" }));
+
+    await waitFor(() => expect(onDraftStatusChange).toHaveBeenCalledWith("saved", "Draft and photos restored"));
+    const plan = mocks.restoreLots.mock.calls[1][1].missingMedia;
+    expect(plan).toMatchObject({ leaveOut: true, restored: loaded });
+    expect(plan.replacements.get("photo-21")).toBe(chosen);
+    expect(await screen.findByText(/Opened without 1 photo that never finished uploading: Lot 2 photo 11 \(20261117_100511\.jpg\)/)).toBeInTheDocument();
+    expect(mocks.upsertWithMedia).not.toHaveBeenCalled();
   });
 
   it("keeps form and media changes local until Save draft is selected", async () => {

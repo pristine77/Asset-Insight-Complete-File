@@ -463,6 +463,111 @@ function restoredFileName(item: ReportDraftMediaDescriptor) {
   return item.name || `${item.slot || "media"}-${(item.index || 0) + 1}`;
 }
 
+/*
+   ── PHOTOS THAT NEVER REACHED STORAGE (owner 2026-12-08, contract 94726) ──
+
+   A browser draft saves in two steps: the lots and the list of photos first,
+   then the photos themselves. Colin's Asset draft (44 lots, 289 photos) was
+   left after its first 20 photos were uploaded, and every later open stopped
+   at "Lot 2, photo 10 … The original is missing from storage", so his lots
+   could not be opened at all, although the photos were still on his phone.
+
+   The server's answer that an original is not in storage (missing, never
+   uploaded, or incomplete) no longer stops the load. Every other photo is
+   still loaded, and the load ends with a DraftMediaMissingError listing
+   each missing photo by lot, position and file name. The form then asks for
+   those photos again (matchMissingDraftMedia puts each one back in its lot
+   and position) and opens the draft with them, or without any still missing.
+   Anything else (a network or storage outage, a short download) still stops
+   the load as before, since a retry may bring that photo back.
+*/
+const NOT_IN_STORAGE_CODES = new Set([
+  "DRAFT_MEDIA_MISSING",
+  "DRAFT_MEDIA_UPLOAD_INCOMPLETE",
+  "DRAFT_MEDIA_SIZE_MISMATCH",
+]);
+
+class DraftMediaDownloadError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+    this.name = "DraftMediaDownloadError";
+  }
+}
+
+/** A saved draft photo whose original is not in storage. */
+export type MissingDraftMedia = {
+  clientFileId: string;
+  lotId: string;
+  /** The lot as the form shows it: its lot number, or its place in the draft. */
+  lotLabel: string;
+  slot: ReportDraftMediaDescriptor["slot"];
+  /** 1-based place among the lot's photos (or report-only photos, or videos). */
+  position: number;
+  name: string;
+  size: number;
+};
+
+export class DraftMediaMissingError extends Error {
+  constructor(
+    readonly missing: MissingDraftMedia[],
+    readonly total: number,
+    /** Originals already loaded, so opening the draft does not download them again. */
+    readonly restored: Map<string, File>
+  ) {
+    super(
+      `${missing.length} of ${total} saved photo${total === 1 ? "" : "s"} never reached storage and cannot be loaded.`
+    );
+    this.name = "DraftMediaMissingError";
+  }
+}
+
+/** How to open a draft whose originals are partly missing. */
+export type MissingDraftMediaPlan = {
+  /** Photos chosen again by the user, by the saved photo they stand in for. */
+  replacements: Map<string, File>;
+  /** Open without any saved photo that is still missing. */
+  leaveOut: boolean;
+  /** Originals already loaded by the attempt that found the missing ones. */
+  restored?: Map<string, File>;
+};
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * Puts chosen files back in place of missing photos. A file matches by its
+ * name and size (the same file, copied again); failing that, by its name
+ * alone when only one missing photo and only one chosen file have that name
+ * (a copy whose bytes changed in transfer). A file is used once, and any
+ * other file chosen is ignored.
+ */
+export function matchMissingDraftMedia(
+  missing: MissingDraftMedia[],
+  files: File[],
+  previous: Map<string, File> = new Map()
+): Map<string, File> {
+  const matched = new Map(
+    [...previous].filter(([id]) => missing.some((item) => item.clientFileId === id))
+  );
+  const used = new Set<File>(matched.values());
+  const open = () => missing.filter((item) => !matched.has(item.clientFileId));
+  const unused = () => files.filter((file) => !used.has(file));
+  for (const item of open()) {
+    const file = unused().find((candidate) => sameName(candidate.name, item.name) && candidate.size === item.size);
+    if (!file) continue;
+    matched.set(item.clientFileId, file);
+    used.add(file);
+  }
+  const stillOpen = open();
+  for (const item of stillOpen) {
+    if (stillOpen.filter((other) => sameName(other.name, item.name)).length !== 1) continue;
+    const candidates = unused().filter((candidate) => sameName(candidate.name, item.name));
+    if (candidates.length !== 1) continue;
+    matched.set(item.clientFileId, candidates[0]);
+    used.add(candidates[0]);
+  }
+  return matched;
+}
+
 async function downloadDraftFile(
   draftId: string,
   item: ReportDraftMediaDescriptor,
@@ -484,15 +589,20 @@ async function downloadDraftFile(
     timeout: 10 * 60 * 1000,
     signal,
   }).catch(async (error: unknown) => {
-    onFailure?.();
     signal?.throwIfAborted();
     const failure = error as { response?: { status?: number; data?: unknown } };
-    if (!failure.response) throw error;
+    if (!failure.response) {
+      onFailure?.();
+      throw error;
+    }
     let data = failure.response.data;
     if (data instanceof Blob && data.size < 16_384) {
       try { data = JSON.parse(await data.text()); } catch { data = undefined; }
     }
     const code = (data as { code?: string } | undefined)?.code;
+    // A photo not in storage does not stop the others: see PHOTOS THAT NEVER
+    // REACHED STORAGE. Anything else stops the load.
+    if (!code || !NOT_IN_STORAGE_CODES.has(code)) onFailure?.();
     const messages: Record<string, string> = {
       DRAFT_NOT_FOUND: "This draft is no longer available to this account. Return to Drafts and refresh the list.",
       DRAFT_MEDIA_CHANGED: "The saved photo list changed. Retry loading the latest draft.",
@@ -501,9 +611,9 @@ async function downloadDraftFile(
       DRAFT_MEDIA_MISSING: "The original is missing from storage. Keep the original on the device used to save this draft and contact support.",
       DRAFT_MEDIA_UNAVAILABLE: "Storage is temporarily unavailable. Retry loading the draft.",
     };
-    throw new Error((code && messages[code]) || (failure.response.status === 404
+    throw new DraftMediaDownloadError((code && messages[code]) || (failure.response.status === 404
       ? "The saved original or draft could not be found. Retry loading the latest draft; if this persists, keep the original and contact support."
-      : "The original could not be downloaded. Check your connection and retry loading the draft."));
+      : "The original could not be downloaded. Check your connection and retry loading the draft."), code);
   });
   const blob = response.data;
   if (!blob.size || (item.size > 0 && blob.size !== item.size)) {
@@ -857,6 +967,8 @@ export const ReportDraftService = {
   async restoreLots<T extends DraftMediaLot>(record: ReportDraftRecord, options: {
     signal?: AbortSignal;
     onProgress?: (progress: { completed: number; total: number }) => void;
+    /** For a draft whose originals are partly missing: see PHOTOS THAT NEVER REACHED STORAGE. */
+    missingMedia?: MissingDraftMediaPlan;
   } = {}): Promise<T[]> {
     options.signal?.throwIfAborted();
     const draftId = record.id || record._id;
@@ -900,31 +1012,60 @@ export const ReportDraftService = {
         a.index - b.index
       );
     });
+    const plan = options.missingMedia;
     const restored = new Map<string, File>();
+    const replaced = new Map<string, File>();
+    const missing: MissingDraftMedia[] = [];
+    let settled = 0;
     let failureObserved = false;
+    const lotLabelFor = (item: ReportDraftMediaDescriptor) => {
+      const lot = lotById.get(String(item.lotId)) as { lotNumber?: string; lot_number?: string };
+      return lot.lotNumber || lot.lot_number || String((lotRank.get(String(item.lotId)) ?? 0) + 1);
+    };
+    const settle = () => options.onProgress?.({ completed: ++settled, total: media.length });
     options.onProgress?.({ completed: 0, total: media.length });
     await mapWithConcurrency(
       media,
       async (item) => {
         if (failureObserved) return;
+        const loadedBefore = plan?.restored?.get(item.clientFileId);
+        if (loadedBefore) {
+          restored.set(item.clientFileId, loadedBefore);
+          settle();
+          return;
+        }
         const file = await downloadDraftFile(draftId, item, options.signal, () => { failureObserved = true; }).catch((error: unknown) => {
           options.signal?.throwIfAborted();
-          const lot = lotById.get(String(item.lotId)) as { lotNumber?: string; lot_number?: string };
-          const lotLabel = lot.lotNumber || lot.lot_number || String((lotRank.get(String(item.lotId)) ?? 0) + 1);
-          throw new Error(`Lot ${lotLabel}, ${item.slot === "extra" ? "report-only photo" : item.slot === "video" ? "video" : "photo"} ${item.index + 1} (${restoredFileName(item)}): ${error instanceof Error ? error.message : "The original could not be restored."}`);
+          if (error instanceof DraftMediaDownloadError && error.code && NOT_IN_STORAGE_CODES.has(error.code)) return null;
+          throw new Error(`Lot ${lotLabelFor(item)}, ${item.slot === "extra" ? "report-only photo" : item.slot === "video" ? "video" : "photo"} ${item.index + 1} (${restoredFileName(item)}): ${error instanceof Error ? error.message : "The original could not be restored."}`);
         });
         options.signal?.throwIfAborted();
         if (failureObserved) return;
-        restored.set(item.clientFileId, file);
-        options.onProgress?.({ completed: restored.size, total: media.length });
+        if (file) restored.set(item.clientFileId, file);
+        else if (plan?.replacements.has(item.clientFileId)) replaced.set(item.clientFileId, plan.replacements.get(item.clientFileId)!);
+        else missing.push({
+          clientFileId: item.clientFileId,
+          lotId: String(item.lotId || ""),
+          lotLabel: lotLabelFor(item),
+          slot: item.slot,
+          position: item.index + 1,
+          name: restoredFileName(item),
+          size: Number(item.size) || 0,
+        });
+        settle();
       },
       4,
       options.signal
     );
     options.signal?.throwIfAborted();
+    if (missing.length && !plan?.leaveOut) {
+      const order = new Map(media.map((item, index) => [item.clientFileId, index]));
+      missing.sort((a, b) => (order.get(a.clientFileId) ?? 0) - (order.get(b.clientFileId) ?? 0));
+      throw new DraftMediaMissingError(missing, media.length, restored);
+    }
     for (const item of media) {
       const lot = lotById.get(String(item.lotId || ""));
-      const file = restored.get(item.clientFileId);
+      const file = restored.get(item.clientFileId) || replaced.get(item.clientFileId);
       if (!lot || !file) continue;
       if (item.slot === "extra") lot.extraFiles?.push(file);
       else if (item.slot === "video") lot.videoFiles?.push(file);
