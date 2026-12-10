@@ -41,12 +41,39 @@ export function assertCloudDraftIdentity(cloud: ReportDraft, expected: CloudDraf
   }
 }
 
+/** A cloud draft's lots, and how many of its originals have no verified backup. */
+export type CloudDraftRestore = {
+  lots: SavedLotData[];
+  /** Photos and videos with no verified backup; they come back marked missing. */
+  missing: number;
+  /** How many of the missing are videos. */
+  missingVideos: number;
+  total: number;
+};
+
 /**
  * All-or-nothing metadata hydration. Pending descriptors are evidence of missing
  * uploads, never permission to silently restore an empty/partial photo array.
  * This checks server verification receipts; it does not download original bytes.
  */
 export function hydrateCompleteCloudDraft(cloud: ReportDraft, expected: CloudDraftExpectation): SavedLotData[] {
+  return hydrateCloudDraft(cloud, expected, false).lots;
+}
+
+/**
+ * Owner 2026-12-10 ("restore a draft after deleting the app and reinstalling
+ * it?"): a backup cut short can still open on another install. Contract 95396
+ * stopped at 493 of 1109 photos and the app holding the rest was reinstalled.
+ * Every lot and backed-up original comes back; each original without a verified
+ * backup comes back in its own position, marked missing, with the identity,
+ * name, size and time the cloud recorded. The next sync sends that same record
+ * back, so it is kept, and Submit refuses while anything is marked missing.
+ */
+export function hydrateCloudDraftWithGaps(cloud: ReportDraft, expected: CloudDraftExpectation): CloudDraftRestore {
+  return hydrateCloudDraft(cloud, expected, true);
+}
+
+function hydrateCloudDraft(cloud: ReportDraft, expected: CloudDraftExpectation, allowMissing: boolean): CloudDraftRestore {
   assertCloudDraftIdentity(cloud, expected);
   if (cloud.storageMode === 'smart_upload') fail('Open this Smart Upload draft in the web app to review its grouping.');
   if (cloud.storageMode === 'local_media') fail('This draft stores its originals only on the capture device.');
@@ -65,6 +92,7 @@ export function hydrateCompleteCloudDraft(cloud: ReportDraft, expected: CloudDra
   const ids = new Set<string>();
   const positions = new Set<string>();
   let incomplete = 0;
+  let incompleteVideos = 0;
   for (const item of manifest) {
     if (!item || typeof item.clientFileId !== 'string' || !item.clientFileId.trim() ||
         ids.has(item.clientFileId) || !lotById.has(item.lotId) ||
@@ -80,13 +108,16 @@ export function hydrateCompleteCloudDraft(cloud: ReportDraft, expected: CloudDra
         fail('The saved media order is inconsistent.');
       }
     }
-    if (!isVerifiedDraftMedia(item)) incomplete++;
+    if (!isVerifiedDraftMedia(item)) {
+      incomplete++;
+      if (item.slot === 'video') incompleteVideos++;
+    }
     if ((item.slot === 'video' && item.mimeType?.startsWith('image/')) ||
         (item.slot !== 'video' && item.mimeType?.startsWith('video/'))) {
       fail('A saved photo or video has the wrong media type.');
     }
   }
-  if (incomplete) fail(`${incomplete} of ${manifest.length} draft media files still need a verified backup. On the original phone, open Drafts and tap Sync All while online if the local draft is listed. If it is missing there too, contact support with the contract number before deleting any drafts.`);
+  if (incomplete && !allowMissing) fail(`${incomplete} of ${manifest.length} draft media files still need a verified backup. On the original phone, open Drafts and tap Sync All while online if the local draft is listed. If it is missing there too, contact support with the contract number before deleting any drafts.`);
 
   // The slot index is the saved editing position. Legacy capture order may be
   // per-lot rather than global, and must not move photos or change coverIndex.
@@ -95,16 +126,20 @@ export function hydrateCompleteCloudDraft(cloud: ReportDraft, expected: CloudDra
     const lot = lotById.get(item.lotId)!;
     const target = item.slot === 'main' ? lot.mainImages : item.slot === 'extra' ? lot.extraImages : lot.videoFiles;
     if (target.length !== item.index) fail('The saved photo sequence has missing positions.');
-    const saved: SavedPhotoFileData = {
-      uri: item.url!, originalUri: item.url!, displayUri: item.url!,
+    const identity = {
       name: item.name || `${item.slot}-${item.index + 1}.${item.slot === 'video' ? 'mp4' : 'jpg'}`,
       type: item.mimeType || (item.slot === 'video' ? 'video/mp4' : 'image/jpeg'),
       clientFileId: item.clientFileId, localKey: item.localKey,
       mediaId: item.mediaId || item.clientFileId, lotId: item.lotId,
       ...(item.slot !== 'video' ? { slot: item.slot } : {}),
       index: item.index, captureOrder: item.captureOrder, originalOrder: item.originalOrder,
-      size: item.verifiedSize, timestamp: item.lastModified,
+      timestamp: item.lastModified,
     };
+    // A missing original keeps the size the cloud recorded, so its descriptor
+    // is unchanged when the draft syncs again.
+    const saved: SavedPhotoFileData = isVerifiedDraftMedia(item)
+      ? { uri: item.url!, originalUri: item.url!, displayUri: item.url!, ...identity, size: item.verifiedSize }
+      : { uri: '', originalUri: '', displayUri: '', ...identity, size: item.size, availability: 'missing', missing: true };
     if (item.slot === 'video') {
       lot.videoFiles.push({ ...saved, slot: 'video' });
     } else if (item.slot === 'main') lot.mainImages.push(saved);
@@ -124,5 +159,5 @@ export function hydrateCompleteCloudDraft(cloud: ReportDraft, expected: CloudDra
       fail('The saved cover photo no longer matches the complete lot.');
     }
   });
-  return lots;
+  return { lots, missing: incomplete, missingVideos: incompleteVideos, total: manifest.length };
 }

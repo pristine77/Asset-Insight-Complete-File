@@ -677,9 +677,10 @@ const LotManager = ({
                   <TouchableOpacity
                     key={`${lot.id}-${imgIdx}`}
                     style={styles.imageItem}
-                    onPress={() => openImageViewer(idx, imgIdx)}
+                    onPress={() => isMissingPhoto(file) ? explainMissingPhoto() : openImageViewer(idx, imgIdx)}
+                    accessibilityLabel={isMissingPhoto(file) ? `${lotLabel}, photo ${imgIdx + 1} missing` : undefined}
                     activeOpacity={0.8}>
-                    <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />
+                    {isMissingPhoto(file) ? <MissingPhotoThumb /> : <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />}
                     {lot.coverIndex === imgIdx && (
                       <View style={styles.coverBadge}>
                         <Feather name="star" size={12} color="#fff" />
@@ -796,9 +797,10 @@ const LotManager = ({
                 <TouchableOpacity
                   key={`${arrivalLot.id}-${imgIdx}`}
                   style={styles.imageItem}
-                  onPress={() => openImageViewer(0, imgIdx)}
+                  onPress={() => isMissingPhoto(file) ? explainMissingPhoto() : openImageViewer(0, imgIdx)}
+                  accessibilityLabel={isMissingPhoto(file) ? `Arrival photo ${imgIdx + 1} missing` : undefined}
                   activeOpacity={0.8}>
-                  <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />
+                  {isMissingPhoto(file) ? <MissingPhotoThumb /> : <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />}
                   <View style={styles.imageOverlay}>
                     <TouchableOpacity
                       accessibilityRole="button"
@@ -1065,6 +1067,23 @@ const LotManager = ({
     </View>
   );
 };
+
+/** A photo whose original is on no device and in no backup (owner 2026-12-10). */
+const isMissingPhoto = (file: PhotoFile) => file.availability === 'missing' || file.missing === true;
+
+const explainMissingPhoto = () => Alert.alert(
+  'Photo missing',
+  'This photo was never backed up to the cloud, so it could not be restored. Retake it or add it from the gallery, then remove this marker with ×. The report can\'t be submitted while a photo is missing.'
+);
+
+function MissingPhotoThumb() {
+  return (
+    <View style={[styles.imageThumb, styles.missingThumb]}>
+      <Feather name="alert-triangle" size={20} color="#B45309" />
+      <Text style={styles.missingThumbText}>Missing</Text>
+    </View>
+  );
+}
 
 const styles = StyleSheet.create({
   // Arrival Photos panel (2026-11-04): violet marks arrival photos, as on the
@@ -1367,6 +1386,21 @@ const styles = StyleSheet.create({
   imageThumb: {
     width: '100%',
     height: '100%',
+  },
+  missingThumb: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderStyle: 'dashed',
+    borderRadius: 8,
+  },
+  missingThumbText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
   },
   coverBadge: {
     position: 'absolute',

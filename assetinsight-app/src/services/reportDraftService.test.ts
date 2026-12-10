@@ -5,6 +5,7 @@ import reportDraftService, { isVerifiedCloudBackupOfLocal, type CloudDraftMedia,
 import { uploadLocalFileToPresignedUrl } from './directR2UploadService';
 import { pauseActiveUploads, setUploadOwner } from './uploadCancellation';
 import { invalidateAuthOperations } from './authSessionOperation';
+import { hydrateCloudDraftWithGaps } from './cloudDraftRestore';
 
 jest.mock('./api', () => ({ __esModule: true, default: { post: jest.fn(), get: jest.fn(), delete: jest.fn() } }));
 jest.mock('./offlineCaptureStore', () => ({ __esModule: true, default: { getOwnerId: jest.fn(), beginDraftUpload: jest.fn(), updateDraftUpload: jest.fn() } }));
@@ -643,4 +644,25 @@ describe('confirmed user draft discard', () => {
     await rejected;
     expect(api.delete).toHaveBeenCalledTimes(1);
   });
+});
+
+it('syncs a draft opened with gaps with the same record for each missing photo, and uploads nothing in its place', async () => {
+  // Owner 2026-12-10: the 95396 backup stopped at 493 of 1109 and the phone holding the rest was reinstalled.
+  const kept: CloudDraftMedia = uploaded({ clientFileId: 'kept', localKey: 'kept', mediaId: 'kept', lotId: 'lot-1', slot: 'main', index: 0,
+    captureOrder: 0, originalOrder: 0, name: 'kept.jpg', mimeType: 'image/jpeg', size: 200, lastModified: 1700000000000 });
+  const lost: CloudDraftMedia = { clientFileId: 'lost', localKey: 'lost', mediaId: 'm-lost', lotId: 'lot-1', slot: 'main', index: 1,
+    captureOrder: 1, originalOrder: 1, name: 'lost.jpg', mimeType: 'image/jpeg', size: 300, lastModified: 1700000001000 };
+  cloud = { ...cloud, clientDraftId: 'local-draft', media: [kept, lost],
+    lots: [{ id: 'lot-1', lotNumber: '42', mainImages: [], extraImages: [], videoFiles: [], coverIndex: 0 }] };
+  const restored = hydrateCloudDraftWithGaps(cloud, { cloudId: 'cloud-draft', clientDraftId: 'local-draft', type: 'asset', ownerId: 'owner-a' });
+  expect(restored.missing).toBe(1);
+
+  await expect(reportDraftService.upsertFromLocalDraft(draftWith({ cloudId: 'cloud-draft', lots: restored.lots })))
+    .rejects.toMatchObject({ code: 'DRAFT_ORIGINAL_UNAVAILABLE' });
+  const metadata = jest.mocked(api.post).mock.calls.find(([url]) => url === '/report-drafts')![1] as { media: CloudDraftMedia[] };
+  const { url, uploadedAt, verifiedSize, ...keptDescriptor } = kept;
+  expect(metadata.media).toEqual([keptDescriptor, lost]);
+  expect(cloud.media).toEqual([kept, lost]);
+  expect(multipartCalls()).toHaveLength(0);
+  expect(uploadLocalFileToPresignedUrl).not.toHaveBeenCalled();
 });

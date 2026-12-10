@@ -1,4 +1,4 @@
-import { assertCloudDraftIdentity, hydrateCompleteCloudDraft } from './cloudDraftRestore';
+import { assertCloudDraftIdentity, hydrateCloudDraftWithGaps, hydrateCompleteCloudDraft } from './cloudDraftRestore';
 import type { CloudDraftMedia, ReportDraft } from './reportDraftService';
 
 const expected = { cloudId: 'cloud-1', clientDraftId: 'local-1', type: 'lotListing' as const, revision: 10, ownerId: 'owner-a' };
@@ -113,4 +113,63 @@ it('preserves a full5000 media metadata manifest without reading original bytes'
   const restored = hydrateCompleteCloudDraft(cloud, expected);
   expect(restored[0].mainImages).toHaveLength(5000);
   expect(restored[0].mainImages[4999]).toMatchObject({ clientFileId: 'photo-4999' });
+});
+
+describe('opening a backup cut short (owner 2026-12-10)', () => {
+  const pending = { url: undefined, uploadedAt: undefined, verifiedSize: undefined };
+
+  it('marks each original without a verified backup in its own position, keeping what the cloud recorded', () => {
+    const cloud = record();
+    cloud.media = [item(0), item(1, { ...pending, mediaId: 'm-1', size: 300, lastModified: 1700, captureOrder: 5 }),
+      item(0, { clientFileId: 'clip', slot: 'video', originalOrder: 2, mimeType: 'video/mp4', ...pending, size: 9000 })];
+    const original = JSON.stringify(cloud);
+    const restored = hydrateCloudDraftWithGaps(cloud, expected);
+    expect(restored).toMatchObject({ missing: 2, missingVideos: 1, total: 3 });
+    const [lot] = restored.lots;
+    expect(lot.mainImages[0]).toMatchObject({ clientFileId: 'photo-0', uri: 'https://storage.invalid/photo-0.jpg', size: 120 });
+    expect(lot.mainImages[0]).not.toHaveProperty('missing');
+    expect(lot.mainImages[1]).toEqual({
+      uri: '', originalUri: '', displayUri: '', name: 'photo-1.jpg', type: 'image/jpeg',
+      clientFileId: 'photo-1', localKey: undefined, mediaId: 'm-1', lotId: 'lot-1', slot: 'main', index: 1,
+      captureOrder: 5, originalOrder: 1, timestamp: 1700, size: 300, availability: 'missing', missing: true,
+    });
+    expect(lot.videoFiles[0]).toMatchObject({ clientFileId: 'clip', slot: 'video', uri: '', size: 9000, missing: true });
+    // The cover may be a missing photo: it is still the photo the user chose.
+    expect(lot.coverIndex).toBe(1);
+    expect(JSON.stringify(cloud)).toBe(original);
+    expect(() => hydrateCompleteCloudDraft(cloud, expected)).toThrow('2 of 3 draft media files still need a verified backup');
+  });
+
+  it('opens the 95396 shape: 77 lots, 1109 photos, 493 backed up', () => {
+    const cloud = record({ lots: [], media: [] });
+    for (let lotIndex = 0; lotIndex < 77; lotIndex++) {
+      cloud.lots.push({ id: `lot-${lotIndex + 1}`, lotNumber: `${lotIndex + 1}`, mainImages: [], extraImages: [], videoFiles: [], coverIndex: 0 });
+    }
+    for (let order = 0; order < 1109; order++) {
+      const lotIndex = Math.floor(order * 77 / 1109);
+      const index = cloud.media!.filter((media) => media.lotId === `lot-${lotIndex + 1}`).length;
+      cloud.media!.push(item(index, { lotId: `lot-${lotIndex + 1}`, clientFileId: `photo-${order}`, originalOrder: order,
+        ...(order < 493 ? {} : pending) }));
+    }
+    const restored = hydrateCloudDraftWithGaps(cloud, expected);
+    expect(restored).toMatchObject({ missing: 616, missingVideos: 0, total: 1109 });
+    expect(restored.lots).toHaveLength(77);
+    const photos = restored.lots.flatMap((lot) => lot.mainImages as any[]);
+    expect(photos.map((photo) => photo.clientFileId)).toEqual(cloud.media!.map((media) => media.clientFileId));
+    expect(photos.filter((photo) => photo.missing)).toHaveLength(616);
+  });
+
+  it.each([
+    { lotId: 'missing-lot' }, { slot: 'unknown' }, { index: 4 }, { clientFileId: 'photo-0' }, { mimeType: 'video/mp4' },
+  ])('still refuses an inconsistent descriptor %j', (overrides) => {
+    const cloud = record();
+    cloud.media![1] = { ...cloud.media![1], ...pending, ...overrides } as CloudDraftMedia;
+    expect(() => hydrateCloudDraftWithGaps(cloud, expected)).toThrow();
+  });
+
+  it('still refuses another account, draft or older revision', () => {
+    expect(() => hydrateCloudDraftWithGaps(record({ user: 'owner-b' }), expected)).toThrow();
+    expect(() => hydrateCloudDraftWithGaps(record({ clientDraftId: 'other' }), expected)).toThrow();
+    expect(() => hydrateCloudDraftWithGaps(record({ revision: 9 }), expected)).toThrow();
+  });
 });

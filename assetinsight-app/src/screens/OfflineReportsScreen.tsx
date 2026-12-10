@@ -26,7 +26,7 @@ import { useBackgroundUploads } from '../components/useBackgroundUploads';
 import backgroundUploadManager, { describeBackgroundUpload } from '../services/backgroundUploadManager';
 import reportDraftService, { isVerifiedCloudBackupOfLocal, ReportDraft } from '../services/reportDraftService';
 import DraftSyncService, { withDraftDiscard } from '../services/draftSyncService';
-import { hydrateCompleteCloudDraft, isVerifiedDraftMedia } from '../services/cloudDraftRestore';
+import { hydrateCloudDraftWithGaps, isVerifiedDraftMedia, type CloudDraftRestore } from '../services/cloudDraftRestore';
 import {
   canAttemptDraftCloudSync,
   getDraftCloudSyncMessage,
@@ -328,6 +328,25 @@ const runDraftDelete = async (
     inFlight.delete(item.id);
   }
 };
+
+/**
+ * Owner 2026-12-10: a backup cut short opens only when the user says so,
+ * knowing what is missing and where the rest may still be.
+ */
+function confirmOpenWithMissing({ missing, total, missingVideos }: CloudDraftRestore): Promise<boolean> {
+  const noun = missingVideos ? 'photos and videos' : 'photos';
+  const kept = total - missing;
+  return new Promise((resolve) => Alert.alert(
+    `Some ${noun} never reached the cloud`,
+    `${missing} of ${total} ${noun} in this draft ${missing === 1 ? 'was' : 'were'} never backed up. If the phone that took them still lists this draft under Drafts, open it there and tap Sync All instead.\n\n` +
+      `Or open it here: every lot and the ${kept} backed-up ${kept === 1 ? 'file comes' : 'files come'} back, and each missing one is marked in its lot. Retake it or add it from the gallery, then remove the marker. The report can't be submitted while anything is marked missing.`,
+    [
+      { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+      { text: 'Open anyway', onPress: () => resolve(true) },
+    ],
+    { cancelable: true, onDismiss: () => resolve(false) },
+  ));
+}
 
 const OfflineReportsScreen = ({
   onOpenDrawer,
@@ -861,10 +880,19 @@ const OfflineReportsScreen = ({
       }
       if (!detail.ok) throw detail.error;
       const cloud = detail.cloud;
-      const lots = hydrateCompleteCloudDraft(cloud, {
+      const restored = hydrateCloudDraftWithGaps(cloud, {
         cloudId, clientDraftId: listed.clientDraftId, type: listed.type,
         revision: listed.revision, ownerId,
       });
+      if (restored.missing) {
+        if (!(await confirmOpenWithMissing(restored)) || !isCurrent()) return;
+        // A save on this phone while the question was open still wins.
+        if (await openLocalIfPresent() || !isCurrent()) return;
+        if (heldByBackgroundUpload(localId)) {
+          throw new Error('An upload now holds this draft. Keep its originals and open it from the upload bar.');
+        }
+      }
+      const lots = restored.lots;
       let local: OfflineReportDraft;
       try {
         local = await AutoSaveService.saveCloudDraftSnapshot({
@@ -1160,7 +1188,7 @@ const OfflineReportsScreen = ({
             <Text style={[styles.errorText, styles.retryText]}>
               {item.cloud.storageMode === 'local_media' || !Array.isArray(item.cloud.media)
                 ? 'Open the saved draft on the original phone to access its photos.'
-                : `${item.verifiedMedia} of ${item.cloud.media.length} media files verified in the cloud. On the original phone, open the local draft to continue, or tap Sync All while online to resume its backup.`}
+                : `${item.verifiedMedia} of ${item.cloud.media.length} media files verified in the cloud. If the phone that took them still lists this draft, open it there and tap Sync All to finish the backup. Or tap Continue to open it here with the missing ones marked.`}
             </Text>
           </View>
         ) : null}

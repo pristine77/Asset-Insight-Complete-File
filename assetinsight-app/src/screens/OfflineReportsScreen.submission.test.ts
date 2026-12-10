@@ -25,7 +25,8 @@ describe('Drafts submission boundary', () => {
     expect(handler).toContain('onContinueDraft(local.id, local.type)');
     expect(handler).not.toContain('reportDraftService.delete');
     expect(handler).toContain('reportDraftService.get(cloudId)');
-    expect(handler).toContain('hydrateCompleteCloudDraft');
+    expect(handler).toContain('hydrateCloudDraftWithGaps');
+    expect(handler).toContain('confirmOpenWithMissing');
     expect(source).not.toContain('deleteDraftMedia');
   });
 });

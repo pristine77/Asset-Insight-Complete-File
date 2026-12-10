@@ -289,7 +289,7 @@ it('discards slow cloud results from the previous account after displaying the n
   expect(screen.getByText('Report new-local')).toBeTruthy();
 });
 
-it('blocks a cloud-only 224-photo draft when only 50 originals were verified', async () => {
+it('does not open a cloud-only 224-photo draft with only 50 originals verified when the question is dismissed', async () => {
   const cloud = cloudCopy('draft-a');
   cloud.media = Array.from({ length: 224 }, (_, index) => ({
     clientFileId: `photo-${index}`, lotId: 'draft-a-lot', slot: 'main', index, size: 50,
@@ -299,7 +299,10 @@ it('blocks a cloud-only 224-photo draft when only 50 originals were verified', a
   const { onContinue, press } = await openCloudOnly(cloud);
   expect(screen.getByText('Backup incomplete')).toBeTruthy();
   await press();
-  await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Draft could not be opened', expect.stringContaining('174 of 224')));
+  await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Some photos never reached the cloud',
+    expect.stringContaining('174 of 224 photos'), expect.any(Array), expect.objectContaining({ cancelable: true })));
+  // Back button or a tap outside the question.
+  await act(async () => { jest.mocked(Alert.alert).mock.lastCall![3]!.onDismiss!(); });
   expect(AutoSaveService.saveCloudDraftSnapshot).not.toHaveBeenCalled();
   expect(AutoSaveService.deleteDraftMedia).not.toHaveBeenCalled();
   expect(onContinue).not.toHaveBeenCalled();
@@ -356,7 +359,8 @@ it.each(['different owner', 'same owner after sign-in'])('ignores cloud detail a
   expect(screen.queryByRole('button', { name: 'Opening draft' })).toBeNull();
 });
 
-it('shows the verified count for a 1,109-file backup and rejects short receipts before opening', async () => {
+it('shows the verified count for a 1,109-file backup and opens it with the missing photos marked only when asked', async () => {
+  // Owner 2026-12-10: contract 95396 stopped at 493 of 1109, and the app holding the rest was reinstalled.
   const cloud = cloudCopy('draft-a');
   cloud.media = Array.from({ length: 1109 }, (_, index) => ({
     ...cloud.media[0], clientFileId: `p${index}`, index, verifiedSize: index < 493 ? 50 : 49,
@@ -364,10 +368,29 @@ it('shows the verified count for a 1,109-file backup and rejects short receipts 
   jest.mocked(reportDraftService.get).mockResolvedValue(cloud as any);
   const { onContinue, press } = await openCloudOnly(cloud);
   expect(screen.getByText(/493 of 1109 media files verified/)).toBeTruthy();
+  expect(screen.getByText(/tap Continue to open it here with the missing ones marked/)).toBeTruthy();
+  const answer = async (text: string) => {
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Some photos never reached the cloud',
+      expect.stringContaining('616 of 1109 photos in this draft were never backed up'), expect.any(Array), expect.objectContaining({ cancelable: true })));
+    const button = jest.mocked(Alert.alert).mock.lastCall![2]!.find((item) => item.text === text)!;
+    await act(async () => { button.onPress!(); });
+  };
+
   await press();
-  await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Draft could not be opened', expect.stringContaining('616 of 1109')));
+  await answer('Cancel');
   expect(onContinue).not.toHaveBeenCalled();
   expect(AutoSaveService.saveCloudDraftSnapshot).not.toHaveBeenCalled();
+  expect(Alert.alert).not.toHaveBeenCalledWith('Draft could not be opened', expect.anything());
+
+  jest.mocked(Alert.alert).mockClear();
+  await press();
+  await answer('Open anyway');
+  await waitFor(() => expect(onContinue).toHaveBeenCalledWith('draft-a', 'asset'));
+  const photos = jest.mocked(AutoSaveService.saveCloudDraftSnapshot).mock.calls[0][0].lots[0].mainImages as any[];
+  expect(photos).toHaveLength(1109);
+  expect(photos.filter((photo) => photo.missing)).toHaveLength(616);
+  expect(photos[492]).toMatchObject({ clientFileId: 'p492', uri: 'https://media.example.test/photo.jpg' });
+  expect(photos[493]).toMatchObject({ clientFileId: 'p493', uri: '', size: 50, availability: 'missing', missing: true });
 });
 
 it('keeps drafts whose opaque IDs differ only in case separate', async () => {
