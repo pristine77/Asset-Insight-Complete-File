@@ -26,6 +26,8 @@ import { useAuth } from '../context/AuthContext';
 import { captureAuthOperation, getAuthOperationEpoch } from '../services/authSessionOperation';
 import { deliveryMatchesReport } from '../services/auctioneerDeliveryService';
 import AuctioneerDeliveryAction from '../components/auction/AuctioneerDeliveryAction';
+import ChangeReportTypeAction from '../components/auction/ChangeReportTypeAction';
+import type { ReportTypeChangeResult } from '../services/auctioneerDeliveryService';
 import useReportDeliveries from '../components/auction/useReportDeliveries';
 import ListNumberBadge from '../components/ListNumberBadge';
 
@@ -389,6 +391,14 @@ const ReportsScreenModern = ({
     void refreshDeliveries();
   }, [fetchReports, refreshDeliveries]);
 
+  // Change report type (owner, 2026-12-09): the old report leaves the lists and
+  // the new one opens at Preview.
+  const reportTypeChanged = useCallback((result: ReportTypeChangeResult) => {
+    void fetchReports();
+    void refreshDeliveries();
+    onOpenPreview?.(result.reportId, result.reportType === 'asset' ? 'Asset' : 'LotListing');
+  }, [fetchReports, refreshDeliveries, onOpenPreview]);
+
   const download = useCallback(async (url: string, filename: string, reportId: string, protectedFile = false) => {
     const documentDirectory = FileSystem.documentDirectory as string | null;
     if (!documentDirectory) {
@@ -609,6 +619,14 @@ const ReportsScreenModern = ({
             <Text style={styles.errorText}>This report has conflicting auction delivery links. Contact your administrator before sending.</Text>
           ) : null}
 
+          {linked.length === 1 ? (
+            <ChangeReportTypeAction
+              key={`change-type-${linked[0].workItemId}`}
+              delivery={linked[0]}
+              onChanged={reportTypeChanged}
+            />
+          ) : null}
+
           {report.type === 'Asset' && !isActive ? (
             <TouchableOpacity
               style={styles.mergeButton}
@@ -622,7 +640,7 @@ const ReportsScreenModern = ({
         </View>
       );
     },
-    [colors, onOpenPreview, renderFileButton, styles, deliveries, updateDelivery, reportCount]
+    [colors, onOpenPreview, renderFileButton, styles, deliveries, updateDelivery, reportCount, reportTypeChanged]
   );
 
   const header = (

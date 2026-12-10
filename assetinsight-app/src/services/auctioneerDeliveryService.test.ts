@@ -1,6 +1,8 @@
 import api from './api';
 import service, {
   auctioneerDeliveryErrorMessage,
+  changeableReportTarget,
+  reportTypeChangeErrorMessage,
   deliveryMatchesReport,
   parseAuctioneerDelivery,
   type AuctioneerDeliverySummary,
@@ -293,5 +295,54 @@ describe('Proposal list deliveries', () => {
     await service.sendDelivery(list(null), { destination: 'LottingBoard' });
     expect(api.post).toHaveBeenCalledWith('/auctioneer/deliveries/work%2F1/send',
       { destination: 'LottingBoard', completeContract: false }, { skipAuthRefreshReplay: true });
+  });
+});
+
+describe('Change report type', () => {
+  it('offers the other type only before Send', () => {
+    expect(changeableReportTarget(fixture({ state: 'ready' }))).toBe('lotListing');
+    expect(changeableReportTarget(fixture({ state: 'not_ready', reportModel: 'LotListing', reportType: 'lotListing' }))).toBe('asset');
+    for (const state of ['queued', 'sending', 'failed', 'needs_reconciliation', 'sent'] as const) {
+      expect(changeableReportTarget(fixture({ state }))).toBeNull();
+    }
+  });
+
+  it('asks the server to change the job report and answers with the new report', async () => {
+    jest.mocked(api.post).mockResolvedValue(envelope({
+      workItemId: 'work/1', reportType: 'lotListing', reportId: 'listing-new', previousReportType: 'asset',
+      previousReportId: 'report-1', alreadyChanged: false,
+    }));
+
+    const result = await service.changeReportType(fixture());
+
+    expect(api.post).toHaveBeenCalledWith('/auctioneer/work-items/work%2F1/report-type',
+      { reportType: 'lotListing', reportId: 'report-1' }, { skipAuthRefreshReplay: true, timeout: 60_000 });
+    expect(result).toEqual({ workItemId: 'work/1', reportId: 'listing-new', reportType: 'lotListing', previousReportId: 'report-1' });
+  });
+
+  it.each([
+    ['another type', { workItemId: 'work/1', reportType: 'asset', reportId: 'listing-new', previousReportId: 'report-1' }],
+    ['no new report', { workItemId: 'work/1', reportType: 'lotListing', previousReportId: 'report-1' }],
+    ['another job', { workItemId: 'work/2', reportType: 'lotListing', reportId: 'listing-new', previousReportId: 'report-1' }],
+  ])('refuses an answer with %s', async (_label, data) => {
+    jest.mocked(api.post).mockResolvedValue(envelope(data));
+    await expect(service.changeReportType(fixture())).rejects.toThrow('The report type change could not be confirmed.');
+  });
+
+  it('never asks once Send was pressed', async () => {
+    await expect(service.changeReportType(fixture({ state: 'failed' }))).rejects.toThrow('only be changed before Send');
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's reason, and says when the server does not have the change yet", async () => {
+    jest.mocked(api.post).mockRejectedValueOnce({ response: { status: 409, data: {
+      code: 'report_type_change_sent', message: "The report type can't be changed after Send to Auctioneer.",
+    } } });
+    await expect(service.changeReportType(fixture())).rejects.toThrow("The report type can't be changed after Send to Auctioneer.");
+
+    jest.mocked(api.post).mockRejectedValueOnce({ response: { status: 404, data: '<!DOCTYPE html><pre>Cannot POST</pre>' } });
+    await expect(service.changeReportType(fixture())).rejects.toThrow("Changing the report type isn't available on the server yet.");
+    expect(reportTypeChangeErrorMessage({ response: { status: 404, data: { code: 'work_item_not_found', message: 'Job not found.' } } }))
+      .toBe('Job not found.');
   });
 });

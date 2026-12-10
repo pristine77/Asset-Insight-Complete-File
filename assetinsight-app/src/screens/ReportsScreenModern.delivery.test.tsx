@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { Alert } from 'react-native';
 import ReportsScreen from './ReportsScreenModern';
 import api from '../services/api';
 import { assetService } from '../services/assetService';
@@ -21,7 +22,7 @@ jest.mock('../services/salvageService', () => ({ __esModule: true, default: { li
 jest.mock('../services/auctioneerDeliveryService', () => ({
   ...jest.requireActual('../services/auctioneerDeliveryService'),
   __esModule: true,
-  default: { getDeliveries: jest.fn() },
+  default: { getDeliveries: jest.fn(), changeReportType: jest.fn() },
 }));
 jest.mock('../components/auction/AuctioneerDeliveryAction', () => {
   const Text = jest.requireActual('react-native').Text;
@@ -111,4 +112,71 @@ it('keeps normal preview navigation and released download actions', async () => 
   expect(screen.getByText('Excel')).toBeTruthy();
   await fireEvent.press(screen.getByText('Preview & submit'));
   expect(open).toHaveBeenCalledWith('listing', 'LotListing');
+});
+
+describe('Change report type (owner, 2026-12-09)', () => {
+  const confirmLastAlert = async () => {
+    const buttons = jest.mocked(Alert.alert).mock.calls.at(-1)?.[2] as { onPress?: () => void }[];
+    await act(async () => buttons[1].onPress?.());
+  };
+
+  beforeEach(() => {
+    jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  });
+
+  it('offers the other type on each unsent job', async () => {
+    jest.mocked(auctioneerDeliveryService.getDeliveries).mockResolvedValue([
+      delivery(), { ...delivery('listing', 'LotListing', 'listing-work'), state: 'not_ready', canSend: false },
+    ]);
+    await render(<ReportsScreen {...props} />);
+    expect(screen.getByRole('button', { name: 'Change to Lot Listing: this job' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Change to Asset report: this job' })).toBeTruthy();
+  });
+
+  it.each(['queued', 'sending', 'failed', 'needs_reconciliation', 'sent'] as const)(
+    'is not offered once a job is %s',
+    async (state) => {
+      jest.mocked(auctioneerDeliveryService.getDeliveries).mockResolvedValue([{ ...delivery(), state }]);
+      await render(<ReportsScreen {...props} />);
+      expect(screen.getByTestId('send-asset-AssetReport')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Change to/ })).toBeNull();
+    }
+  );
+
+  it('changes the job after confirmation, reloads the lists and opens the new report preview', async () => {
+    jest.mocked(auctioneerDeliveryService.getDeliveries).mockResolvedValue([delivery()]);
+    jest.mocked(auctioneerDeliveryService.changeReportType).mockResolvedValue({
+      workItemId: 'work', reportId: 'listing-new', reportType: 'lotListing', previousReportId: 'asset',
+    });
+    const open = jest.fn();
+    await render(<ReportsScreen {...props} onOpenPreview={open} />);
+    const reportLoads = jest.mocked(assetService.getAssetReports).mock.calls.length;
+    const deliveryLoads = jest.mocked(auctioneerDeliveryService.getDeliveries).mock.calls.length;
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Change to Lot Listing: this job' }));
+    expect(Alert.alert).toHaveBeenCalledWith('Change to a Lot Listing?', expect.stringContaining('becomes a Lot Listing'), expect.any(Array));
+    expect(auctioneerDeliveryService.changeReportType).not.toHaveBeenCalled();
+    await confirmLastAlert();
+
+    expect(auctioneerDeliveryService.changeReportType).toHaveBeenCalledWith(expect.objectContaining({ workItemId: 'work', reportId: 'asset' }));
+    expect(open).toHaveBeenCalledWith('listing-new', 'LotListing');
+    await waitFor(() => expect(jest.mocked(assetService.getAssetReports).mock.calls.length).toBeGreaterThan(reportLoads));
+    expect(jest.mocked(auctioneerDeliveryService.getDeliveries).mock.calls.length).toBeGreaterThan(deliveryLoads);
+  });
+
+  it('shows why a change was refused and opens nothing', async () => {
+    jest.mocked(auctioneerDeliveryService.getDeliveries).mockResolvedValue([delivery()]);
+    jest.mocked(auctioneerDeliveryService.changeReportType).mockRejectedValue(
+      new Error("Changing the report type isn't available on the server yet. Your report is unchanged.")
+    );
+    const open = jest.fn();
+    await render(<ReportsScreen {...props} onOpenPreview={open} />);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Change to Lot Listing: this job' }));
+    await confirmLastAlert();
+
+    expect(Alert.alert).toHaveBeenLastCalledWith('Report type not changed',
+      "Changing the report type isn't available on the server yet. Your report is unchanged.");
+    expect(open).not.toHaveBeenCalled();
+  });
 });

@@ -107,6 +107,41 @@ export function auctioneerDeliveryErrorMessage(
   return fallback;
 }
 
+/*
+   Change report type (owner, 2026-12-09): a job claimed as the wrong type
+   (Asset report instead of Lot Listing, or the reverse) can be copied into the
+   other type until its user presses Send. Answers the type it would become, or
+   null when the change is not offered; the server checks again.
+*/
+export function changeableReportTarget(delivery: AuctioneerDeliverySummary): 'asset' | 'lotListing' | null {
+  if (!id(delivery.reportId) || !['not_ready', 'ready'].includes(delivery.state)) return null;
+  if (delivery.reportType === 'asset') return 'lotListing';
+  if (delivery.reportType === 'lotListing') return 'asset';
+  return null;
+}
+
+export interface ReportTypeChangeResult {
+  workItemId: string;
+  /** The new report, at Preview. */
+  reportId: string;
+  reportType: 'asset' | 'lotListing';
+  previousReportId: string;
+}
+
+const REPORT_TYPE_CHANGE_UNCONFIRMED =
+  'The report type change could not be confirmed. Refresh Reports to check the report before trying again.';
+
+/** A 404 without the server's own code means the server does not have this change yet. */
+export function reportTypeChangeErrorMessage(error: unknown, fallback = REPORT_TYPE_CHANGE_UNCONFIRMED): string {
+  const raw = record(error) ? error : {};
+  const response = record(raw.response) ? raw.response : {};
+  const body = record(response.data) ? response.data : {};
+  if (response.status === 404 && typeof body.code !== 'string') {
+    return "Changing the report type isn't available on the server yet. Your report is unchanged.";
+  }
+  return auctioneerDeliveryErrorMessage(error, fallback);
+}
+
 export function parseAuctioneerDelivery(value: unknown): AuctioneerDeliverySummary {
   if (
     !record(value) || !id(value.workItemId) || !id(value.reportId) ||
@@ -197,7 +232,11 @@ function readEnvelope(response: { data?: unknown }): unknown {
   return response.data.data;
 }
 
-async function scoped<T>(action: () => Promise<T>, fallback: string): Promise<T> {
+async function scoped<T>(
+  action: () => Promise<T>,
+  fallback: string,
+  describe: (error: unknown, fallback: string) => string = auctioneerDeliveryErrorMessage
+): Promise<T> {
   const assertCurrent = captureAuthOperation();
   try {
     assertCurrent();
@@ -206,7 +245,7 @@ async function scoped<T>(action: () => Promise<T>, fallback: string): Promise<T>
     return result;
   } catch (error) {
     assertCurrent();
-    throw deliveryError(auctioneerDeliveryErrorMessage(error, fallback));
+    throw deliveryError(describe(error, fallback));
   }
 }
 
@@ -264,6 +303,25 @@ class AuctioneerDeliveryService {
       if (!sameDeliveryIdentity(expected, result) || !['queued', 'sending', 'sent'].includes(result.state)) throw invalidResponse();
       return result;
     }, 'Sending was not confirmed. Refresh the delivery status before retrying; do not create another report.');
+  }
+
+  /** Change report type (owner, 2026-12-09): see changeableReportTarget. */
+  changeReportType(delivery: AuctioneerDeliverySummary): Promise<ReportTypeChangeResult> {
+    return scoped(async () => {
+      const expected = parseAuctioneerDelivery(delivery);
+      const target = changeableReportTarget(expected);
+      if (!target) throw deliveryError('The report type can only be changed before Send. Refresh Reports to check this job.');
+      const value = readEnvelope(await api.post(
+        `/auctioneer/work-items/${encodeURIComponent(expected.workItemId)}/report-type`,
+        { reportType: target, reportId: expected.reportId },
+        { skipAuthRefreshReplay: true, timeout: 60_000 }
+      ));
+      if (!record(value) || value.workItemId !== expected.workItemId || value.reportType !== target ||
+        !id(value.reportId) || value.previousReportId !== expected.reportId) {
+        throw deliveryError(REPORT_TYPE_CHANGE_UNCONFIRMED);
+      }
+      return { workItemId: expected.workItemId, reportId: value.reportId, reportType: target, previousReportId: expected.reportId };
+    }, REPORT_TYPE_CHANGE_UNCONFIRMED, reportTypeChangeErrorMessage);
   }
 
   reconcileDelivery(delivery: AuctioneerDeliverySummary, input: AuctioneerReconcileDeliveryInput): Promise<AuctioneerDeliverySummary> {
