@@ -17,7 +17,8 @@ import ArrivalPhotoTransfer from "../models/arrivalPhotoTransfer.model.js";
 
 const ARRIVAL_PHOTO_LOGO = "public/logoNobg.png";
 export const MAX_ARRIVAL_PHOTOS_PER_SEND = 60;
-export const MAX_ARRIVAL_PHOTO_SEND_BYTES = 120 * 1024 * 1024;
+/** Owner 2026-12-10: 100 MB per send. nginx client_max_body_size must allow a little more. */
+export const MAX_ARRIVAL_PHOTO_SEND_BYTES = 100 * 1024 * 1024;
 
 export class ArrivalPhotoError extends Error {
   constructor(message: string, readonly statusCode: number, readonly code: string) { super(message); }
@@ -51,7 +52,7 @@ export async function sendArrivalPhotos(userId: string, requestId: string, files
     if (!file || !/^image\//i.test(String(file.mimetype || "")) || (!file.buffer && !file.path)) throw new ArrivalPhotoError("Arrival requests accept photos only. Remove other files before sending.", 400, "arrival_photos_invalid_type");
     const size = file.buffer?.length ?? (await stat(file.path!)).size;
     totalBytes += size;
-    if (!size || size > AUCTIONEER2_PHOTO_MAX_FILE_BYTES || totalBytes > MAX_ARRIVAL_PHOTO_SEND_BYTES) throw new ArrivalPhotoError("Use photos below 20 MB each and keep the selected upload below 120 MB.", 413, "arrival_photos_too_large");
+    if (!size || size > AUCTIONEER2_PHOTO_MAX_FILE_BYTES || totalBytes > MAX_ARRIVAL_PHOTO_SEND_BYTES) throw new ArrivalPhotoError("Use photos below 20 MB each and keep the selected upload below 100 MB.", 413, "arrival_photos_too_large");
     manifest.update(createHash("sha256").update(await bytes(file)).digest("hex"));
   }
   const manifestHash = manifest.digest("hex");

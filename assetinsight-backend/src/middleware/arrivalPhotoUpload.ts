@@ -64,7 +64,7 @@ export const arrivalPhotoUpload: RequestHandler = async (req, res, next) => {
       if (!error) { next(); return; }
       await cleanupArrivalPhotoUpload(req);
       const typeError = error.message === "ARRIVAL_PHOTOS_ONLY";
-      res.status(typeError ? 400 : 413).json({ success: false, code: typeError ? "arrival_photos_invalid_type" : "arrival_photos_upload_limit", message: typeError ? "Arrival requests accept photos only." : "Send up to 60 photos, below 20 MB each and 120 MB total. Keep the photos and retry with a smaller selection." });
+      res.status(typeError ? 400 : 413).json({ success: false, code: typeError ? "arrival_photos_invalid_type" : "arrival_photos_upload_limit", message: typeError ? "Arrival requests accept photos only." : "Send up to 60 photos, below 20 MB each and 100 MB total. Keep the photos and retry with a smaller selection." });
     });
   } catch (error) {
     await cleanupArrivalPhotoUpload(req);

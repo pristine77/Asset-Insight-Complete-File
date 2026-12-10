@@ -690,7 +690,7 @@ describe('Arrival Photos Submit', () => {
 
   it('says the arrival photos are too large, with their size, when the gateway refuses them', async () => {
     const { totalFileBytes } = jest.requireMock('../../utils/fileBytes');
-    jest.mocked(totalFileBytes).mockResolvedValueOnce(41 * 1024 * 1024);
+    jest.mocked(totalFileBytes).mockResolvedValueOnce(108 * 1024 * 1024);
     jest.mocked(auctioneerService.sendArrivalPhotos).mockRejectedValueOnce({
       isAxiosError: true, message: 'Request failed with status code 413', response: { status: 413, data: '<html>413</html>' },
     });
@@ -698,7 +698,7 @@ describe('Arrival Photos Submit', () => {
     jest.mocked(Alert.alert).mockClear();
     await fireEvent.press(screen.getByRole('button', { name: 'Send arrival photos' }));
     await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Arrival photos not confirmed',
-      expect.stringContaining('are 41 MB together, more than the server accepts in one send (32 MB).')));
+      expect.stringContaining('are 108 MB together, more than the server accepts in one send (100 MB).')));
     expect(screen.getByTestId('mock-photo-count').props.children).toBe(2);
     expect(AutoSaveService.removeDraftRecordOnly).not.toHaveBeenCalled();
   });

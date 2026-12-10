@@ -69,7 +69,7 @@ interface LotManagerProps {
 const MAX_ASSET_LOT_PHOTOS = 200;
 const MAX_ARRIVAL_PHOTOS = 60;
 const MAX_ARRIVAL_PHOTO_BYTES = 20 * 1024 * 1024;
-const MAX_ARRIVAL_TOTAL_BYTES = 120 * 1024 * 1024;
+const MAX_ARRIVAL_TOTAL_BYTES = 100 * 1024 * 1024;
 const knownPhotoSize = (size?: number | null) =>
   typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : 0;
 
@@ -459,7 +459,7 @@ const LotManager = ({
         const newFiles = allowedPickerPhotos(lotsRef.current, currentLot, pickedFiles, photosOnly);
         if (newFiles.length < pickedFiles.length) {
           Alert.alert('Some Photos Skipped', photosOnly
-            ? 'Arrival Photos allows 60 photos, up to 20 MiB each and 120 MiB total. Photos exceeding these limits were not added. Files with unknown sizes are checked when sending.'
+            ? 'Arrival Photos allows 60 photos, up to 20 MiB each and 100 MiB total. Photos exceeding these limits were not added. Files with unknown sizes are checked when sending.'
             : `Only ${photoCapacity(lotsRef.current, currentLot, false)} more photo(s) can be added to this capture.`);
         }
         if (!newFiles.length) return;

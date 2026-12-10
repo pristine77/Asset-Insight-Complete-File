@@ -251,16 +251,16 @@ it('rechecks the 60-photo Arrival limit across all lots and extra photos after c
 
 it('skips oversized selections and known-total overflow while retaining unknown metadata and existing photos', async () => {
   const mib = 1024 * 1024;
-  const existing = Array.from({ length: 5 }, (_, i) => ({ ...photo(`existing-${i}.jpg`), size: 20 * mib }));
+  const existing = Array.from({ length: 4 }, (_, i) => ({ ...photo(`existing-${i}.jpg`), size: 20 * mib }));
   const result = selection('too-large.jpg', 'fits.jpg', 'overflow.jpg', 'unknown.jpg');
   result.assets.forEach((asset, index) => Object.assign(asset, { fileSize: [21 * mib, 20 * mib, 1, undefined][index] }));
   picker.mockResolvedValueOnce(result);
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   await render(<Harness initial={[capture(existing)]} />);
   await fireEvent.press(screen.getByLabelText('Upload arrival photos'));
-  expect(savedFiles()[0].files.slice(0, 5)).toEqual(existing);
-  expect(savedFiles()[0].files.slice(5).map(file => [file.name, file.size])).toEqual([['fits.jpg', 20 * mib], ['unknown.jpg', undefined]]);
-  expect(alert).toHaveBeenCalledWith('Some Photos Skipped', expect.stringContaining('120 MiB total'));
+  expect(savedFiles()[0].files.slice(0, 4)).toEqual(existing);
+  expect(savedFiles()[0].files.slice(4).map(file => [file.name, file.size])).toEqual([['fits.jpg', 20 * mib], ['unknown.jpg', undefined]]);
+  expect(alert).toHaveBeenCalledWith('Some Photos Skipped', expect.stringContaining('100 MiB total'));
   alert.mockRestore();
 });
 

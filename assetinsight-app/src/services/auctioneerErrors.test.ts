@@ -108,16 +108,16 @@ describe('arrivalPhotoSendErrorMessage', () => {
 
   it("keeps the server's own reason", () => {
     expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 413, data: {
-      message: 'Send up to 60 photos, below 20 MB each and 120 MB total. Keep the photos and retry with a smaller selection.',
-    } } }, { count: 9, bytes: 40 * MB })).toBe('Send up to 60 photos, below 20 MB each and 120 MB total. Keep the photos and retry with a smaller selection.');
+      message: 'Send up to 60 photos, below 20 MB each and 100 MB total. Keep the photos and retry with a smaller selection.',
+    } } }, { count: 9, bytes: 40 * MB })).toBe('Send up to 60 photos, below 20 MB each and 100 MB total. Keep the photos and retry with a smaller selection.');
   });
 
   it('says the photos are too large, with their size, when the gateway refuses them', () => {
     const message = arrivalPhotoSendErrorMessage(
       { isAxiosError: true, message: 'Request failed with status code 413', response: { status: 413, data: '<html>413 Request Entity Too Large</html>' } },
-      { count: 9, bytes: 41 * MB }
+      { count: 9, bytes: 108 * MB }
     );
-    expect(message).toContain('These 9 photos are 41 MB together, more than the server accepts in one send (32 MB).');
+    expect(message).toContain('These 9 photos are 108 MB together, more than the server accepts in one send (100 MB).');
     expect(message).toContain('Retake them with the in-app Camera');
     expect(message).toContain('Your photos are kept on this device.');
     expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 413, data: '' } }, { count: 2 }))
@@ -125,8 +125,8 @@ describe('arrivalPhotoSendErrorMessage', () => {
   });
 
   it('calls a dropped send of a too-large selection too large', () => {
-    expect(arrivalPhotoSendErrorMessage(network(), { count: 9, bytes: 45 * MB }))
-      .toContain('These 9 photos are 45 MB together');
+    expect(arrivalPhotoSendErrorMessage(network(), { count: 9, bytes: 108 * MB }))
+      .toContain('These 9 photos are 108 MB together');
   });
 
   it('says the connection was lost, or the send timed out, for a small selection', () => {

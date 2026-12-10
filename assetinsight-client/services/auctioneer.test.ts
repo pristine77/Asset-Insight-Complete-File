@@ -814,8 +814,8 @@ describe("arrivalPhotoSendErrorMessage", () => {
 
   it("says the photos are too large, with their size, when the browser reports only a network error", () => {
     // The gateway's 413 has no CORS headers, so the browser sees no response (Erick, 2026-12-09).
-    const message = arrivalPhotoSendErrorMessage({ isAxiosError: true, request: {}, message: "Network Error" }, photos(9, 4.5 * MB));
-    expect(message).toContain("These 9 photos are 41 MB together, more than the server accepts in one send (32 MB).");
+    const message = arrivalPhotoSendErrorMessage({ isAxiosError: true, request: {}, message: "Network Error" }, photos(9, 12 * MB));
+    expect(message).toContain("These 9 photos are 108 MB together, more than the server accepts in one send (100 MB).");
     expect(message).toContain("Your photos are still here.");
     expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 413, data: "<html></html>" } }, photos(2, MB)))
       .toContain("These 2 photos are too large to send together.");

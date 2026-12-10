@@ -1312,12 +1312,14 @@ export const AuctioneerService = {
 export default AuctioneerService;
 
 /**
- * The production gateway (nginx client_max_body_size, checked 2026-12-09)
- * stops one request over 32 MB before it reaches the server. Its refusal has no
- * CORS headers, so the browser reports only "Network Error". The server itself
- * accepts arrival sends up to 120 MB.
+ * One arrival send carries up to 100 MB of photos (owner, 2026-12-10), the
+ * same as the server's own check. The production gateway (nginx
+ * client_max_body_size) must allow a little more than that; it stops a larger
+ * request before the server, and its refusal has no CORS headers, so the
+ * browser reports only "Network Error". Until 2026-12-10 the gateway stopped
+ * anything over 32 MB.
  */
-export const ARRIVAL_SEND_GATEWAY_LIMIT_BYTES = 32 * 1024 * 1024;
+export const ARRIVAL_SEND_GATEWAY_LIMIT_BYTES = 100 * 1024 * 1024;
 
 const arrivalMegabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 
