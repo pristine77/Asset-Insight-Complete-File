@@ -1,3 +1,4 @@
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import AssetReport from "../models/asset.model.js";
 import { preserveAssetProposalValuationPreviewState } from "../utils/assetProposalValuationPreviewState.js";
 import { mergeAssetAdminScheduleSheetAfterPreviewEdit } from "./assetAdminScheduleSheetService.js";
@@ -63,6 +64,7 @@ export async function persistAssetPreviewDataPreservingProposalValuation(input: 
   const persisted = await AssetReport.updateOne(
     {
       _id: input.reportId,
+      ...notReplacedByTypeChange(),
       ...(Number.isInteger(input.proposalValuationRevision)
         ? proposalValuationWritableRevisionCondition(
             Number(input.proposalValuationRevision)
@@ -152,6 +154,7 @@ export async function saveAssetReportWithProtectedPreviewData(input: {
   input.report.markModified?.("preview_data");
   input.report.$where = {
     $and: [
+      notReplacedByTypeChange(),
       proposalValuationWritableRevisionCondition(proposalValuationRevision),
       ...(expectedUpdatedAt ? [{ updatedAt: expectedUpdatedAt }] : []),
     ],

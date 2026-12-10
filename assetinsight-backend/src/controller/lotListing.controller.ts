@@ -264,6 +264,7 @@ async function saveLotListingPreviewMutation(
     listing?.is_draft_preview === true;
   listing.$where = {
     $and: [
+      notReplacedByTypeChange(),
       ...(expectedUpdatedAt ? [{ updatedAt: expectedUpdatedAt }] : []),
       wasDraftPreview
         ? { is_draft_preview: true }
@@ -1624,6 +1625,7 @@ export const getLotListingById = async (req: AuthRequest, res: Response) => {
     const listing = await LotListing.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     }).lean();
 
     if (!listing) {
@@ -1659,6 +1661,7 @@ export const deleteLotListing = async (req: AuthRequest, res: Response) => {
     const listing = await LotListing.findOneAndDelete({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     });
 
     if (!listing) {
@@ -1679,7 +1682,7 @@ export const getLotListingPreview = async (req: AuthRequest, res: Response) => {
   try {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
     const { id } = req.params;
-    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any });
+    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() });
 
     if (!listing) {
       return res.status(404).json({ message: "Lot listing not found" });
@@ -1741,7 +1744,7 @@ export const getLotListingSubmittedPreview = async (req: AuthRequest, res: Respo
   try {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
     const { id } = req.params;
-    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any });
+    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() });
 
     if (!listing) {
       return res.status(404).json({ message: "Lot listing not found" });
@@ -1806,7 +1809,7 @@ export const updateLotListingPreview = async (req: AuthRequest, res: Response) =
       details,
     } = req.body || {};
 
-    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any });
+    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() });
 
     if (!listing) {
       return res.status(404).json({ message: "Lot listing not found" });
@@ -1954,7 +1957,7 @@ export const admitLotListingPreviewVideoUpload = async (req: AuthRequest, res: R
   try {
     const { id } = req.params;
     const listing = typeof id === "string" && /^[a-f0-9]{24}$/i.test(id)
-      ? await LotListing.findOne({ _id: id as any, user: req.userId as any })
+      ? await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() })
       : null;
     if (!listing) return res.status(404).json({ message: "Lot listing not found" });
     if (!canEditLotListingPreviewMedia(listing)) {
@@ -2002,7 +2005,7 @@ const uploadLotListingPreviewLotMedia = (media: "images" | "videos" | "remove-vi
     const { id, lotKey } = req.params;
     const incomingPreviewData = parseMultipartPreviewData(req.body?.preview_data);
 
-    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any });
+    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() });
 
     if (!listing) {
       await cleanupMulterFiles(uploadedFiles);
@@ -2226,7 +2229,7 @@ export const removeLotListingPreviewLotVideo = uploadLotListingPreviewLotMedia("
 export const refreshLotListingSpecPdf = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any }).populate(
+    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() }).populate(
       "user",
       "email username name companyName"
     );
@@ -2304,7 +2307,7 @@ export const submitLotListingForApproval = async (req: AuthRequest, res: Respons
   try {
     const { id } = req.params;
     const { preview_data } = req.body || {};
-    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any });
+    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() });
 
     if (!listing) {
       return res.status(404).json({ message: "Lot listing not found" });
@@ -2527,7 +2530,7 @@ export const resubmitLotListing = async (req: AuthRequest, res: Response) => {
     const { id } = req.params;
     const { preview_data, lots, details } = req.body || {};
 
-    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any });
+    const listing = await LotListing.findOne({ _id: id as any, user: req.userId as any, ...notReplacedByTypeChange() });
 
     if (!listing) {
       return res.status(404).json({ message: "Lot listing not found" });

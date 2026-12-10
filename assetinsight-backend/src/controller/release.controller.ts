@@ -5,6 +5,7 @@ import LotListing from "../models/lotListing.model.js";
 import PdfReport from "../models/pdfReport.model.js";
 import RealEstateReport from "../models/realEstate.model.js";
 import { AuthRequest } from "../middleware/auth.middleware.js";
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import { releaseReportGroupById, filterCurrentPdfReportArtifacts } from "../service/reportReleaseService.js";
 
 /**
@@ -92,7 +93,7 @@ export const getAssignedReleases = async (req: AuthRequest, res: Response) => {
     // Independent model reads run concurrently to keep queue latency bounded as the
     // number of supported report families grows.
     const [assets, realEstate, lotListings, pdfRows] = await Promise.all([
-      AssetReport.find({ ...reviewOwner, status: "approved", release_status: "pending_release", release_assigned_to: assignedTo, is_draft_preview: { $ne: true } } as any)
+      AssetReport.find({ ...reviewOwner, ...notReplacedByTypeChange(), status: "approved", release_status: "pending_release", release_assigned_to: assignedTo, is_draft_preview: { $ne: true } } as any)
         .populate("user", "email username companyName")
         .sort({ updatedAt: -1 })
         .lean(),
@@ -102,6 +103,7 @@ export const getAssignedReleases = async (req: AuthRequest, res: Response) => {
         .lean(),
       LotListing.find({
         ...reviewOwner,
+        ...notReplacedByTypeChange(),
         status: "approved",
         release_status: "pending_release",
         release_assigned_to: assignedTo,

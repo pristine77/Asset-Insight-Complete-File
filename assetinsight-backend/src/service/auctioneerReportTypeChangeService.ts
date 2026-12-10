@@ -267,6 +267,8 @@ function lotListingFrom(source: any, work: any, userId: string, at: Date) {
     report_type_change: {
       replaces_type: "asset",
       replaces_report_id: String(source._id),
+      source_updated_at: source.updatedAt ?? null,
+      source_delivery_status: work.delivery?.status ?? "not_ready",
       ...changeMarker({ userId, at }),
     },
   };
@@ -341,6 +343,8 @@ function assetReportFrom(source: any, work: any, userId: string, at: Date) {
     report_type_change: {
       replaces_type: "lotListing",
       replaces_report_id: String(source._id),
+      source_updated_at: source.updatedAt ?? null,
+      source_delivery_status: work.delivery?.status ?? "not_ready",
       ...changeMarker({ userId, at }),
     },
   };
@@ -376,6 +380,22 @@ function assertCopyable(source: any, from: ChangeableReportType, target: Changea
   }
 }
 
+function sourceReportSnapshot(input: {
+  oldReportId: string;
+  clientSubmissionId: string;
+  userId: string;
+  sourceUpdatedAt: Date | null;
+}) {
+  return {
+    _id: input.oldReportId,
+    user: input.userId,
+    client_submission_id: input.clientSubmissionId,
+    adminArchivedAt: null,
+    updatedAt: input.sourceUpdatedAt,
+    [REPLACED_BY_TYPE_CHANGE_PATH]: { $exists: false },
+  };
+}
+
 /** Step 3: archive the old report and free its submission identity. Safe to repeat. */
 async function setOldReportAside(input: {
   from: ChangeableReportType;
@@ -385,15 +405,19 @@ async function setOldReportAside(input: {
   clientSubmissionId: string;
   userId: string;
   at: Date;
+  sourceUpdatedAt: Date | null;
 }) {
   const Model = modelFor(input.from);
   const old: any = await Model.findById(input.oldReportId)
     .select("status release_status report_type_change client_submission_id").lean();
-  if (!old || old.report_type_change?.replaced_by_report_id) return;
+  if (!old) return true;
+  if (old.report_type_change?.replaced_by_report_id) {
+    return old.report_type_change.replaced_by_report_id === input.newReportId;
+  }
   const awaitingApproval = old.status === "pending_approval";
   const awaitingRelease = old.release_status === "pending_release";
-  await Model.updateOne(
-    { _id: old._id, [REPLACED_BY_TYPE_CHANGE_PATH]: { $exists: false } },
+  const archived = await Model.updateOne(
+    sourceReportSnapshot(input),
     {
       $set: {
         adminArchivedAt: input.at,
@@ -418,11 +442,47 @@ async function setOldReportAside(input: {
           : {}),
         // Out of the release queue for the same reason.
         ...(awaitingRelease
-          ? { release_status: 1, release_assigned_to: 1, release_assigned_at: 1, release_assigned_source: 1 }
+          ? { release_assigned_to: 1, release_assigned_at: 1, release_assigned_source: 1 }
           : {}),
       },
     }
   );
+  return archived.matchedCount === 1;
+}
+
+/** Restore the original link when archiving detects an edit made during the copy. */
+async function rejectChangedSource(input: {
+  workItemId: string;
+  from: ChangeableReportType;
+  target: ChangeableReportType;
+  oldReportId: string;
+  newReportId: string;
+  userId: string;
+  sourceDeliveryStatus: "ready" | "not_ready";
+  assertOwned: () => Promise<void>;
+}) {
+  await input.assertOwned();
+  const reverted = await AuctioneerWorkItem.updateOne({
+    _id: input.workItemId,
+    claimedBy: input.userId,
+    status: "report_created",
+    selectedReportType: input.target,
+    linkedReportId: input.newReportId,
+    "delivery.status": "not_ready",
+    "delivery.attempts": { $in: [0, null] },
+    "delivery.manifest": null,
+  }, {
+    $set: {
+      selectedReportType: input.from,
+      linkedReportModel: reportModelForType(input.from),
+      linkedReportId: input.oldReportId,
+      "delivery.status": input.sourceDeliveryStatus,
+    },
+  }, { overwriteImmutable: true });
+  if (reverted.modifiedCount === 1) {
+    await modelFor(input.target).deleteOne({ _id: input.newReportId, "report_type_change.replaces_report_id": input.oldReportId });
+  }
+  fail("The original report changed while it was being copied. Refresh and try again.", 409, "report_type_change_source_changed");
 }
 
 async function changeLocked(input: {
@@ -430,8 +490,9 @@ async function changeLocked(input: {
   userId: string;
   target: ChangeableReportType;
   expectedReportId: string;
+  assertOwned: () => Promise<void>;
 }): Promise<ReportTypeChangeResult> {
-  const { workItemId, userId, target, expectedReportId } = input;
+  const { workItemId, userId, target, expectedReportId, assertOwned } = input;
   const work: any = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId })
     .select("+queuedContinuation").lean();
   if (!work) fail("Job not found.", 404, "work_item_not_found");
@@ -441,10 +502,20 @@ async function changeLocked(input: {
     const current: any = await modelFor(target).findById(work.linkedReportId).select("report_type_change").lean();
     if (current?.report_type_change?.replaces_report_id === expectedReportId) {
       const from = current.report_type_change.replaces_type as ChangeableReportType;
-      await setOldReportAside({
-        from, oldReportId: expectedReportId, target, newReportId: String(current._id),
-        clientSubmissionId: work.clientSubmissionId, userId, at: new Date(),
+      const newReportId = String(current._id);
+      const update = { from, oldReportId: expectedReportId, target, newReportId, userId };
+      const archived = await setOldReportAside({
+        ...update,
+        clientSubmissionId: work.clientSubmissionId,
+        at: new Date(),
+        sourceUpdatedAt: validDate(current.report_type_change.source_updated_at),
       });
+      if (!archived) {
+        await rejectChangedSource({
+          ...update, workItemId, assertOwned,
+          sourceDeliveryStatus: current.report_type_change.source_delivery_status === "ready" ? "ready" : "not_ready",
+        });
+      }
       return {
         workItemId: String(work._id), reportType: target, reportId: String(current._id),
         previousReportType: from, previousReportId: expectedReportId, alreadyChanged: true,
@@ -507,7 +578,16 @@ async function changeLocked(input: {
     target === "lotListing" ? lotListingFrom(source, work, userId, at) : assetReportFrom(source, work, userId, at)
   );
   const newReportId = String(created._id);
+  const sourceSnapshot = {
+    oldReportId: String(source._id), clientSubmissionId: work.clientSubmissionId, userId,
+    sourceUpdatedAt: validDate(source.updatedAt),
+  };
+  if (!await SourceModel.exists(sourceReportSnapshot(sourceSnapshot))) {
+    await TargetModel.deleteOne({ _id: created._id });
+    fail("The original report changed while it was being copied. Refresh and try again.", 409, "report_type_change_source_changed");
+  }
 
+  await assertOwned();
   const moved = await AuctioneerWorkItem.updateOne(
     {
       _id: work._id,
@@ -558,10 +638,14 @@ async function changeLocked(input: {
     fail("This job changed while the report was being copied. Refresh the page and try again.", 409, "report_type_change_conflict");
   }
 
-  await setOldReportAside({
-    from, oldReportId: String(source._id), target, newReportId,
-    clientSubmissionId: work.clientSubmissionId, userId, at,
-  });
+  const update = { ...sourceSnapshot, from, target, newReportId };
+  const archived = await setOldReportAside({ ...update, at });
+  if (!archived) {
+    await rejectChangedSource({
+      ...update, workItemId, assertOwned,
+      sourceDeliveryStatus: work.delivery?.status === "ready" ? "ready" : "not_ready",
+    });
+  }
   return {
     workItemId: String(work._id), reportType: target, reportId: newReportId,
     previousReportType: from, previousReportId: String(source._id), alreadyChanged: false,
@@ -585,8 +669,8 @@ export async function changeAuctioneerReportType(input: {
     .select("contract.id").lean();
   if (!work) fail("Job not found.", 404, "work_item_not_found");
   // The same lease Send and Close take, so a Send cannot start while the job moves.
-  const result = await withAuctioneerContractOperation(String(work.contract.id), input.userId, () =>
-    changeLocked({ workItemId: input.workItemId, userId: input.userId, target, expectedReportId }));
+  const result = await withAuctioneerContractOperation(String(work.contract.id), input.userId, (lease) =>
+    changeLocked({ workItemId: input.workItemId, userId: input.userId, target, expectedReportId, assertOwned: lease.assertOwned }));
   clearAuctioneer2IncomingCacheForUser(input.userId);
   return result;
 }

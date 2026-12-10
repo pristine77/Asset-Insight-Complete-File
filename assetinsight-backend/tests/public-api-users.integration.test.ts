@@ -182,3 +182,30 @@ describe.sequential("public API assignable users", () => {
     expect(response.body.data[0].username).toBe("Delta");
   });
 });
+
+describe.sequential("public API report type changes", () => {
+  it.each([
+    ["assets", "asset.model"],
+    ["lot-listings", "lotListing.model"],
+  ] as const)("keeps superseded %s out of detail, media and release lookups", async (resource, modelName) => {
+    const Model = modelName === "asset.model"
+      ? (await import("../src/models/asset.model.js")).default
+      : (await import("../src/models/lotListing.model.js")).default;
+    const { releaseReportGroupById } = await import("../src/service/reportReleaseService.js");
+    const owner = await createUser({ email: "report-owner@example.test" });
+    const originalId = new mongoose.Types.ObjectId();
+    await Model.collection.insertOne({
+      _id: originalId,
+      user: owner._id,
+      status: "approved",
+      report_type_change: { replaced_by_report_id: String(new mongoose.Types.ObjectId()) },
+    });
+
+    const base = `/api/v1/${resource}/${originalId}`;
+    for (const suffix of ["", "/images", "/lots", "/lots/1", "/lots/1/images"]) {
+      const response = await request(app).get(base + suffix).set("X-API-Key", rawApiKey);
+      expect(response.status, suffix || "report detail").toBe(404);
+    }
+    await expect(releaseReportGroupById(String(originalId), owner, { isAdmin: true })).resolves.toBeNull();
+  });
+});

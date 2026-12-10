@@ -63,8 +63,8 @@ export default function ChangeReportTypeAction({ delivery, onChanged }: Props) {
     Alert.alert(
       target === 'lotListing' ? 'Change to a Lot Listing?' : 'Change to an Asset report?',
       target === 'lotListing'
-        ? `The Asset report for ${job} becomes a Lot Listing. Its lots, lot numbers, condition report, photos and videos are copied. The new Lot Listing opens at Preview: check it, then tap Submit. The Asset report's valuation write-up is not copied, and the Asset report is set aside.`
-        : `The Lot Listing for ${job} becomes an Asset report. Its lots, lot numbers, condition report, photos and videos are copied. The new Asset report opens at Preview: fill in the appraisal details, then submit it for approval. It can be sent to Auctioneer once it is approved and released. The Lot Listing is set aside.`,
+        ? `The Asset report for ${job} becomes a Lot Listing. Its lots, lot numbers, condition report, photos and videos are copied. The new Lot Listing opens at Preview: check it, then tap Save. The Asset report's valuation write-up is not copied, and the Asset report is set aside.`
+        : `The Lot Listing for ${job} becomes an Asset report. Its lots, lot numbers, condition report, photos and videos are copied. The new Asset report opens at Preview: fill in the appraisal details, then tap Save to submit it for approval. It can be sent to Auctioneer once it is approved and released. The Lot Listing is set aside.`,
       [
         { text: 'Cancel', style: 'cancel' },
         { text: label, onPress: () => void run() },

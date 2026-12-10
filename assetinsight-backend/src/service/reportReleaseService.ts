@@ -20,6 +20,7 @@ import {
   type ReportArtifactProfile,
   type ReportStatePayload,
 } from "../utils/reportFileState.js";
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import { refreshAuctioneerDeliveryReadinessForReport } from "./auctioneer2IntegrationService.js";
 
 export type ReleaseStatus = "pending_release" | "released";
@@ -654,6 +655,17 @@ export function releaseAssignedPopulatePath() {
   };
 }
 
+async function saveRelease(report: { save(): Promise<unknown> }) {
+  try {
+    await report.save();
+  } catch (error) {
+    if (error instanceof mongoose.Error.DocumentNotFoundError || error instanceof mongoose.Error.VersionError) {
+      throw Object.assign(new Error("The report changed before it could be released. Refresh and try again."), { statusCode: 409 });
+    }
+    throw error;
+  }
+}
+
 export async function releaseReportGroupById(id: string, user: any, options: { isAdmin?: boolean } = {}) {
   // IDs historically refer to several collections, so resolve them in established order.
   // Persist release before best-effort delivery refresh/notifications: publication state
@@ -663,6 +675,7 @@ export async function releaseReportGroupById(id: string, user: any, options: { i
 
   const asset = await AssetReport.findOne({
     _id: id,
+    ...notReplacedByTypeChange(),
     is_draft_preview: { $ne: true },
   }).populate("user", "email username companyName");
   if (asset) {
@@ -672,7 +685,8 @@ export async function releaseReportGroupById(id: string, user: any, options: { i
     assertReportApprovedForRelease(asset);
     assertRequiredFilesForRelease("asset", asset);
     setReleaseFields(asset, { release_status: "released", released_by: releaserId, released_at: now });
-    await asset.save();
+    asset.$where = notReplacedByTypeChange();
+    await saveRelease(asset);
     await refreshAuctioneerDeliveryReadinessForReport(String(asset._id)).catch(
       () => undefined
     );
@@ -697,6 +711,7 @@ export async function releaseReportGroupById(id: string, user: any, options: { i
 
   const lotListing = await LotListing.findOne({
     _id: id,
+    ...notReplacedByTypeChange(),
     is_draft_preview: { $ne: true },
   }).populate("user", "email username companyName");
   if (lotListing) {
@@ -706,7 +721,8 @@ export async function releaseReportGroupById(id: string, user: any, options: { i
     assertReportApprovedForRelease(lotListing);
     assertRequiredFilesForRelease("lotListing", lotListing);
     setReleaseFields(lotListing, { release_status: "released", released_by: releaserId, released_at: now });
-    await lotListing.save();
+    lotListing.$where = notReplacedByTypeChange();
+    await saveRelease(lotListing);
     await refreshAuctioneerDeliveryReadinessForReport(
       String(lotListing._id)
     ).catch(() => undefined);

@@ -30,6 +30,7 @@ import {
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 100;
 const RELEASED_REPORT_FILTER = {
+  ...notReplacedByTypeChange(),
   is_draft_preview: { $ne: true },
   // Older approved records predate explicit release_status. Treating absent/null as
   // released preserves historical API visibility while new records use the state field.
@@ -165,8 +166,6 @@ async function buildAssetFilter(
     status: "approved",
     ...RELEASED_REPORT_FILTER,
     ...await productionReportOwnerFilter(),
-    // A report a Change report type replaced (utils/reportTypeChange.ts).
-    ...notReplacedByTypeChange(),
   };
   const clauses: any[] = [];
   applyDateFilters(filter, req);
@@ -208,8 +207,6 @@ async function buildLotListingFilter(
     status: "approved",
     ...RELEASED_REPORT_FILTER,
     ...await productionReportOwnerFilter(),
-    // A report a Change report type replaced (utils/reportTypeChange.ts).
-    ...notReplacedByTypeChange(),
   };
   const clauses: any[] = [];
   applyDateFilters(filter, req);

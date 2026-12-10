@@ -747,8 +747,8 @@ export default function ReportsPage() {
     if (!target || !reportId || changeTypeFlightRef.current) return;
     const label = delivery.contractNo ? `contract ${delivery.contractNo}` : "this job";
     const question = target === "lotListing"
-      ? `Change the Asset report for ${label} into a Lot Listing?\n\nIts lots, lot numbers, condition report, photos and videos are copied. The new Lot Listing opens at Preview: check it, then press Submit. The Asset report's valuation write-up is not copied, and the Asset report is set aside.`
-      : `Change the Lot Listing for ${label} into an Asset report?\n\nIts lots, lot numbers, condition report, photos and videos are copied. The new Asset report opens at Preview: fill in the appraisal details, then submit it for approval. It can be sent to Auctioneer once it is approved and released. The Lot Listing is set aside.`;
+      ? `Change the Asset report for ${label} into a Lot Listing?\n\nIts lots, lot numbers, condition report, photos and videos are copied. The new Lot Listing opens at Preview: check it, then press Save. The Asset report's valuation write-up is not copied, and the Asset report is set aside.`
+      : `Change the Lot Listing for ${label} into an Asset report?\n\nIts lots, lot numbers, condition report, photos and videos are copied. The new Asset report opens at Preview: fill in the appraisal details, then press Save to submit it for approval. It can be sent to Auctioneer once it is approved and released. The Lot Listing is set aside.`;
     if (!confirm(question)) return;
     const session = captureAuthSession();
     const isCurrent = () => closeMountedRef.current && isAuthSessionCurrent(session);
@@ -758,8 +758,8 @@ export default function ReportsPage() {
       const result = await AuctioneerService.changeReportType(delivery.workItemId, reportId, target);
       if (!isCurrent()) return;
       toast.success(target === "lotListing"
-        ? "Changed to a Lot Listing. Check the preview, then press Submit."
-        : "Changed to an Asset report. Fill in the appraisal details, then submit it for approval.");
+        ? "Changed to a Lot Listing. Check the preview, then press Save."
+        : "Changed to an Asset report. Fill in the appraisal details, then press Save to submit it for approval.");
       router.push(`/previews?reportId=${encodeURIComponent(result.reportId)}&reportType=${result.reportType}`);
     } catch (changeError: any) {
       if (!isCurrent()) return;

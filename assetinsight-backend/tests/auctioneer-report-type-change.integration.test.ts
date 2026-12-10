@@ -251,7 +251,7 @@ describe.sequential("Change report type", () => {
 
     const old: any = await AssetReport.findById(reportId).lean();
     expect(old.status).toBe("approved");
-    expect(old.release_status).toBeUndefined();
+    expect(old.release_status).toBe("pending_release");
     expect(old.release_assigned_to).toBeUndefined();
     expect(old.report_type_change).toMatchObject({ release_status_before: "pending_release" });
   });
@@ -368,7 +368,8 @@ describe.sequential("Change report type", () => {
     const first = await change(workId, "lotListing", reportId);
     // As if the server stopped after moving the job, before setting the old report aside.
     await AssetReport.collection.updateOne({ _id: reportId }, {
-      $set: { client_submission_id: CSID, adminArchivedAt: null }, $unset: { report_type_change: 1, adminArchivedBy: 1 },
+      $set: { client_submission_id: CSID, adminArchivedAt: null },
+      $unset: { report_type_change: 1, adminArchivedBy: 1, updatedAt: 1 },
     });
 
     const retry = await change(workId, "lotListing", reportId);
@@ -390,6 +391,25 @@ describe.sequential("Change report type", () => {
     const old: any = await AssetReport.findById(reportId).lean();
     expect(old.adminArchivedAt).toBeNull();
     expect(old.client_submission_id).toBe(CSID);
+  });
+
+  it("restores the original link and keeps edits saved as the job was moved", async () => {
+    const { workId, reportId } = await assetJob({ delivery: { status: "ready" } });
+    const updateWorkItem = AuctioneerWorkItem.updateOne.bind(AuctioneerWorkItem);
+    vi.spyOn(AuctioneerWorkItem, "updateOne").mockImplementationOnce((filter, update, options) =>
+      updateWorkItem(filter, update, options).then(async (moved) => {
+        await AssetReport.updateOne({ _id: reportId }, { $set: { "preview_data.lots.0.title": "Edited after copy" } });
+        return moved;
+      }) as any);
+
+    await expect(change(workId, "lotListing", reportId)).rejects.toMatchObject({ code: "report_type_change_source_changed" });
+    expect(await LotListing.countDocuments({})).toBe(0);
+    expect(await AuctioneerWorkItem.findById(workId).lean()).toMatchObject({
+      selectedReportType: "asset", linkedReportId: reportId, linkedReportModel: "AssetReport", delivery: { status: "ready" },
+    });
+    const original: any = await AssetReport.findById(reportId).lean();
+    expect(original.adminArchivedAt).toBeNull();
+    expect(original.preview_data.lots[0].title).toBe("Edited after copy");
   });
 
   it("replaces a copy left by an earlier attempt that never moved the job", async () => {
@@ -423,6 +443,23 @@ describe.sequential("A changed report goes through the normal Submit", () => {
   beforeEach(async () => {
     await mongoose.connection.collection("users").insertOne({ _id: userId, email: "appraiser@example.test",
       username: "appraiser", role: "user", isVerified: true } as any);
+  });
+
+  it("refuses obsolete previews from both report types without queuing files", async () => {
+    const { submitForApproval } = await import("../src/controller/asset.controller.js");
+    const { submitLotListingForApproval } = await import("../src/controller/lotListing.controller.js");
+    const { workId, reportId } = await assetJob();
+    const listing = await change(workId, "lotListing", reportId);
+    await change(workId, "asset", listing.reportId);
+
+    const assetResponse = response();
+    await submitForApproval({ params: { id: String(reportId) }, userId: String(userId), body: {} } as any, assetResponse);
+    const lotResponse = response();
+    await submitLotListingForApproval({ params: { id: listing.reportId }, userId: String(userId), body: {} } as any, lotResponse);
+
+    expect(assetResponse.statusCode).toBe(404);
+    expect(lotResponse.statusCode).toBe(404);
+    expect(await ReportJob.countDocuments()).toBe(0);
   });
 
   it("submits a Lot Listing made from an Asset report and queues its files", async () => {

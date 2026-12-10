@@ -1543,6 +1543,7 @@ export const getPreviewData = async (req: AuthRequest, res: Response) => {
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     });
 
     if (!report) {
@@ -1617,6 +1618,7 @@ export const updatePreviewData = async (req: AuthRequest, res: Response) => {
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     });
 
     if (!report) {
@@ -1789,6 +1791,7 @@ export const uploadPreviewLotImages = async (req: AuthRequest, res: Response) =>
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     });
 
     if (!report) {
@@ -2015,6 +2018,7 @@ export const refreshPreviewSpecPdf = async (req: AuthRequest, res: Response) => 
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     }).populate("user", "email username name companyName");
 
     if (!report) {
@@ -2117,6 +2121,7 @@ export const submitForApproval = async (req: AuthRequest, res: Response) => {
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     }).populate('user');
 
     if (!report) {
@@ -2368,7 +2373,7 @@ export const approveReport = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: "Access denied. Admin only." });
     }
 
-    let report: any = await AssetReport.findById(id).populate('user');
+    let report: any = await AssetReport.findOne({ _id: id, ...notReplacedByTypeChange() }).populate('user');
 
     if (!report) {
       return res.status(404).json({ message: "Report not found" });
@@ -2578,6 +2583,7 @@ export const resubmitReport = async (req: AuthRequest, res: Response) => {
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     }).populate('user');
 
     if (!report) {
@@ -2845,6 +2851,7 @@ export const getSubmittedPreviewData = async (req: AuthRequest, res: Response) =
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     });
 
     if (!report) {
@@ -2928,7 +2935,7 @@ export const declineReport = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    let report: any = await AssetReport.findById(id).populate('user');
+    let report: any = await AssetReport.findOne({ _id: id, ...notReplacedByTypeChange() }).populate('user');
 
     if (!report) {
       return res.status(404).json({ message: "Report not found" });
@@ -3042,6 +3049,7 @@ export const getAllApprovedReports = async (req: AuthRequest, res: Response) => 
       ...reviewOwner,
       status: 'approved',
       is_draft_preview: { $ne: true },
+      ...notReplacedByTypeChange(),
     })
       .populate("user", "email username name")
       .select("_id client_name preview_data imageUrls createdAt user")
@@ -3073,6 +3081,7 @@ export const deleteAssetReport = async (req: AuthRequest, res: Response) => {
     const report = await AssetReport.findOne({
       _id: id as any,
       user: req.userId as any,
+      ...notReplacedByTypeChange(),
     });
 
     if (!report) {
@@ -3106,7 +3115,7 @@ export const deleteAssetReport = async (req: AuthRequest, res: Response) => {
     }
 
     // Delete the report
-    await AssetReport.deleteOne({ _id: id as any });
+    await AssetReport.deleteOne({ _id: id as any, ...notReplacedByTypeChange() });
 
     res.status(200).json({
       message: "Report deleted successfully",
