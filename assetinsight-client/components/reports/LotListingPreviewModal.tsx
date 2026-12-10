@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Save, AlertCircle, Image, RefreshCw, Download, Printer, Upload, Video } from "lucide-react";
+import { Save, AlertCircle, Image, RefreshCw, Download, Printer, Upload, Video, CircleCheck } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import {
   getLotListingPreview,
@@ -49,6 +49,8 @@ import { ReportDraftService } from "@/services/reportDrafts";
 import { useExclusivePreviewMutation } from "@/components/reports/useExclusivePreviewMutation";
 
 import PreviewCurrencyDisplay from "./PreviewCurrencyDisplay";
+import { PREVIEW_FIELD_INPUT, PREVIEW_FIELD_LABEL, PreviewSectionNav } from "./PreviewSections";
+import { FigureTiles, PreviewCard, PreviewLayout, SectionNav, formatMoney, type NavItem } from "./SalvagePreviewParts";
 
 interface LotListingPreviewModalProps {
   reportId: string;
@@ -763,12 +765,33 @@ export default function LotListingPreviewModal({
     onClose();
   };
 
+  // Owner, 2026-12-10: the same layout as the Salvage and Asset previews, the
+  // section list on the side with what each section still needs.
+  const listingDetailsLeft = (String(previewData?.contract_no || "").trim() ? 0 : 1) + (isLocationReady ? 0 : 1);
+  const sectionNav: NavItem[] = [
+    {
+      id: "lot-listing-preview-details",
+      number: 1,
+      label: "Listing details",
+      ...(listingDetailsLeft ? { status: `${listingDetailsLeft} left`, tone: "need" as const } : { status: "✓", tone: "ok" as const }),
+    },
+    { id: "lot-listing-preview-damages", number: 2, label: "Damages", status: includeDamageAnalysis ? "On" : "Off" },
+    {
+      id: "lot-listing-preview-lots",
+      number: 3,
+      label: "Lots",
+      ...(duplicateLotNumbers.length ? { status: "Fix lot #", tone: "need" as const } : { status: String(lotsArray.length) }),
+    },
+    ...(specPdfUrl ? [{ id: "lot-listing-preview-cr", number: 4, label: "Condition report (CR)" }] : []),
+  ];
+  const listingCurrency = (previewData?.currency || "CAD").toString().toUpperCase();
+
   return (
     <BottomDrawer
       open={isOpen}
       onClose={requestClose}
       title="Lot Listing Preview"
-      description="Review your edits, then Save: your edited details are used to rebuild all listing files without re-reading photos. Files release automatically after generation succeeds."
+      description="Check each section, then Save. Saving rebuilds the listing files from your edits without reading the photos again. Files release automatically after generation succeeds."
       fullscreen
       dismissOnBackdrop={false}
       closeDisabled={activeMutation !== null}
@@ -813,39 +836,6 @@ export default function LotListingPreviewModal({
         </div>
       )}
 
-      {specPdfUrl && (
-        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-4 py-3 shadow-sm">
-          <div className="mr-auto">
-            <p className="text-sm font-semibold text-[var(--app-text-strong)]">CR</p>
-          </div>
-          <button
-            type="button"
-            onClick={handlePrintSpecPdf}
-            className="app-button app-button--secondary"
-          >
-            <Printer className="h-4 w-4" />
-            Print
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleDownloadSpecPdf()}
-            className="app-button app-button--primary"
-          >
-            <Download className="h-4 w-4" />
-            Download CR
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleDownloadCrDocx()}
-            className="app-button app-button--secondary"
-            title={crDocxUrl ? "Download editable CR Word file" : "Generate and download editable CR Word file"}
-          >
-            <Download className="h-4 w-4" />
-            CR DOCX
-          </button>
-        </div>
-      )}
-
       {loading ? (
         <div className="flex items-center justify-center h-64">
           <div className="animate-spin h-8 w-8 border-4 border-purple-600 border-t-transparent rounded-full"></div>
@@ -857,32 +847,68 @@ export default function LotListingPreviewModal({
               <option key={spec.childCategory} value={spec.childCategory} />
             ))}
           </datalist>
-          {/* Listing Details */}
-          <div className="mx-auto max-w-5xl space-y-4 pb-24">
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-soft)] p-4 shadow-sm  sm:p-6">
-              <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)] mb-4 flex items-center gap-2">
-                <span className="text-purple-600">📋</span>
-                Listing Details
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="space-y-4">
+            {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images,
+                you add Video". Each distinct lot video counts once. */}
+            <FigureTiles
+              figures={[
+                { label: "Total Lots", value: String(lotsArray.length) },
+                { label: "Images", value: String(imageUrls.length) },
+                { label: "Videos", value: String(new Set(lotsArray.flatMap(getLotVideoUrls)).size) },
+                {
+                  label: "Total Value",
+                  value: displayedTotalValue ? formatMoney(displayedTotalValue, listingCurrency) : "Not set",
+                  note: "sum of the lot values",
+                  accent: true,
+                },
+                { label: "Currency", value: listingCurrency },
+              ]}
+            />
+
+            <PreviewLayout nav={<SectionNav items={sectionNav} stickyTop={0} />}>
+            <PreviewSectionNav
+              label="Report sections"
+              className="min-[1101px]:hidden"
+              items={sectionNav.map((item) => ({
+                id: item.id,
+                label: item.label,
+                count: item.id === "lot-listing-preview-lots" ? lotsArray.length : undefined,
+                attention: item.tone === "need",
+              }))}
+            />
+
+            <PreviewCard
+              id="lot-listing-preview-details"
+              number={1}
+              title="Listing details"
+              description="The contract, and where the inspection took place."
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Contract Number *
+                  <label htmlFor="lot-listing-preview-contract-no" className={PREVIEW_FIELD_LABEL}>
+                    Contract Number <span className="text-[var(--app-danger)]">*</span>
                   </label>
                   <input
+                    id="lot-listing-preview-contract-no"
                     type="text"
                     value={previewData?.contract_no || ""}
                     onChange={(e) => updateField("contract_no", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
+                    aria-required="true"
+                    aria-invalid={!String(previewData?.contract_no || "").trim()}
+                    className={PREVIEW_FIELD_INPUT}
                     placeholder="e.g., CTR-2024-001"
                   />
+                  {!String(previewData?.contract_no || "").trim() && (
+                    <p className="mt-1 flex items-center gap-1 text-xs font-medium text-[var(--app-warning)]">
+                      <AlertCircle className="h-3.5 w-3.5" aria-hidden />
+                      Required
+                    </p>
+                  )}
                 </div>
+                <PreviewCurrencyDisplay currency={previewData?.currency || "CAD"} />
                 <div className="sm:col-span-2 lg:col-span-3">
-                  <label
-                    htmlFor="lot-listing-preview-inspection-location"
-                    className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5"
-                  >
-                    Inspection Location *
+                  <label htmlFor="lot-listing-preview-inspection-location" className={PREVIEW_FIELD_LABEL}>
+                    Inspection Location <span className="text-[var(--app-danger)]">*</span>
                   </label>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <input
@@ -892,7 +918,7 @@ export default function LotListingPreviewModal({
                       onChange={(event) => updateLocation(event.target.value)}
                       aria-describedby="lot-listing-preview-location-status"
                       aria-invalid={!isLocationReady}
-                      className="min-w-0 flex-1 px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
+                      className={`min-w-0 flex-1 ${PREVIEW_FIELD_INPUT}`}
                       placeholder="Street address, city, province/state, country"
                     />
                     <button
@@ -909,143 +935,124 @@ export default function LotListingPreviewModal({
                   </div>
                   <p
                     id="lot-listing-preview-location-status"
-                    className={`mt-1.5 text-xs ${
+                    className={`mt-1.5 flex items-center gap-1 text-xs ${
                       isLocationReady
-                        ? "text-[var(--app-text-muted)]"
-                        : "text-[var(--app-warning)]"
+                        ? "text-[var(--app-success)]"
+                        : "font-medium text-[var(--app-warning)]"
                     }`}
                     aria-live="polite"
                   >
-                    {locationStatus}
-                    {locationAttribution ? (
-                      <>
-                        {" · "}
-                        <a
-                          href={locationAttributionUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline underline-offset-2"
-                        >
-                          {locationAttribution}
-                        </a>
-                      </>
-                    ) : null}
+                    {isLocationReady ? (
+                      <CircleCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    ) : (
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    )}
+                    <span>
+                      {locationStatus}
+                      {locationAttribution ? (
+                        <>
+                          {" · "}
+                          <a
+                            href={locationAttributionUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline underline-offset-2"
+                          >
+                            {locationAttribution}
+                          </a>
+                        </>
+                      ) : null}
+                    </span>
                   </p>
                 </div>
-                <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Bank
-                  </label>
+              </div>
+              {/* Same wording as the Asset form: "Bank package — Include all photos in the client report". */}
+              <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-alt)] px-4 py-3">
+                <div className="min-w-0">
+                  <p id="lot-listing-preview-bank-label" className="text-sm font-medium text-[var(--app-text-strong)]">
+                    Bank package
+                  </p>
+                  <p id="lot-listing-preview-bank-hint" className="text-xs text-[var(--app-text-muted)]">
+                    Include all photos in the condition report (CR).
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-xs font-semibold text-[var(--app-text-muted)]" aria-hidden>
+                    {!!previewData?.bank_photos_enabled ? "On" : "Off"}
+                  </span>
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={!!previewData?.bank_photos_enabled}
+                    aria-labelledby="lot-listing-preview-bank-label"
+                    aria-describedby="lot-listing-preview-bank-hint"
                     onClick={() =>
                       updateField("bank_photos_enabled", !previewData?.bank_photos_enabled)
                     }
-                    className={`app-button w-full justify-between ${
-                      previewData?.bank_photos_enabled
-                        ? "app-button--primary"
-                        : "app-button--secondary"
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-2 ${
+                      !!previewData?.bank_photos_enabled ? "bg-[var(--app-accent)]" : "bg-[var(--app-border-strong)]"
                     }`}
-                    aria-pressed={!!previewData?.bank_photos_enabled}
                   >
-                    <span>Include all photos in CR</span>
-                    <span className="rounded-full bg-[var(--app-panel)] px-2 py-0.5 text-xs text-[var(--app-accent)] shadow-sm">
-                      {previewData?.bank_photos_enabled ? "On" : "Off"}
-                    </span>
+                    <span
+                      aria-hidden
+                      className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        !!previewData?.bank_photos_enabled ? "translate-x-[22px]" : "translate-x-0.5"
+                      }`}
+                    />
                   </button>
                 </div>
-                <PreviewCurrencyDisplay currency={previewData?.currency || "CAD"} />
               </div>
-            </div>
+            </PreviewCard>
 
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] p-4 shadow-sm sm:p-5">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-[var(--app-text)]">Damages</h4>
-                  <p className="mt-1 text-sm text-[var(--app-text-muted)]">
-                    Applies to lot numbers up to and including 1000. Lot numbers above 1000 never require Damage Analysis.
+            <PreviewCard
+              id="lot-listing-preview-damages"
+              number={2}
+              title="Damages"
+              description="Applies to lot numbers up to and including 1000. Lot numbers above 1000 never require Damage Analysis."
+            >
+              <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-alt)] px-4 py-3">
+                <div className="min-w-0">
+                  <p id="lot-listing-preview-damages-switch-label" className="text-sm font-medium text-[var(--app-text-strong)]">
+                    Damage Analysis
+                  </p>
+                  <p id="lot-listing-preview-damages-switch-hint" className="text-xs text-[var(--app-text-muted)]">
+                    Add each lot's damages to the condition report.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateField("include_damage_analysis", !includeDamageAnalysis)
-                  }
-                  className={`app-button ${
-                    includeDamageAnalysis
-                      ? "app-button--primary"
-                      : "app-button--secondary"
-                  }`}
-                >
-                  {includeDamageAnalysis ? "Included" : "Excluded"}
-                </button>
-              </div>
-            </div>
-
-            {/* Quick Stats */}
-            <div className="bg-[var(--app-panel)] from-purple-50 to-indigo-50 border border-purple-200 rounded-xl p-4">
-              <h4 className="text-sm font-bold text-[var(--app-text)] mb-3">📊 Listing Statistics</h4>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-purple-600">{lotsArray.length}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Total Lots</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-green-600">{previewData?.currency || "CAD"}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Currency</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-blue-600">{imageUrls.length}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Images</div>
-                </div>
-                <div className="text-center" data-testid="preview-video-count">
-                  <div className="text-2xl font-bold text-teal-700">
-                    {new Set(lotsArray.flatMap(getLotVideoUrls)).size}
-                  </div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Videos</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-[var(--app-warning)]">
-                    {displayedTotalValue
-                      ? `${previewData.currency || "CAD"} ${displayedTotalValue.toLocaleString()}`
-                      : "-"}
-                  </div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Total Value</div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-xs font-semibold text-[var(--app-text-muted)]" aria-hidden>
+                    {includeDamageAnalysis ? "Included" : "Excluded"}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={includeDamageAnalysis}
+                    aria-labelledby="lot-listing-preview-damages-switch-label"
+                    aria-describedby="lot-listing-preview-damages-switch-hint"
+                    onClick={() =>
+                      updateField("include_damage_analysis", !includeDamageAnalysis)
+                    }
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-2 ${
+                      includeDamageAnalysis ? "bg-[var(--app-accent)]" : "bg-[var(--app-border-strong)]"
+                    }`}
+                  >
+                    <span
+                      aria-hidden
+                      className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        includeDamageAnalysis ? "translate-x-[22px]" : "translate-x-0.5"
+                      }`}
+                    />
+                  </button>
                 </div>
               </div>
-            </div>
+            </PreviewCard>
 
-          </div>
-
-          {/* Lot photo viewer: a floating window that can be moved, resized,
-              minimized and maximized; Left/Right arrows step through photos. */}
-          {galleryLotImages !== null && (
-            <FloatingPhotoViewer
-              title={(() => {
-                const lotIndex = galleryLotImages.entries[0]?.lotIndex ?? 0;
-                return `Lot #${getLotDisplayNumber(lotsArray[lotIndex], lotIndex)}`;
-              })()}
-              entries={galleryLotImages.entries.map((entry) => ({
-                url: entry.url,
-                key: `${entry.globalIndex ?? "url"}-${entry.url}`,
-              }))}
-              index={galleryLotImages.currentIdx}
-              onIndexChange={(currentIdx) =>
-                setGalleryLotImages((prev) => (prev ? { ...prev, currentIdx } : null))
-              }
-              onClose={() => setGalleryLotImages(null)}
-              onRemove={(index) => {
-                const entry = galleryLotImages.entries[index];
-                if (entry) deleteLotImage(entry.lotIndex, entry);
-              }}
-              removeDisabled={editorLocked || filesGenerating || filesRegenerating}
-            />
-          )}
-
-          {/* Lots Section */}
-          <div className="mt-6 space-y-4 max-w-5xl mx-auto">
-            <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)]">Lots ({lotsArray.length})</h3>
-            <p className="text-sm text-[var(--app-text-muted)]">The Title is used as the Description in generated Excel and condition report files.</p>
+            <PreviewCard
+              id="lot-listing-preview-lots"
+              number={3}
+              title={`Lots (${lotsArray.length})`}
+              description="The Title is used as the Description in generated Excel and condition report files."
+            >
             {lotsArray.length > 0 ? (
               <div className="space-y-4">
                 {lotsArray.map((lot, idx) => {
@@ -1328,10 +1335,74 @@ export default function LotListingPreviewModal({
                 No lots in this listing yet.
               </div>
             )}
+            </PreviewCard>
+
+            {specPdfUrl && (
+              <PreviewCard
+                id="lot-listing-preview-cr"
+                number={4}
+                title="Condition report (CR)"
+                description="Print it, or download it as PDF or Word."
+              >
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePrintSpecPdf}
+                    className="app-button app-button--secondary"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Print
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadSpecPdf()}
+                    className="app-button app-button--primary"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download CR PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadCrDocx()}
+                    className="app-button app-button--secondary"
+                    title={crDocxUrl ? "Download editable CR Word file" : "Generate and download editable CR Word file"}
+                  >
+                    <Download className="h-4 w-4" />
+                    Download CR DOCX
+                  </button>
+                </div>
+              </PreviewCard>
+            )}
+            </PreviewLayout>
           </div>
 
+          {/* Lot photo viewer: a floating window that can be moved, resized,
+              minimized and maximized; Left/Right arrows step through photos. */}
+          {galleryLotImages !== null && (
+            <FloatingPhotoViewer
+              title={(() => {
+                const lotIndex = galleryLotImages.entries[0]?.lotIndex ?? 0;
+                return `Lot #${getLotDisplayNumber(lotsArray[lotIndex], lotIndex)}`;
+              })()}
+              entries={galleryLotImages.entries.map((entry) => ({
+                url: entry.url,
+                key: `${entry.globalIndex ?? "url"}-${entry.url}`,
+              }))}
+              index={galleryLotImages.currentIdx}
+              onIndexChange={(currentIdx) =>
+                setGalleryLotImages((prev) => (prev ? { ...prev, currentIdx } : null))
+              }
+              onClose={() => setGalleryLotImages(null)}
+              onRemove={(index) => {
+                const entry = galleryLotImages.entries[index];
+                if (entry) deleteLotImage(entry.lotIndex, entry);
+              }}
+              removeDisabled={editorLocked || filesGenerating || filesRegenerating}
+            />
+          )}
+
           {/* Action Buttons */}
-          <div className="sticky bottom-0 z-10 mx-auto mt-4 flex max-w-5xl flex-wrap items-center justify-between gap-2.5 border-t border-[var(--app-border)] bg-[var(--app-panel)] pt-3 pb-1">
+          <div className="sticky bottom-0 z-10 mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--app-border)] bg-[var(--app-panel)] pt-3 pb-1">
             <div className="flex items-center gap-2">
               {hasChanges && (
                 <span className="text-xs font-medium text-[var(--app-warning)]">Unsaved changes</span>

@@ -118,6 +118,12 @@ export function PreviewCard({ id, number, title, description, actions, children 
   </section>;
 }
 
+/** The section list beside the cards (owner, 2026-12-10: the Asset and Lot Listing
+ *  previews take this Salvage layout). Below 1100px the list hides. */
+export function PreviewLayout({ nav, children }: { nav: ReactNode; children: ReactNode }) {
+  return <div className={styles.layout}>{nav}<div className={styles.cards}>{children}</div></div>;
+}
+
 export type PreviewTab = { key: string; label: string; count?: number; content: ReactNode };
 /** A unit's parts on tabs; every panel stays on the page so nothing typed is lost when switching. */
 export function PreviewTabs({ id, label, tabs }: { id: string; label: string; tabs: PreviewTab[] }) {
@@ -156,7 +162,7 @@ export function FigureTiles({ figures }: { figures: Figure[] }) {
 
 export type NavItem = { id: string; number: number | string; label: string; status?: string; tone?: "ok" | "need" };
 /** The sections in report order; the one on screen is marked, and a card still missing a required box says so. */
-export function SectionNav({ items }: { items: NavItem[] }) {
+export function SectionNav({ items, stickyTop }: { items: NavItem[]; /** Overrides the 76px offset, e.g. inside a drawer. */ stickyTop?: number }) {
   const [active, setActive] = useState(items[0]?.id);
   const ids = items.map((item) => item.id).join(" ");
   useEffect(() => {
@@ -170,10 +176,15 @@ export function SectionNav({ items }: { items: NavItem[] }) {
       setActive(current);
     };
     spy();
+    // Capture also hears a scrolling panel (the Asset and Lot Listing preview drawers).
     window.addEventListener("scroll", spy, { passive: true });
-    return () => window.removeEventListener("scroll", spy);
+    document.addEventListener("scroll", spy, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener("scroll", spy);
+      document.removeEventListener("scroll", spy, { capture: true });
+    };
   }, [ids]);
-  return <nav className={styles.toc} aria-label="Report sections">
+  return <nav className={styles.toc} style={stickyTop === undefined ? undefined : { top: stickyTop }} aria-label="Report sections">
     <p className={styles.tocTitle}>Report sections</p>
     <ol>{items.map((item) => <li key={item.id}><a href={`#${item.id}`} aria-current={active === item.id ? "location" : undefined}
       onClick={(event) => { event.preventDefault(); document.getElementById(item.id)?.scrollIntoView?.({ behavior: "smooth", block: "start" }); setActive(item.id); }}>

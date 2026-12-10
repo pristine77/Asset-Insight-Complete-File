@@ -131,7 +131,7 @@ export function usePreviewLocation({
     if (!isOpen || !currentPreviewData) return;
     if (hasUsableReportLocation(currentPreviewData.location)) {
       setLocationStatus((current) =>
-        current || "Readable inspection location ready."
+        current || "Location ready."
       );
       return;
     }

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Save, AlertCircle, Image, ChevronLeft, ChevronRight, X, RefreshCw, Download, Printer, Upload, GitMerge as MergeIcon } from "lucide-react";
+import { Save, AlertCircle, Image, ChevronLeft, ChevronRight, X, RefreshCw, Download, Printer, Upload, GitMerge as MergeIcon, Package, CircleCheck, Plus } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import {
   getPreviewData, 
@@ -68,6 +68,12 @@ import {
 } from "@/lib/assetConditionSelections";
 
 import PreviewCurrencyDisplay from "./PreviewCurrencyDisplay";
+import {
+  PREVIEW_FIELD_INPUT as FIELD_INPUT,
+  PREVIEW_FIELD_LABEL as FIELD_LABEL,
+  PreviewSectionNav,
+} from "./PreviewSections";
+import { FigureTiles, PreviewCard, PreviewLayout, SectionNav, formatMoney, type NavItem } from "./SalvagePreviewParts";
 
 interface PreviewModalProps {
   reportId: string;
@@ -1373,12 +1379,39 @@ export default function PreviewModal({
     onClose();
   };
 
+  // Owner, 2026-12-10: the same layout as the Salvage preview, the section list
+  // on the side with what each section still needs.
+  const detailsLeft = (previewData?.client_name ? 0 : 1) + (isLocationReady ? 0 : 1);
+  const duplicateLots = !previewData?.is_merged_report && duplicateLotNumberKeys.size > 0;
+  const sectionNav: NavItem[] = [
+    {
+      id: "asset-preview-details",
+      number: 1,
+      label: "Report details",
+      ...(detailsLeft ? { status: `${detailsLeft} left`, tone: "need" as const } : { status: "✓", tone: "ok" as const }),
+    },
+    { id: "asset-preview-dates", number: 2, label: "Dates & value" },
+    { id: "asset-preview-appraiser", number: 3, label: "Appraiser" },
+    { id: "asset-preview-factors", number: 4, label: "Value factors" },
+    { id: "asset-preview-cover", number: 5, label: "Cover photos" },
+    { id: "asset-preview-valuation", number: 6, label: "Valuation" },
+    {
+      id: "asset-preview-lots",
+      number: 7,
+      label: "Assets / Lots",
+      ...(duplicateLots ? { status: "Fix lot #", tone: "need" as const } : { status: String(lotsArray.length) }),
+    },
+    ...(specPdfUrl ? [{ id: "asset-preview-cr", number: 8, label: "Condition report (CR)" }] : []),
+  ];
+  const totalValueText = String(previewData?.total_appraised_value || previewData?.total_value || "").trim();
+  const totalValueNumber = /^[\s$,.\d-]+$/.test(totalValueText) ? Number(totalValueText.replace(/[^\d.-]/g, "")) : NaN;
+
   return (
     <BottomDrawer
       open={isOpen}
       onClose={requestClose}
       title="Preview & Edit Report"
-      description="Review your edits, then Save: your edited details are used to rebuild all report files without re-reading photos. Existing approval and release steps still apply."
+      description="Check each section, then Save. Saving rebuilds the report files from your edits without reading the photos again. Approval and release steps still apply."
       fullscreen
       dismissOnBackdrop={false}
       closeDisabled={activeMutation !== null}
@@ -1467,39 +1500,6 @@ export default function PreviewModal({
         </div>
       )}
 
-      {specPdfUrl && (
-        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] px-4 py-3 shadow-sm">
-          <div className="mr-auto">
-            <p className="text-sm font-semibold text-[var(--app-text-strong)]">CR</p>
-          </div>
-          <button
-            type="button"
-            onClick={handlePrintSpecPdf}
-            className="app-button app-button--secondary"
-          >
-            <Printer className="h-4 w-4" />
-            Print
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleDownloadSpecPdf()}
-            className="app-button app-button--primary"
-          >
-            <Download className="h-4 w-4" />
-            Download CR
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleDownloadCrDocx()}
-            className="app-button app-button--secondary"
-            title={crDocxUrl ? "Download editable CR Word file" : "Generate and download editable CR Word file"}
-          >
-            <Download className="h-4 w-4" />
-            CR DOCX
-          </button>
-        </div>
-      )}
-
       {loading ? (
         <div className="flex items-center justify-center h-64">
           <div className="h-8 w-8 animate-spin rounded-full border-4 border-[var(--app-accent)] border-t-transparent"></div>
@@ -1511,63 +1511,135 @@ export default function PreviewModal({
               <option key={spec.childCategory} value={spec.childCategory} />
             ))}
           </datalist>
-          {/* Report Details */}
-          <div className="space-y-4 max-w-none pb-24">
-            {/* Basic Information Section */}
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-soft)] p-4 shadow-sm  sm:p-6">
-              <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)] mb-4 flex items-center gap-2">
-                <span className="text-[var(--app-accent)]">👤</span>
-                Basic Information
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {/* Owner, 2026-12-10: "make this page a lot more user friendly". Counts
+              first, then the CR files, then a bar that jumps to each titled section. */}
+          <div className="space-y-4">
+            {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images,
+                you add Video". Each distinct lot video counts once, as in
+                the Lot Listing preview. */}
+            <FigureTiles
+              figures={[
+                {
+                  label: "Total Lots",
+                  value: String(previewData?.lots?.length || 0),
+                  note: `${(groupingMode || previewData?.grouping_mode || "mixed").toString()} grouping`,
+                },
+                { label: "Images", value: imageCount === undefined ? "-" : String(imageCount) },
+                { label: "Videos", value: String(countLotVideoUrls(previewData?.lots)) },
+                {
+                  label: "Total appraised value",
+                  value: !totalValueText
+                    ? "Not set"
+                    : Number.isFinite(totalValueNumber)
+                      ? formatMoney(totalValueNumber, (previewData?.currency || "CAD").toString().toUpperCase())
+                      : totalValueText,
+                  note: (previewData?.currency || "CAD").toString().toUpperCase(),
+                  accent: true,
+                },
+                { label: "Report language", value: (previewData?.language || "en").toString().toUpperCase() },
+              ]}
+            />
+
+            <PreviewLayout nav={<SectionNav items={sectionNav} stickyTop={0} />}>
+            <PreviewSectionNav
+              label="Report sections"
+              className="min-[1101px]:hidden"
+              items={sectionNav.map((item) => ({
+                id: item.id,
+                label: item.label,
+                count: item.id === "asset-preview-lots" ? lotsArray.length : undefined,
+                attention: item.tone === "need",
+              }))}
+            />
+
+            <PreviewCard
+              id="asset-preview-details"
+              number={1}
+              title="Report details"
+              description="Who the report is for, and where the inspection took place."
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Client Name *
+                  <label htmlFor="asset-preview-client-name" className={FIELD_LABEL}>
+                    Client Name <span className="text-[var(--app-danger)]">*</span>
                   </label>
                   <input
+                    id="asset-preview-client-name"
                     type="text"
                     {...getFocusTrackingProps("client_name")}
                     value={previewData?.client_name || ""}
                     onChange={(e) => updateField("client_name", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    aria-required="true"
+                    aria-invalid={!previewData?.client_name}
+                    className={FIELD_INPUT}
                     placeholder="e.g., ABC Corporation"
                   />
                   {!previewData?.client_name && (
-                    <p className="mt-1 text-xs text-[var(--app-warning)]">⚠️ Required field</p>
+                    <p className="mt-1 flex items-center gap-1 text-xs font-medium text-[var(--app-warning)]">
+                      <AlertCircle className="h-3.5 w-3.5" aria-hidden />
+                      Required
+                    </p>
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
+                  <label htmlFor="asset-preview-owner-name" className={FIELD_LABEL}>
                     Owner Name
                   </label>
                   <input
+                    id="asset-preview-owner-name"
                     type="text"
                     {...getFocusTrackingProps("owner_name")}
                     value={previewData?.owner_name || ""}
                     onChange={(e) => updateField("owner_name", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                     placeholder="e.g., John Smith"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
+                  <label htmlFor="asset-preview-prepared-for" className={FIELD_LABEL}>
+                    Prepared For
+                  </label>
+                  <input
+                    id="asset-preview-prepared-for"
+                    type="text"
+                    {...getFocusTrackingProps("prepared_for")}
+                    value={previewData?.prepared_for || ""}
+                    onChange={(e) => updateField("prepared_for", e.target.value)}
+                    className={FIELD_INPUT}
+                    placeholder="e.g., Client Contact / Company"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="asset-preview-contract-no" className={FIELD_LABEL}>
                     Contract Number
                   </label>
                   <input
+                    id="asset-preview-contract-no"
                     type="text"
                     {...getFocusTrackingProps("contract_no")}
                     value={previewData?.contract_no || ""}
                     onChange={(e) => updateField("contract_no", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                     placeholder="e.g., C-2024-001"
                   />
                 </div>
+                <div>
+                  <label htmlFor="asset-preview-industry" className={FIELD_LABEL}>
+                    Industry
+                  </label>
+                  <input
+                    id="asset-preview-industry"
+                    type="text"
+                    {...getFocusTrackingProps("industry")}
+                    value={previewData?.industry || ""}
+                    onChange={(e) => updateField("industry", e.target.value)}
+                    className={FIELD_INPUT}
+                    placeholder="e.g., Construction, Manufacturing"
+                  />
+                </div>
                 <div className="sm:col-span-2 lg:col-span-3">
-                  <label
-                    htmlFor="asset-preview-inspection-location"
-                    className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5"
-                  >
-                    Inspection Location *
+                  <label htmlFor="asset-preview-inspection-location" className={FIELD_LABEL}>
+                    Inspection Location <span className="text-[var(--app-danger)]">*</span>
                   </label>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <input
@@ -1578,7 +1650,7 @@ export default function PreviewModal({
                       onChange={(event) => updateLocation(event.target.value)}
                       aria-describedby="asset-preview-location-status"
                       aria-invalid={!isLocationReady}
-                      className="min-w-0 flex-1 px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                      className={`min-w-0 flex-1 ${FIELD_INPUT}`}
                       placeholder="Street address, city, province/state, country"
                     />
                     <button
@@ -1595,345 +1667,451 @@ export default function PreviewModal({
                   </div>
                   <p
                     id="asset-preview-location-status"
-                    className={`mt-1.5 text-xs ${
+                    className={`mt-1.5 flex items-center gap-1 text-xs ${
                       isLocationReady
-                        ? "text-[var(--app-text-muted)]"
-                        : "text-[var(--app-warning)]"
+                        ? "text-[var(--app-success)]"
+                        : "font-medium text-[var(--app-warning)]"
                     }`}
                     aria-live="polite"
                   >
-                    {locationStatus}
-                    {locationAttribution ? (
-                      <>
-                        {" · "}
-                        <a
-                          href={locationAttributionUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline underline-offset-2"
-                        >
-                          {locationAttribution}
-                        </a>
-                      </>
-                    ) : null}
+                    {isLocationReady ? (
+                      <CircleCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    ) : (
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    )}
+                    <span>
+                      {locationStatus}
+                      {locationAttribution ? (
+                        <>
+                          {" · "}
+                          <a
+                            href={locationAttributionUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline underline-offset-2"
+                          >
+                            {locationAttribution}
+                          </a>
+                        </>
+                      ) : null}
+                    </span>
                   </p>
                 </div>
-                <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Bank
-                  </label>
+              </div>
+              {/* Same wording as the Asset form: "Bank package — Include all photos in the client report". */}
+              <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-alt)] px-4 py-3">
+                <div className="min-w-0">
+                  <p id="asset-preview-bank-label" className="text-sm font-medium text-[var(--app-text-strong)]">
+                    Bank package
+                  </p>
+                  <p id="asset-preview-bank-hint" className="text-xs text-[var(--app-text-muted)]">
+                    Include all photos in the condition report (CR).
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-xs font-semibold text-[var(--app-text-muted)]" aria-hidden>
+                    {previewData?.bank_photos_enabled ? "On" : "Off"}
+                  </span>
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={!!previewData?.bank_photos_enabled}
+                    aria-labelledby="asset-preview-bank-label"
+                    aria-describedby="asset-preview-bank-hint"
                     onClick={() =>
                       updateField("bank_photos_enabled", !previewData?.bank_photos_enabled)
                     }
-                    className={`app-button w-full justify-between ${
-                      previewData?.bank_photos_enabled
-                        ? "app-button--primary"
-                        : "app-button--secondary"
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-2 ${
+                      previewData?.bank_photos_enabled ? "bg-[var(--app-accent)]" : "bg-[var(--app-border-strong)]"
                     }`}
-                    aria-pressed={!!previewData?.bank_photos_enabled}
                   >
-                    <span>Include all photos in CR</span>
-                    <span className="rounded-full bg-[var(--app-panel)] px-2 py-0.5 text-xs text-[var(--app-accent)] shadow-sm">
-                      {previewData?.bank_photos_enabled ? "On" : "Off"}
-                    </span>
+                    <span
+                      aria-hidden
+                      className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        previewData?.bank_photos_enabled ? "translate-x-[22px]" : "translate-x-0.5"
+                      }`}
+                    />
                   </button>
                 </div>
-                <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Industry
-                  </label>
-                  <input
-                    type="text"
-                    {...getFocusTrackingProps("industry")}
-                    value={previewData?.industry || ""}
-                    onChange={(e) => updateField("industry", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
-                    placeholder="e.g., Construction, Manufacturing"
-                  />
-                </div>
               </div>
-            </div>
+            </PreviewCard>
 
-            {/* Dates & Financial Section */}
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-soft)] p-4 shadow-sm  sm:p-6">
-              <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)] mb-4 flex items-center gap-2">
-                <span className="text-[var(--app-success)]">📅</span>
-                Dates & Financial
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <PreviewCard
+              id="asset-preview-dates"
+              number={2}
+              title="Dates & value"
+              description="The dates and the total value printed on the report."
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
+                  <label htmlFor="asset-preview-effective-date" className={FIELD_LABEL}>
                     Effective Date
                   </label>
                   <input
+                    id="asset-preview-effective-date"
                     type="date"
                     {...getFocusTrackingProps("effective_date")}
                     value={previewData?.effective_date?.split("T")[0] || ""}
                     onChange={(e) => updateField("effective_date", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
+                  <label htmlFor="asset-preview-inspection-date" className={FIELD_LABEL}>
                     Inspection Date
                   </label>
                   <input
+                    id="asset-preview-inspection-date"
                     type="date"
                     {...getFocusTrackingProps("inspection_date")}
                     value={previewData?.inspection_date?.split("T")[0] || ""}
                     onChange={(e) => updateField("inspection_date", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                   />
                 </div>
                 <PreviewCurrencyDisplay currency={previewData?.currency || "CAD"} />
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
+                  <label htmlFor="asset-preview-total-value" className={FIELD_LABEL}>
                     Total Appraised Value
                   </label>
-                  <input
-                    type="text"
-                    {...getFocusTrackingProps("total_appraised_value")}
-                    value={previewData?.total_appraised_value || previewData?.total_value || ""}
-                    onChange={(e) => updateField("total_appraised_value", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
-                    placeholder="e.g., $100,000 or CAD 100,000"
-                  />
+                  <div className="flex items-stretch overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-panel)] transition-all focus-within:border-transparent focus-within:ring-2 focus-within:ring-[var(--app-accent)]">
+                    <span className="flex items-center border-r border-[var(--app-border)] bg-[var(--app-panel-alt)] px-3 text-sm font-medium text-[var(--app-text-muted)]">
+                      {(previewData?.currency || "CAD").toString().toUpperCase()}
+                    </span>
+                    <input
+                      id="asset-preview-total-value"
+                      type="text"
+                      inputMode="decimal"
+                      {...getFocusTrackingProps("total_appraised_value")}
+                      value={previewData?.total_appraised_value || previewData?.total_value || ""}
+                      onChange={(e) => updateField("total_appraised_value", e.target.value)}
+                      className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm text-[var(--app-text)] outline-none"
+                      placeholder="e.g., 100,000"
+                    />
+                  </div>
                 </div>
               </div>
-            </div>
+            </PreviewCard>
 
-            {/* Appraisal Details Section */}
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-soft)] p-4 shadow-sm  sm:p-6">
-              <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)] mb-4 flex items-center gap-2">
-                <span className="text-[var(--app-info)]">📋</span>
-                Appraisal Details
-              </h3>
-              <div className="grid grid-cols-1 gap-4">
+            <PreviewCard
+              id="asset-preview-appraiser"
+              number={3}
+              title="Appraiser"
+              description="Why the appraisal was done, and who signs it."
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
+                  <label htmlFor="asset-preview-appraisal-purpose" className={FIELD_LABEL}>
                     Appraisal Purpose
                   </label>
                   <input
+                    id="asset-preview-appraisal-purpose"
                     type="text"
                     {...getFocusTrackingProps("appraisal_purpose")}
                     value={previewData?.appraisal_purpose || ""}
                     onChange={(e) => updateField("appraisal_purpose", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                     placeholder="e.g., Insurance, Sale, Financing, Internal Review"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <div>
-                    <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                      Appraiser Name
-                    </label>
-                    <input
-                      type="text"
-                      {...getFocusTrackingProps("appraiser")}
-                      value={previewData?.appraiser || ""}
-                      onChange={(e) => updateField("appraiser", e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
-                      placeholder="e.g., John Appraiser, CPA"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                      Appraisal Company
-                    </label>
-                    <input
-                      type="text"
-                      {...getFocusTrackingProps("appraisal_company")}
-                      value={previewData?.appraisal_company || ""}
-                      onChange={(e) => updateField("appraisal_company", e.target.value)}
-                      className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
-                      placeholder="e.g., Asset Insight Appraisals"
-                    />
-                  </div>
-                  <div className="sm:col-span-2 lg:col-span-3">
-                    <AppraiserSignaturePad
-                      value={previewData?.appraiser_signature_data_url || ""}
-                      disabled={workflowLocked}
-                      onChange={updateAppraiserSignature}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Additional Report Details */}
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-soft)] p-4 shadow-sm  sm:p-6">
-              <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)] mb-4 flex items-center gap-2">
-                <span className="text-[var(--app-warning)]">📝</span>
-                Additional Details
-              </h3>
-              <div className="grid grid-cols-1 gap-4">
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Prepared For
+                  <label htmlFor="asset-preview-appraiser" className={FIELD_LABEL}>
+                    Appraiser Name
                   </label>
                   <input
+                    id="asset-preview-appraiser"
                     type="text"
-                    {...getFocusTrackingProps("prepared_for")}
-                    value={previewData?.prepared_for || ""}
-                    onChange={(e) => updateField("prepared_for", e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
-                    placeholder="e.g., Client Contact / Company"
+                    {...getFocusTrackingProps("appraiser")}
+                    value={previewData?.appraiser || ""}
+                    onChange={(e) => updateField("appraiser", e.target.value)}
+                    className={FIELD_INPUT}
+                    placeholder="e.g., John Appraiser, CPA"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Factors Affecting Value - Age & Condition
+                  <label htmlFor="asset-preview-appraisal-company" className={FIELD_LABEL}>
+                    Appraisal Company
+                  </label>
+                  <input
+                    id="asset-preview-appraisal-company"
+                    type="text"
+                    {...getFocusTrackingProps("appraisal_company")}
+                    value={previewData?.appraisal_company || ""}
+                    onChange={(e) => updateField("appraisal_company", e.target.value)}
+                    className={FIELD_INPUT}
+                    placeholder="e.g., Asset Insight Appraisals"
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <AppraiserSignaturePad
+                    value={previewData?.appraiser_signature_data_url || ""}
+                    disabled={workflowLocked}
+                    onChange={updateAppraiserSignature}
+                  />
+                </div>
+              </div>
+            </PreviewCard>
+
+            <PreviewCard
+              id="asset-preview-factors"
+              number={4}
+              title="Value factors"
+              description="Notes on what affects the value. They are written into the report."
+            >
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                <div>
+                  <label htmlFor="asset-preview-factors-age" className={FIELD_LABEL}>
+                    Age & Condition
                   </label>
                   <textarea
+                    id="asset-preview-factors-age"
                     {...getFocusTrackingProps("factors_age_condition")}
                     value={previewData?.factors_age_condition || ""}
                     onChange={(e) => updateField("factors_age_condition", e.target.value)}
                     rows={3}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                     placeholder="Describe age and condition..."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Factors Affecting Value - Quality
+                  <label htmlFor="asset-preview-factors-quality" className={FIELD_LABEL}>
+                    Quality
                   </label>
                   <textarea
+                    id="asset-preview-factors-quality"
                     {...getFocusTrackingProps("factors_quality")}
                     value={previewData?.factors_quality || ""}
                     onChange={(e) => updateField("factors_quality", e.target.value)}
                     rows={3}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                     placeholder="Describe quality..."
                   />
                 </div>
                 <div>
-                  <label className="block text-xs sm:text-sm font-medium text-[var(--app-text-muted)] mb-1.5">
-                    Factors Affecting Value - Analysis
+                  <label htmlFor="asset-preview-factors-analysis" className={FIELD_LABEL}>
+                    Analysis
                   </label>
                   <textarea
+                    id="asset-preview-factors-analysis"
                     {...getFocusTrackingProps("factors_analysis")}
                     value={previewData?.factors_analysis || ""}
                     onChange={(e) => updateField("factors_analysis", e.target.value)}
                     rows={3}
-                    className="w-full px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all"
+                    className={FIELD_INPUT}
                     placeholder="Provide overall analysis..."
                   />
                 </div>
               </div>
-            </div>
+            </PreviewCard>
 
-            {/* Software narrative fields removed to match DOCX inputs */}
+            <PreviewCard
+              id="asset-preview-cover"
+              number={5}
+              title="Cover photos"
+              description="The photos on the cover of the Appraiser DOCX."
+            >
+              <AssetCoverImagePicker
+                candidateUrls={coverImageCandidates}
+                value={selectedCoverImageUrls}
+                onChange={(urls) => updateField("cover_image_urls", urls)}
+                disabled={workflowLocked || submitting}
+              />
+            </PreviewCard>
 
-            {/* Quick Stats */}
-            <div className="rounded-xl border border-[var(--app-info-border)] bg-[var(--app-info-soft)] p-4">
-              <h4 className="text-sm font-bold text-[var(--app-text)] mb-3">📊 Report Statistics</h4>
-              <div className="grid grid-cols-2 sm:grid-cols-7 gap-3">
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-[var(--app-accent)]">{previewData?.lots?.length || 0}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Total Lots</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-[var(--app-success)]">{previewData?.currency || "CAD"}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Currency</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-[var(--app-info)]">{previewData?.language?.toUpperCase() || "EN"}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Language</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-[var(--app-accent)]">{previewData?.total_appraised_value ? "✓" : "-"}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Value Set</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-sm font-semibold text-[var(--app-accent)]">{(groupingMode || previewData?.grouping_mode || "mixed").toString()}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Grouping</div>
-                </div>
-                <div className="text-center">
-                  <div className="text-2xl font-bold text-[var(--app-info)]">{imageCount ?? "-"}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Images</div>
-                </div>
-                {/* Owner, 2026-11-27: "anywhere there is a count of Lot, Images,
-                    you add Video". Each distinct lot video counts once, as in
-                    the Lot Listing preview. */}
-                <div className="text-center" data-testid="asset-preview-video-count">
-                  <div className="text-2xl font-bold text-[var(--app-accent)]">{countLotVideoUrls(previewData?.lots)}</div>
-                  <div className="text-xs text-[var(--app-text-muted)]">Videos</div>
-                </div>
+            <PreviewCard
+              id="asset-preview-valuation"
+              number={6}
+              title="Valuation"
+              description="Which values the report shows, and the optional comparison table."
+            >
+            <fieldset className="rounded-lg border border-[var(--app-border)] p-3" disabled={workflowLocked || submitting}>
+              <legend className="px-1 text-sm font-semibold">Valuation methods</legend>
+              <p className="mb-3 text-xs text-[var(--app-text-muted)]">Choose the values to show. The comparison table is optional. Confirm a percentage for liquidation or turn key values; saved percentages are retained.</p>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {/* Owner, 2026-12-01: FMV, FLV, OLV, TKV, named "FMV – Fair Market Value" and so on. */}
+                {VALUATION_METHOD_ORDER.map((method) => {
+                  const selected = Array.isArray(previewData?.valuation_methods) ? previewData.valuation_methods.includes(method) : method === "FML";
+                  const detail = buildLotValuationLines(1, [method], previewData?.valuation_data?.methods)[0];
+                  return <div key={method} className="min-w-0">
+                    <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={selected}
+                      onChange={event => updateSelectedValuation(method, event.target.checked)} />{methodPickerLabel(method)}</label>
+                    {selected && method !== "FML" ? <label className="mt-2 flex items-center gap-2 text-xs">{method} percentage
+                      <input type="number" min="0" step="any" aria-label={`${method} percentage`} value={detail?.percentage ?? ""}
+                        onChange={event => updateSelectedValuation(method, true, event.target.value)}
+                        className="w-20 rounded border border-[var(--app-border)] px-2 py-1" />%
+                    </label> : null}
+                  </div>;
+                })}
               </div>
-            </div>
+              {!previewData?.valuation_methods?.length && !previewData?.include_valuation_table ? <p className="mt-2 text-xs text-[var(--app-text-muted)]">Fair Market Value is used when no method is selected.</p> : null}
+            </fieldset>
 
-            <AssetCoverImagePicker
-              candidateUrls={coverImageCandidates}
-              value={selectedCoverImageUrls}
-              onChange={(urls) => updateField("cover_image_urls", urls)}
-              disabled={workflowLocked || submitting}
-            />
+              <div className="space-y-4">
+              <div className="flex items-center gap-3 p-3 border border-[var(--app-border)] rounded-lg bg-[var(--app-panel-alt)]">
+                <input
+                  id="include-valuation"
+                  type="checkbox"
+                  checked={!!previewData?.include_valuation_table}
+                  onChange={(e) => updateField("include_valuation_table", e.target.checked)}
+                  className="h-4 w-4"
+                />
+                <label htmlFor="include-valuation" className="text-sm text-[var(--app-text)]">Include Valuation Comparison Table</label>
+              </div>
+              {previewData?.include_valuation_table ? (
+                <>
+                  <div className="rounded-lg border border-[var(--app-info-border)] bg-[var(--app-info-soft)] p-4">
+                    <h4 className="mb-2 font-semibold text-[var(--app-text-strong)]">
+                      Valuation Methods Selected
+                    </h4>
+                    <div className="flex flex-wrap gap-2">
+                      {/* Report order (owner, 2026-12-01): FMV, FLV, OLV, TKV. */}
+                      {(Array.isArray(previewData?.valuation_methods) ? sortValuationMethods<string>(previewData.valuation_methods) : []).map((method: string) => (
+                        <span
+                          key={method}
+                          className="rounded-full border border-[var(--app-info-border)] bg-[var(--app-panel)] px-3 py-1 text-sm font-medium text-[var(--app-info)]"
+                        >
+                          {methodDisplayCode(method)}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  {previewData?.valuation_data && (
+                    <div className="p-4 border border-[var(--app-border)] rounded-lg">
+                      <h4 className="font-semibold text-[var(--app-text)] mb-2">
+                        Base Fair Market Value
+                      </h4>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm text-[var(--app-text-muted)]">{previewData?.currency || "CAD"}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          {...getFocusTrackingProps("valuation-baseFMV")}
+                          value={Number(previewData.valuation_data.baseFMV || 0)}
+                          onChange={(e) => updateValuationBase(Number(e.target.value))}
+                          className="w-56 px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {Array.isArray(previewData?.valuation_data?.methods) && previewData.valuation_data.methods.length > 0 && (
+                    <div className="p-4 border border-[var(--app-border)] rounded-lg">
+                      <h4 className="font-semibold text-[var(--app-text)] mb-3">Comparison Table</h4>
+                      <div className="overflow-x-auto">
+                        <table className="min-w-full table-fixed text-sm border border-[var(--app-border)] rounded-md overflow-hidden">
+                          <thead className="bg-[var(--app-panel-alt)] text-[var(--app-text-muted)]">
+                            <tr>
+                              <th className="px-3 py-2 text-left font-medium w-[26%]">Method</th>
+                              <th className="px-3 py-2 text-left font-medium w-[16%]">Value</th>
+                              <th className="px-3 py-2 text-left font-medium w-[24%]">Conditions</th>
+                              <th className="px-3 py-2 text-left font-medium w-[18%]">Timeline</th>
+                              <th className="px-3 py-2 text-left font-medium w-[16%]">Use Case</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {/* Rows in the report order (owner, 2026-12-01); `i` stays the saved
+                                index so each edit still updates its own record. */}
+                            {orderValuationRecords<any>(previewData.valuation_data.methods).map(({ record: m, index: i }, row) => (
+                              <tr key={i} className={row % 2 === 0 ? "bg-[var(--app-panel)]" : "bg-[var(--app-panel-alt)]"}>
+                                <td className="px-3 py-2 align-top">
+                                  <div className="mb-1">
+                                    <input
+                                      type="text"
+                                      {...getFocusTrackingProps(`valuation-${i}-fullName`)}
+                                      value={methodDisplayName(m.method, m.fullName) || ""}
+                                      onChange={(e) => updateValuationMethod(i, "fullName", e.target.value)}
+                                      className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm"
+                                      placeholder="Full method name"
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-2 mb-1">
+                                    <span className="inline-flex items-center rounded-md border border-[var(--app-info-border)] bg-[var(--app-info-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--app-info)]">{m.method ? methodDisplayCode(m.method) : "—"}</span>
+                                    <span className="text-[11px] text-[var(--app-text-muted)]">Code</span>
+                                  </div>
+                                  <textarea
+                                    {...getFocusTrackingProps(`valuation-${i}-description`)}
+                                    value={m.description || ""}
+                                    onChange={(e) => updateValuationMethod(i, "description", e.target.value)}
+                                    className="mt-1 w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-xs leading-5 resize-none min-h-[56px]"
+                                    placeholder="Short description"
+                                    rows={2}
+                                  />
+                                </td>
+                                <td className="px-3 py-2 align-top">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs text-[var(--app-text-muted)]">{previewData?.currency || 'CAD'}</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      {...getFocusTrackingProps(`valuation-${i}-value`)}
+                                      value={Number(m.value || 0)}
+                                      onChange={(e) => updateValuationMethod(i, "value", Number(e.target.value))}
+                                      className="w-44 px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm tabular-nums"
+                                    />
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2 align-top">
+                                  <textarea
+                                    {...getFocusTrackingProps(`valuation-${i}-saleConditions`)}
+                                    value={m.saleConditions || ""}
+                                    onChange={(e) => updateValuationMethod(i, "saleConditions", e.target.value)}
+                                    className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-xs leading-5 resize-none min-h-[56px]"
+                                    placeholder="Conditions"
+                                    rows={2}
+                                  />
+                                </td>
+                                <td className="px-3 py-2 align-top">
+                                  <input
+                                    type="text"
+                                    {...getFocusTrackingProps(`valuation-${i}-timeline`)}
+                                    value={m.timeline || ""}
+                                    onChange={(e) => updateValuationMethod(i, "timeline", e.target.value)}
+                                    className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm"
+                                    placeholder="Timeline"
+                                  />
+                                </td>
+                                <td className="px-3 py-2 align-top">
+                                  <input
+                                    type="text"
+                                    {...getFocusTrackingProps(`valuation-${i}-useCase`)}
+                                    value={m.useCase || ""}
+                                    onChange={(e) => updateValuationMethod(i, "useCase", e.target.value)}
+                                    className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm"
+                                    placeholder="Use Case"
+                                  />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="rounded-lg border border-dashed border-[var(--app-border)] px-4 py-4 text-center text-sm text-[var(--app-text-muted)]">
+                  No valuation data selected for this report
+                </div>
+              )}
+              </div>
+            </PreviewCard>
 
-
-          </div>
-
-          {/* Lot photo viewer: a floating window that can be moved, resized,
-              minimized and maximized; Left/Right arrows step through photos. */}
-          {galleryLotImages !== null && (
-            <FloatingPhotoViewer
-              title={(() => {
-                const lotIndex = galleryLotImages.entries[0]?.lotIndex ?? 0;
-                return `Lot ${getLotDisplayNumber(lotsArray[lotIndex], lotIndex)}`;
-              })()}
-              entries={galleryLotImages.entries.map((entry) => ({
-                url: entry.url,
-                key: `${entry.globalIndex ?? "url"}-${entry.url}`,
-              }))}
-              index={galleryLotImages.currentIdx}
-              onIndexChange={(currentIdx) =>
-                setGalleryLotImages((prev) => (prev ? { ...prev, currentIdx } : null))
+            <PreviewCard
+              id="asset-preview-lots"
+              number={7}
+              title="Assets / Lots"
+              description="The Title is used as the Description in generated Excel and condition report files."
+              actions={
+                <button
+                  type="button"
+                  onClick={addLot}
+                  className="app-button app-button--primary"
+                >
+                  <Plus className="h-4 w-4" aria-hidden />
+                  Add Lot
+                </button>
               }
-              onClose={() => setGalleryLotImages(null)}
-              onRemove={(index) => {
-                const entry = galleryLotImages.entries[index];
-                if (entry) deleteLotImage(entry.lotIndex, entry);
-              }}
-              removeDisabled={editorLocked || workflowLocked}
-            />
-          )}
-
-          <fieldset className="mt-5 rounded-lg border border-[var(--app-border)] p-3" disabled={workflowLocked || submitting}>
-            <legend className="px-1 text-sm font-semibold">Valuation methods</legend>
-            <p className="mb-3 text-xs text-[var(--app-text-muted)]">Choose the values to show. The comparison table is optional. Confirm a percentage for liquidation or turn key values; saved percentages are retained.</p>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {/* Owner, 2026-12-01: FMV, FLV, OLV, TKV, named "FMV – Fair Market Value" and so on. */}
-              {VALUATION_METHOD_ORDER.map((method) => {
-                const selected = Array.isArray(previewData?.valuation_methods) ? previewData.valuation_methods.includes(method) : method === "FML";
-                const detail = buildLotValuationLines(1, [method], previewData?.valuation_data?.methods)[0];
-                return <div key={method} className="min-w-0">
-                  <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={selected}
-                    onChange={event => updateSelectedValuation(method, event.target.checked)} />{methodPickerLabel(method)}</label>
-                  {selected && method !== "FML" ? <label className="mt-2 flex items-center gap-2 text-xs">{method} percentage
-                    <input type="number" min="0" step="any" aria-label={`${method} percentage`} value={detail?.percentage ?? ""}
-                      onChange={event => updateSelectedValuation(method, true, event.target.value)}
-                      className="w-20 rounded border border-[var(--app-border)] px-2 py-1" />%
-                  </label> : null}
-                </div>;
-              })}
-            </div>
-            {!previewData?.valuation_methods?.length && !previewData?.include_valuation_table ? <p className="mt-2 text-xs text-[var(--app-text-muted)]">Fair Market Value is used when no method is selected.</p> : null}
-          </fieldset>
-
-          {/* Assets/Lots */}
-          <div className="mt-6 space-y-4 max-w-none">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)]">Assets / Lots</h3>
-              <button
-                type="button"
-                onClick={addLot}
-                className="app-button app-button--primary"
-              >
-                Add Lot
-              </button>
-            </div>
-            <p className="text-sm text-[var(--app-text-muted)]">The Title is used as the Description in generated Excel and condition report files.</p>
+            >
+              <div className="space-y-4">
             {renderBulkConditionSelection()}
             <div ref={lotPageStartRef} role="group" tabIndex={-1} aria-label={`Lot page ${activeLotPage} of ${lotPageCount}`} className="scroll-mt-4 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]">
               {renderLotPagination("top")}
@@ -2406,225 +2584,78 @@ export default function PreviewModal({
               </>
             ) : (
               <div className="text-center py-16 bg-[var(--app-panel-alt)] rounded-xl border border-dashed border-[var(--app-border)]">
-                <div className="text-6xl mb-4">📦</div>
+                <Package className="mx-auto mb-3 h-10 w-10 text-[var(--app-text-muted)]" aria-hidden />
                 <p className="text-[var(--app-text-muted)] font-medium">No lots data available</p>
                 <p className="text-sm text-[var(--app-text-muted)] mt-1">Software analysis didn't extract any lot information</p>
               </div>
             )}
             {renderLotPagination("bottom")}
-          </div>
-
-          {/* Valuation */}
-          <div className="mt-6 space-y-4 max-w-none">
-            <h3 className="text-base sm:text-lg font-bold text-[var(--app-text)]">Valuation</h3>
-            <div className="flex items-center gap-3 p-3 border border-[var(--app-border)] rounded-lg bg-[var(--app-panel-alt)]">
-              <input
-                id="include-valuation"
-                type="checkbox"
-                checked={!!previewData?.include_valuation_table}
-                onChange={(e) => updateField("include_valuation_table", e.target.checked)}
-                className="h-4 w-4"
-              />
-              <label htmlFor="include-valuation" className="text-sm text-[var(--app-text)]">Include Valuation Comparison Table</label>
-            </div>
-            {previewData?.include_valuation_table ? (
-              <>
-                <div className="rounded-lg border border-[var(--app-info-border)] bg-[var(--app-info-soft)] p-4">
-                  <h4 className="mb-2 font-semibold text-[var(--app-text-strong)]">
-                    Valuation Methods Selected
-                  </h4>
-                  <div className="flex flex-wrap gap-2">
-                    {/* Report order (owner, 2026-12-01): FMV, FLV, OLV, TKV. */}
-                    {(Array.isArray(previewData?.valuation_methods) ? sortValuationMethods<string>(previewData.valuation_methods) : []).map((method: string) => (
-                      <span
-                        key={method}
-                        className="rounded-full border border-[var(--app-info-border)] bg-[var(--app-panel)] px-3 py-1 text-sm font-medium text-[var(--app-info)]"
-                      >
-                        {methodDisplayCode(method)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                {previewData?.valuation_data && (
-                  <div className="p-4 border border-[var(--app-border)] rounded-lg">
-                    <h4 className="font-semibold text-[var(--app-text)] mb-2">
-                      Base Fair Market Value
-                    </h4>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm text-[var(--app-text-muted)]">{previewData?.currency || "CAD"}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        {...getFocusTrackingProps("valuation-baseFMV")}
-                        value={Number(previewData.valuation_data.baseFMV || 0)}
-                        onChange={(e) => updateValuationBase(Number(e.target.value))}
-                        className="w-56 px-3 py-2 text-sm border border-[var(--app-border)] rounded-lg focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent transition-all tabular-nums"
-                      />
-                    </div>
-                  </div>
-                )}
-                {Array.isArray(previewData?.valuation_data?.methods) && previewData.valuation_data.methods.length > 0 && (
-                  <div className="p-4 border border-[var(--app-border)] rounded-lg">
-                    <h4 className="font-semibold text-[var(--app-text)] mb-3">Comparison Table</h4>
-                    <div className="overflow-x-auto">
-                      <table className="min-w-full table-fixed text-sm border border-[var(--app-border)] rounded-md overflow-hidden">
-                        <thead className="bg-[var(--app-panel-alt)] text-[var(--app-text-muted)]">
-                          <tr>
-                            <th className="px-3 py-2 text-left font-medium w-[26%]">Method</th>
-                            <th className="px-3 py-2 text-left font-medium w-[16%]">Value</th>
-                            <th className="px-3 py-2 text-left font-medium w-[24%]">Conditions</th>
-                            <th className="px-3 py-2 text-left font-medium w-[18%]">Timeline</th>
-                            <th className="px-3 py-2 text-left font-medium w-[16%]">Use Case</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {/* Rows in the report order (owner, 2026-12-01); `i` stays the saved
-                              index so each edit still updates its own record. */}
-                          {orderValuationRecords<any>(previewData.valuation_data.methods).map(({ record: m, index: i }, row) => (
-                            <tr key={i} className={row % 2 === 0 ? "bg-[var(--app-panel)]" : "bg-[var(--app-panel-alt)]"}>
-                              <td className="px-3 py-2 align-top">
-                                <div className="mb-1">
-                                  <input
-                                    type="text"
-                                    {...getFocusTrackingProps(`valuation-${i}-fullName`)}
-                                    value={methodDisplayName(m.method, m.fullName) || ""}
-                                    onChange={(e) => updateValuationMethod(i, "fullName", e.target.value)}
-                                    className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm"
-                                    placeholder="Full method name"
-                                  />
-                                </div>
-                                <div className="flex items-center gap-2 mb-1">
-                                  <span className="inline-flex items-center rounded-md border border-[var(--app-info-border)] bg-[var(--app-info-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--app-info)]">{m.method ? methodDisplayCode(m.method) : "—"}</span>
-                                  <span className="text-[11px] text-[var(--app-text-muted)]">Code</span>
-                                </div>
-                                <textarea
-                                  {...getFocusTrackingProps(`valuation-${i}-description`)}
-                                  value={m.description || ""}
-                                  onChange={(e) => updateValuationMethod(i, "description", e.target.value)}
-                                  className="mt-1 w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-xs leading-5 resize-none min-h-[56px]"
-                                  placeholder="Short description"
-                                  rows={2}
-                                />
-                              </td>
-                              <td className="px-3 py-2 align-top">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-xs text-[var(--app-text-muted)]">{previewData?.currency || 'CAD'}</span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    {...getFocusTrackingProps(`valuation-${i}-value`)}
-                                    value={Number(m.value || 0)}
-                                    onChange={(e) => updateValuationMethod(i, "value", Number(e.target.value))}
-                                    className="w-44 px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm tabular-nums"
-                                  />
-                                </div>
-                              </td>
-                              <td className="px-3 py-2 align-top">
-                                <textarea
-                                  {...getFocusTrackingProps(`valuation-${i}-saleConditions`)}
-                                  value={m.saleConditions || ""}
-                                  onChange={(e) => updateValuationMethod(i, "saleConditions", e.target.value)}
-                                  className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-xs leading-5 resize-none min-h-[56px]"
-                                  placeholder="Conditions"
-                                  rows={2}
-                                />
-                              </td>
-                              <td className="px-3 py-2 align-top">
-                                <input
-                                  type="text"
-                                  {...getFocusTrackingProps(`valuation-${i}-timeline`)}
-                                  value={m.timeline || ""}
-                                  onChange={(e) => updateValuationMethod(i, "timeline", e.target.value)}
-                                  className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm"
-                                  placeholder="Timeline"
-                                />
-                              </td>
-                              <td className="px-3 py-2 align-top">
-                                <input
-                                  type="text"
-                                  {...getFocusTrackingProps(`valuation-${i}-useCase`)}
-                                  value={m.useCase || ""}
-                                  onChange={(e) => updateValuationMethod(i, "useCase", e.target.value)}
-                                  className="w-full px-2 py-1.5 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-[var(--app-accent)] focus:border-transparent text-sm"
-                                  placeholder="Use Case"
-                                />
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="text-center py-12 text-[var(--app-text-muted)]">
-                No valuation data selected for this report
               </div>
+            </PreviewCard>
+
+            {specPdfUrl && (
+              <PreviewCard
+                id="asset-preview-cr"
+                number={8}
+                title="Condition report (CR)"
+                description="Print it, or download it as PDF or Word."
+              >
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handlePrintSpecPdf}
+                    className="app-button app-button--secondary"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Print
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadSpecPdf()}
+                    className="app-button app-button--primary"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download CR PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadCrDocx()}
+                    className="app-button app-button--secondary"
+                    title={crDocxUrl ? "Download editable CR Word file" : "Generate and download editable CR Word file"}
+                  >
+                    <Download className="h-4 w-4" />
+                    Download CR DOCX
+                  </button>
+                </div>
+              </PreviewCard>
             )}
+            </PreviewLayout>
           </div>
 
-          {/* Summary */}
-          <div className="mt-6 space-y-6 max-w-none">
-            <div className="rounded-lg border border-[var(--app-border)] bg-[var(--app-panel-alt)] p-6 shadow-sm">
-              <h3 className="text-lg font-bold text-[var(--app-text)] mb-4">
-                Report Summary
-              </h3>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-sm text-[var(--app-text-muted)]">Client</p>
-                  <p className="font-semibold text-[var(--app-text)]">
-                    {previewData?.client_name || "Not specified"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-sm text-[var(--app-text-muted)]">Owner</p>
-                  <p className="font-semibold text-[var(--app-text)]">
-                    {previewData?.owner_name || "Not specified"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-sm text-[var(--app-text-muted)]">Effective Date</p>
-                  <p className="font-semibold text-[var(--app-text)]">
-                    {previewData?.effective_date?.split("T")[0] || "Not set"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-sm text-[var(--app-text-muted)]">Inspection Date</p>
-                  <p className="font-semibold text-[var(--app-text)]">
-                    {previewData?.inspection_date?.split("T")[0] || "Not set"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-sm text-[var(--app-text-muted)]">Industry</p>
-                  <p className="font-semibold text-[var(--app-text)]">
-                    {previewData?.industry || "Not specified"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-sm text-[var(--app-text-muted)]">Total Lots</p>
-                  <p className="font-semibold text-[var(--app-text)]">
-                    {previewData?.lots?.length || 0}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-sm text-[var(--app-text-muted)]">Currency</p>
-                  <p className="font-semibold text-[var(--app-text)]">
-                    {previewData?.currency || "CAD"}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-[1.25rem] border border-[var(--app-border)] bg-[rgba(148,163,184,0.08)] p-4">
-              <h4 className="font-semibold text-[var(--app-text)] mb-2">Next Steps</h4>
-              <ol className="list-decimal list-inside space-y-1 text-sm text-[var(--app-text-muted)]">
-                <li>Review the data</li>
-                <li>Make any necessary edits</li>
-                <li>Save and generate files using the updated data</li>
-              </ol>
-            </div>
-          </div>
+          {/* Lot photo viewer: a floating window that can be moved, resized,
+              minimized and maximized; Left/Right arrows step through photos. */}
+          {galleryLotImages !== null && (
+            <FloatingPhotoViewer
+              title={(() => {
+                const lotIndex = galleryLotImages.entries[0]?.lotIndex ?? 0;
+                return `Lot ${getLotDisplayNumber(lotsArray[lotIndex], lotIndex)}`;
+              })()}
+              entries={galleryLotImages.entries.map((entry) => ({
+                url: entry.url,
+                key: `${entry.globalIndex ?? "url"}-${entry.url}`,
+              }))}
+              index={galleryLotImages.currentIdx}
+              onIndexChange={(currentIdx) =>
+                setGalleryLotImages((prev) => (prev ? { ...prev, currentIdx } : null))
+              }
+              onClose={() => setGalleryLotImages(null)}
+              onRemove={(index) => {
+                const entry = galleryLotImages.entries[index];
+                if (entry) deleteLotImage(entry.lotIndex, entry);
+              }}
+              removeDisabled={editorLocked || workflowLocked}
+            />
+          )}
 
           {expandedLotTextEditor && (() => {
             const { lotIndex, field } = expandedLotTextEditor;

@@ -68,10 +68,7 @@ function previewWithLots(lots: Array<Record<string, unknown>>, imageCount: numbe
 }
 
 function statistics() {
-  const heading = screen.getByText(/Report Statistics/);
-  const box = heading.parentElement;
-  if (!box) throw new Error("Report Statistics has no container");
-  return within(box);
+  return within(screen.getByRole("region", { name: "Report figures" }));
 }
 
 async function renderPreview(response: ReturnType<typeof previewWithLots>) {
@@ -114,20 +111,16 @@ describe("Asset preview Report Statistics videos", () => {
       )
     );
     const stats = statistics();
-    const videoTile = screen.getByTestId("asset-preview-video-count");
-    expect(within(videoTile).getByText("Videos")).toBeInTheDocument();
-    expect(within(videoTile).getByText("2")).toBeInTheDocument();
+    expect(stats.getByText("Videos").nextElementSibling).toHaveTextContent("2");
 
     const labels = stats.getAllByText(/^(Total Lots|Images|Videos)$/).map((node) => node.textContent);
     expect(labels).toEqual(["Total Lots", "Images", "Videos"]);
-    expect(stats.getByText("Total Lots").previousElementSibling).toHaveTextContent("3");
-    expect(stats.getByText("Images").previousElementSibling).toHaveTextContent("7");
+    expect(stats.getByText("Total Lots").nextElementSibling).toHaveTextContent("3");
+    expect(stats.getByText("Images").nextElementSibling).toHaveTextContent("7");
   });
 
   it("shows 0 Videos when no lot has a video", async () => {
     await renderPreview(previewWithLots([{}, { video_urls: [] }], 4));
-    const videoTile = screen.getByTestId("asset-preview-video-count");
-    expect(within(videoTile).getByText("Videos")).toBeInTheDocument();
-    expect(within(videoTile).getByText("0")).toBeInTheDocument();
+    expect(statistics().getByText("Videos").nextElementSibling).toHaveTextContent("0");
   });
 });
