@@ -12,6 +12,7 @@ import RealEstateReport from "../models/realEstate.model.js";
 import ReportJob from "../models/reportJob.model.js";
 import ReportUploadSession from "../models/reportUploadSession.model.js";
 import User from "../models/user.model.js";
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import {
   ReportWorkflowStage,
   resolveReportGenerationState,
@@ -297,7 +298,8 @@ function assetLikePipeline(
     ],
   };
   return [
-    { $match: baseMatch(filters) },
+    // A report a Change report type replaced is the same work as its copy.
+    { $match: { ...baseMatch(filters), ...notReplacedByTypeChange() } },
     {
       $project: {
         user: 1,

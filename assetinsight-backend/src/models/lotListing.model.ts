@@ -193,6 +193,8 @@ export interface ILotListing extends Document {
   released_at?: Date | null;
   adminArchivedAt?: Date | null;
   adminArchivedBy?: mongoose.Schema.Types.ObjectId | null;
+  /** A claimed job moved between Asset and Lot Listing (utils/reportTypeChange.ts). */
+  report_type_change?: Record<string, any>;
   auctionsoft?: Record<string, any>;
   createdAt: Date;
   updatedAt: Date;
@@ -421,6 +423,9 @@ const LotListingSchema: Schema<ILotListing> = new Schema(
     released_at: { type: Date, default: null },
     adminArchivedAt: { type: Date, default: null },
     adminArchivedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    // Change report type (owner, 2026-12-09): which report this one replaced, or
+    // which replaced it. Written only by service/auctioneerReportTypeChangeService.ts.
+    report_type_change: { type: Schema.Types.Mixed, default: undefined },
     auctionsoft: { type: Schema.Types.Mixed, default: undefined },
   },
   { timestamps: true }

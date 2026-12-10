@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
+  ArrowLeftRight,
   Boxes,
   ChartNoAxesColumnIncreasing,
   ChevronDown,
@@ -196,6 +197,19 @@ function canCloseContractPart(delivery?: AuctioneerDeliverySummary) {
       delivery.contractId &&
       !delivery.contractClosedAt
   );
+}
+/*
+   Change report type (owner, 2026-12-09): a job claimed as the wrong type
+   (Asset report instead of Lot Listing, or the reverse) can be copied into the
+   other type until its user presses Send. Answers the type it would become,
+   or null when the change is not offered; the server checks again.
+*/
+function changeableReportTarget(delivery?: AuctioneerDeliverySummary): "asset" | "lotListing" | null {
+  if (!delivery?.reportId || !["not_ready", "ready"].includes(delivery.state)) return null;
+  const type = delivery.reportType ?? (delivery.reportModel === "LotListing" ? "lotListing" : delivery.reportModel === "AssetReport" ? "asset" : undefined);
+  if (type === "asset") return "lotListing";
+  if (type === "lotListing") return "asset";
+  return null;
 }
 function typeLabel(type?: string) {
   const normalized = String(type || "").toLowerCase();
@@ -561,6 +575,9 @@ export default function ReportsPage() {
     useState<AuctioneerDeliverySummary | null>(null);
   const [closingContractId, setClosingContractId] = useState<string | null>(null);
   const closeFlightRef = useRef<symbol | null>(null);
+  // Change report type (owner, 2026-12-09): one change at a time.
+  const [changingTypeWorkItemId, setChangingTypeWorkItemId] = useState<string | null>(null);
+  const changeTypeFlightRef = useRef(false);
   const deliveryRevisionRef = useRef(0);
   const deliverySessionRef = useRef<AuthSessionSnapshot | null>(null);
   const closeMountedRef = useRef(true);
@@ -718,6 +735,46 @@ export default function ReportsPage() {
   const handleManualRefresh = async () => {
     await loadReports({ successToast: true });
   };
+
+  /**
+   * Change report type (owner, 2026-12-09): a job's report made as the wrong
+   * type is copied into the other one, which opens at Preview. Allowed until
+   * Send to Auctioneer; the server checks that again.
+   */
+  async function handleChangeReportType(delivery: AuctioneerDeliverySummary) {
+    const target = changeableReportTarget(delivery);
+    const reportId = delivery.reportId;
+    if (!target || !reportId || changeTypeFlightRef.current) return;
+    const label = delivery.contractNo ? `contract ${delivery.contractNo}` : "this job";
+    const question = target === "lotListing"
+      ? `Change the Asset report for ${label} into a Lot Listing?\n\nIts lots, lot numbers, condition report, photos and videos are copied. The new Lot Listing opens at Preview: check it, then press Submit. The Asset report's valuation write-up is not copied, and the Asset report is set aside.`
+      : `Change the Lot Listing for ${label} into an Asset report?\n\nIts lots, lot numbers, condition report, photos and videos are copied. The new Asset report opens at Preview: fill in the appraisal details, then submit it for approval. It can be sent to Auctioneer once it is approved and released. The Lot Listing is set aside.`;
+    if (!confirm(question)) return;
+    const session = captureAuthSession();
+    const isCurrent = () => closeMountedRef.current && isAuthSessionCurrent(session);
+    changeTypeFlightRef.current = true;
+    setChangingTypeWorkItemId(delivery.workItemId);
+    try {
+      const result = await AuctioneerService.changeReportType(delivery.workItemId, reportId, target);
+      if (!isCurrent()) return;
+      toast.success(target === "lotListing"
+        ? "Changed to a Lot Listing. Check the preview, then press Submit."
+        : "Changed to an Asset report. Fill in the appraisal details, then submit it for approval.");
+      router.push(`/previews?reportId=${encodeURIComponent(result.reportId)}&reportType=${result.reportType}`);
+    } catch (changeError: any) {
+      if (!isCurrent()) return;
+      const serverMessage = changeError?.response?.data?.message;
+      toast.error(typeof serverMessage === "string" && serverMessage.trim()
+        ? serverMessage.trim()
+        : changeError instanceof Error && !changeError.name.includes("Axios") && !/network|status code|timeout/i.test(changeError.message)
+          ? changeError.message
+          : "The report type change could not be confirmed. Refresh Reports to check the report before trying again.");
+      void loadReports({ silent: true });
+    } finally {
+      changeTypeFlightRef.current = false;
+      if (closeMountedRef.current) setChangingTypeWorkItemId(null);
+    }
+  }
 
   async function handleCloseContractPart(delivery: AuctioneerDeliverySummary) {
     const contractId = delivery.contractId;
@@ -1799,6 +1856,30 @@ export default function ReportsPage() {
           >
             <Send className="size-3.5 shrink-0" />
             <span className="truncate">{deliveryLabel}</span>
+          </button>
+        ) : null}
+        {delivery && changeableReportTarget(delivery) ? (
+          <button
+            type="button"
+            aria-label={`${changeableReportTarget(delivery) === "lotListing" ? "Change to Lot Listing" : "Change to Asset report"}: ${previewTitle}`}
+            title="Picked the wrong report type when claiming? Copy this report into the other type. Allowed until you press Send."
+            // Amber so a wrong report type is easy to spot and fix before Send (owner, 2026-12-09).
+            className={`${REPORT_ACTION_CLASS_NAME} border-[var(--app-warning)] bg-[var(--app-warning-soft)] text-[var(--app-warning)] hover:bg-[var(--app-warning-border)]`}
+            onClick={() => void handleChangeReportType(delivery)}
+            disabled={Boolean(changingTypeWorkItemId)}
+          >
+            {changingTypeWorkItemId === delivery.workItemId ? (
+              <RefreshCw className="size-3.5 shrink-0 animate-spin" />
+            ) : (
+              <ArrowLeftRight className="size-3.5 shrink-0" />
+            )}
+            <span className="min-w-0 whitespace-normal">
+              {changingTypeWorkItemId === delivery.workItemId
+                ? "Changing…"
+                : changeableReportTarget(delivery) === "lotListing"
+                  ? "Change to Lot Listing"
+                  : "Change to Asset report"}
+            </span>
           </button>
         ) : null}
         {delivery && canCloseContractPart(delivery) ? (

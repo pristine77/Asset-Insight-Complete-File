@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import mongoose from "mongoose";
 import AssetReport from "../models/asset.model.js";
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import CrmLead, { CRM_LEAD_STATUSES, CRM_LOST_REASONS } from "../models/crmLead.model.js";
 import LotListing from "../models/lotListing.model.js";
 import User from "../models/user.model.js";
@@ -164,6 +165,8 @@ async function buildAssetFilter(
     status: "approved",
     ...RELEASED_REPORT_FILTER,
     ...await productionReportOwnerFilter(),
+    // A report a Change report type replaced (utils/reportTypeChange.ts).
+    ...notReplacedByTypeChange(),
   };
   const clauses: any[] = [];
   applyDateFilters(filter, req);
@@ -205,6 +208,8 @@ async function buildLotListingFilter(
     status: "approved",
     ...RELEASED_REPORT_FILTER,
     ...await productionReportOwnerFilter(),
+    // A report a Change report type replaced (utils/reportTypeChange.ts).
+    ...notReplacedByTypeChange(),
   };
   const clauses: any[] = [];
   applyDateFilters(filter, req);

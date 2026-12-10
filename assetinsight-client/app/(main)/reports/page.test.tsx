@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   getLotListings: vi.fn(),
   getDeliveries: vi.fn(),
   closeContractPart: vi.fn(),
+  changeReportType: vi.fn(),
   deleteReport: vi.fn(),
   downloadReport: vi.fn(),
   downloadCr: vi.fn(),
@@ -100,6 +101,7 @@ vi.mock("@/services/auctioneer", () => ({
   default: {
     getDeliveries: mocks.getDeliveries,
     closeContractPart: mocks.closeContractPart,
+    changeReportType: mocks.changeReportType,
   },
 }));
 
@@ -222,6 +224,7 @@ describe("My Reports thumbnails", () => {
     mocks.getLotListings.mockReset().mockResolvedValue({ data: [] });
     mocks.getDeliveries.mockReset().mockResolvedValue([]);
     mocks.closeContractPart.mockReset();
+    mocks.changeReportType.mockReset();
     mocks.downloadReport.mockReset();
     mocks.downloadCr.mockReset();
     mocks.downloadCrDocx.mockReset();
@@ -460,6 +463,85 @@ describe("My Reports thumbnails", () => {
     expect(mocks.routerPush).toHaveBeenLastCalledWith(
       "/proposal-valuations/asset-thumbnail"
     );
+  });
+
+  describe("Change report type", () => {
+    const unsentAssetJob = {
+      workItemId: "work-change-1",
+      reportId: "asset-thumbnail",
+      reportModel: "AssetReport",
+      reportType: "asset",
+      contractNo: "CV-THUMB-100",
+      state: "ready",
+      canSend: true,
+    };
+
+    async function reportRow() {
+      const table = await screen.findByRole("table", { name: "Generated reports" });
+      return within(table).getByRole("row", { name: /CV-THUMB-100/i });
+    }
+
+    it("changes an unsent Asset job to a Lot Listing after confirmation and opens its preview", async () => {
+      mocks.getDeliveries.mockResolvedValue([unsentAssetJob]);
+      mocks.changeReportType.mockResolvedValue({
+        workItemId: "work-change-1", reportId: "listing-new", reportType: "lotListing", previousReportId: "asset-thumbnail",
+      });
+      const confirm = vi.fn(() => true);
+      vi.stubGlobal("confirm", confirm);
+      render(<ReportsPage />);
+
+      const row = await reportRow();
+      fireEvent.click(await within(row).findByRole("button", { name: /Change to Lot Listing/i }));
+
+      await waitFor(() => expect(mocks.changeReportType).toHaveBeenCalledWith("work-change-1", "asset-thumbnail", "lotListing"));
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Change the Asset report for contract CV-THUMB-100 into a Lot Listing?"));
+      await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/previews?reportId=listing-new&reportType=lotListing"));
+      expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Changed to a Lot Listing"));
+    });
+
+    it("offers Change to Asset report on an unsent Lot Listing job", async () => {
+      mocks.getDeliveries.mockResolvedValue([{ ...unsentAssetJob, reportModel: "LotListing", reportType: "lotListing", state: "not_ready" }]);
+      render(<ReportsPage />);
+
+      const row = await reportRow();
+      expect(await within(row).findByRole("button", { name: /Change to Asset report/i })).toBeInTheDocument();
+    });
+
+    it("changes nothing when the user does not confirm", async () => {
+      mocks.getDeliveries.mockResolvedValue([unsentAssetJob]);
+      vi.stubGlobal("confirm", vi.fn(() => false));
+      render(<ReportsPage />);
+
+      const row = await reportRow();
+      fireEvent.click(await within(row).findByRole("button", { name: /Change to Lot Listing/i }));
+
+      expect(mocks.changeReportType).not.toHaveBeenCalled();
+      expect(mocks.routerPush).not.toHaveBeenCalled();
+    });
+
+    it("shows the server's reason when the change is refused", async () => {
+      mocks.getDeliveries.mockResolvedValue([unsentAssetJob]);
+      mocks.changeReportType.mockRejectedValue({
+        response: { data: { message: "The report type can't be changed because Send to Auctioneer was already pressed." } },
+      });
+      vi.stubGlobal("confirm", vi.fn(() => true));
+      render(<ReportsPage />);
+
+      const row = await reportRow();
+      fireEvent.click(await within(row).findByRole("button", { name: /Change to Lot Listing/i }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The report type can't be changed because Send to Auctioneer was already pressed."));
+      expect(mocks.routerPush).not.toHaveBeenCalled();
+    });
+
+    it.each(["queued", "sending", "failed", "needs_reconciliation"])("is not offered once a job is %s", async (state) => {
+      mocks.getDeliveries.mockResolvedValue([{ ...unsentAssetJob, state }]);
+      render(<ReportsPage />);
+
+      const row = await reportRow();
+      await waitFor(() => expect(within(row).getByRole("button", { name: /(Retry delivery|Resolve|Sending|Queued|Send)/i })).toBeInTheDocument());
+      expect(within(row).queryByRole("button", { name: /Change to/i })).not.toBeInTheDocument();
+    });
   });
 
   it("keeps report files aligned and exposes every row action without an overflow menu", async () => {

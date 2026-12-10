@@ -1,3 +1,4 @@
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import mongoose from "mongoose";
 import AssetReport from "../models/asset.model.js";
 import LotListing from "../models/lotListing.model.js";
@@ -117,6 +118,8 @@ export async function findContractLotConflicts(input: {
     ...reportIdFilter,
     ...sourceDraftFilter,
     is_draft_preview: { $ne: true },
+    // Its lots now live in the report that replaced it (Change report type).
+    ...notReplacedByTypeChange(),
     $or: [
       { contract_key: contractKey },
       ...(legacyContract ? [{ contract_no: legacyContract }] : []),
@@ -126,6 +129,7 @@ export async function findContractLotConflicts(input: {
     ...reportIdFilter,
     ...sourceDraftFilter,
     is_draft_preview: { $ne: true },
+    ...notReplacedByTypeChange(),
     $or: [
       { contract_key: contractKey },
       ...(legacyContract ? [{ contract_no: legacyContract }] : []),

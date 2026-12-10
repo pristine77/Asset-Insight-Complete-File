@@ -25,6 +25,7 @@ import {
 import { TransferError } from "../service/reportTransferService.js";
 import { getAuctioneerCapturePermission, reopenAuctioneerContractPart } from "../service/auctioneerContractReopenService.js";
 import { retrySalvageAppraisalReturn } from "../service/auctioneerSalvageAppraisalService.js";
+import { changeAuctioneerReportType } from "../service/auctioneerReportTypeChangeService.js";
 
 /**
  * HTTP adapter for the Auctioneer 2.0 integration workflow.
@@ -192,6 +193,24 @@ export async function markAuctioneerProposalItemsNotFoundController(req: AuthReq
 export async function deleteAuctioneerClaim(req: AuthRequest, res: Response) {
   try {
     const data = await releaseAuctioneerClaim(req.params.id, requireUserId(req));
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendIntegrationError(res, error);
+  }
+}
+
+/**
+ * Change report type (owner, 2026-12-09): the job's report becomes the other
+ * type (Asset report or Lot Listing) until its user presses Send.
+ */
+export async function changeAuctioneerReportTypeController(req: AuthRequest, res: Response) {
+  try {
+    const data = await changeAuctioneerReportType({
+      workItemId: String(req.params.id),
+      userId: requireUserId(req),
+      reportType: req.body?.reportType,
+      reportId: req.body?.reportId,
+    });
     return res.json({ success: true, data });
   } catch (error) {
     return sendIntegrationError(res, error);

@@ -771,3 +771,34 @@ describe("AuctioneerService send waiting to try again", () => {
     expect(plain.retryReason).toBeUndefined();
   });
 });
+
+describe("Change report type", () => {
+  beforeEach(() => {
+    vi.mocked(API.post).mockReset();
+  });
+
+  it("asks the server to change the job's report and answers with the new report", async () => {
+    vi.mocked(API.post).mockResolvedValueOnce({ data: { success: true, data: {
+      workItemId: "work-1", reportType: "lotListing", reportId: "listing-new", previousReportType: "asset",
+      previousReportId: "asset-old", alreadyChanged: false,
+    } } } as any);
+
+    const result = await AuctioneerService.changeReportType("work-1", "asset-old", "lotListing");
+
+    expect(API.post).toHaveBeenCalledWith("/auctioneer/work-items/work-1/report-type",
+      { reportType: "lotListing", reportId: "asset-old" }, { timeout: 60_000 });
+    expect(result).toEqual({ workItemId: "work-1", reportId: "listing-new", reportType: "lotListing", previousReportId: "asset-old" });
+  });
+
+  it.each([
+    ["no success flag", { data: { workItemId: "work-1", reportType: "lotListing", reportId: "listing-new", previousReportId: "asset-old" } }],
+    ["another type", { success: true, data: { workItemId: "work-1", reportType: "asset", reportId: "listing-new", previousReportId: "asset-old" } }],
+    ["no new report", { success: true, data: { workItemId: "work-1", reportType: "lotListing", previousReportId: "asset-old" } }],
+    ["another job", { success: true, data: { workItemId: "work-2", reportType: "lotListing", reportId: "listing-new", previousReportId: "asset-old" } }],
+  ])("refuses an answer with %s", async (_label, body) => {
+    vi.mocked(API.post).mockResolvedValueOnce({ data: body } as any);
+
+    await expect(AuctioneerService.changeReportType("work-1", "asset-old", "lotListing"))
+      .rejects.toThrow("The report type change was not confirmed.");
+  });
+});

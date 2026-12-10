@@ -1,3 +1,4 @@
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import { assertSavedReportCurrency, previewWithReportCurrency } from "../utils/reportCurrencyLock.js";
 import { resolvePhotoWatermark } from "../utils/photoWatermarkPolicy.js";
 import { optionalCaptureId } from "../service/captureInventoryService.js";
@@ -1514,6 +1515,8 @@ export const getLotListings = async (req: AuthRequest, res: Response) => {
     const listings = await LotListing.find({
       user: req.userId as any,
       is_draft_preview: { $ne: true },
+      // A report a Change report type set aside (utils/reportTypeChange.ts).
+      ...notReplacedByTypeChange(),
     }).sort({
       createdAt: -1,
     }).lean();

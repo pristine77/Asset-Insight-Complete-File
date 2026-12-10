@@ -5,6 +5,7 @@ import {
   continueAuctioneerWork,
   continueQueuedAuctioneerWork,
   deleteAuctioneerClaim,
+  changeAuctioneerReportTypeController,
   getAuctioneerDeliveries,
   getAuctioneerDelivery,
   getAuctioneerIncoming,
@@ -70,6 +71,8 @@ router.get("/work-items/:id/setup", getAuctioneerSetup);
 router.post("/work-items/:id/continue", continueAuctioneerWork);
 router.post("/work-items/:id/continue-upload", continueQueuedAuctioneerWork);
 router.delete("/work-items/:id/claim", deleteAuctioneerClaim);
+// Change report type (owner, 2026-12-09): Asset report <-> Lot Listing until Send.
+router.post("/work-items/:id/report-type", changeAuctioneerReportTypeController);
 // A Proposal list's items the user could not find go back as not found (owner 2026-10-28).
 router.post("/work-items/:id/proposal-items/not-found", markAuctioneerProposalItemsNotFoundController);
 // An Appraisal's approved and released report PDF, sent to Auctioneer by its user

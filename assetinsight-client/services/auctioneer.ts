@@ -1187,6 +1187,30 @@ export const AuctioneerService = {
   },
 
   /**
+   * Change report type (owner, 2026-12-09): the job's report is copied into
+   * the other type, which opens at Preview, and the job moves to it. Allowed
+   * until Send to Auctioneer; the server refuses it after that.
+   */
+  async changeReportType(
+    workItemId: string,
+    reportId: string,
+    reportType: "asset" | "lotListing"
+  ): Promise<{ workItemId: string; reportId: string; reportType: "asset" | "lotListing"; previousReportId: string }> {
+    const response = await API.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/report-type`,
+      { reportType, reportId },
+      { timeout: 60_000 }
+    );
+    const raw = asRecord(unwrap(response.data));
+    if (asRecord(response.data).success !== true || raw.workItemId !== workItemId ||
+      raw.reportType !== reportType || typeof raw.reportId !== "string" || !raw.reportId ||
+      raw.previousReportId !== reportId) {
+      throw new Error("The report type change was not confirmed. Refresh Reports to check the report before trying again.");
+    }
+    return { workItemId, reportId: raw.reportId, reportType, previousReportId: reportId };
+  },
+
+  /**
    * Sends an Appraisal's approved and released report PDF to Auctioneer: the
    * user's Send (owner 2026-12-05), and Retry after a failure (2026-12-03).
    * Auctioneer files the same PDF once, so repeating it is harmless; the

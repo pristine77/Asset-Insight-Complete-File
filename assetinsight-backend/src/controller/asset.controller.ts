@@ -1,3 +1,4 @@
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 import { assertSavedReportCurrency, previewWithReportCurrency } from "../utils/reportCurrencyLock.js";
 import { resolvePhotoWatermark } from "../utils/photoWatermarkPolicy.js";
 import { productionReportOwnerFilter } from "../service/reviewReportPolicy.js";
@@ -1399,6 +1400,8 @@ export const getAssetReports = async (req: AuthRequest, res: Response) => {
     const reportsQuery = AssetReport.find({
       user: req.userId as any,
       is_draft_preview: { $ne: true },
+      // A report a Change report type set aside (utils/reportTypeChange.ts).
+      ...notReplacedByTypeChange(),
     }).sort({
       createdAt: -1,
     });

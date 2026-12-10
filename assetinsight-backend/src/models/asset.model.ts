@@ -261,6 +261,8 @@ export interface IAssetReport extends Document {
   decline_reason?: string;
   adminArchivedAt?: Date | null;
   adminArchivedBy?: mongoose.Schema.Types.ObjectId | null;
+  /** A claimed job moved between Asset and Lot Listing (utils/reportTypeChange.ts). */
+  report_type_change?: Record<string, any>;
   // Added metadata fields
   client_name?: string;
   effective_date?: Date;
@@ -585,6 +587,9 @@ const AssetReportSchema: Schema<IAssetReport> = new Schema(
     decline_reason: { type: String },
     adminArchivedAt: { type: Date, default: null },
     adminArchivedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    // Change report type (owner, 2026-12-09): which report this one replaced, or
+    // which replaced it. Written only by service/auctioneerReportTypeChangeService.ts.
+    report_type_change: { type: Schema.Types.Mixed, default: undefined },
     // New optional report-level fields
     client_name: { type: String },
     effective_date: { type: Date },
