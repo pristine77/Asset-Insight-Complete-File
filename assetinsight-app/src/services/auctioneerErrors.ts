@@ -84,3 +84,54 @@ export function auctioneerErrorMessage(error: unknown, fallback: string): string
   }
   return fallback;
 }
+
+/**
+ * The production gateway (nginx client_max_body_size, checked 2026-12-09)
+ * stops one request over 32 MB before it reaches the server, with no readable
+ * answer. The server itself accepts arrival sends up to 120 MB.
+ */
+export const ARRIVAL_SEND_GATEWAY_LIMIT_BYTES = 32 * 1024 * 1024;
+
+const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+const NO_MESSAGE = '\u0000';
+
+/**
+ * Arrival photos (owner, 2026-12-09): say what went wrong, not only that it
+ * did. The server's own reason first; then too large, timed out, connection
+ * lost, or the error number.
+ */
+export function arrivalPhotoSendErrorMessage(
+  error: unknown,
+  selection: { count: number; bytes?: number }
+): string {
+  const kept = 'Your photos are kept on this device.';
+  const known = auctioneerErrorMessage(error, NO_MESSAGE);
+  if (known !== NO_MESSAGE) return known;
+  const value = (error ?? {}) as {
+    isAxiosError?: unknown;
+    request?: unknown;
+    response?: { status?: unknown };
+    code?: unknown;
+    message?: unknown;
+  };
+  const transport = value.isAxiosError === true || value.request != null || value.response != null;
+  const status = typeof value.response?.status === 'number' ? value.response.status : undefined;
+  const message = typeof value.message === 'string' ? value.message : '';
+  const photos = `${selection.count} photo${selection.count === 1 ? '' : 's'}`;
+  const tooBig = typeof selection.bytes === 'number' && selection.bytes > ARRIVAL_SEND_GATEWAY_LIMIT_BYTES;
+  if (transport && (status === 413 || (status === undefined && tooBig))) {
+    return `${tooBig
+      ? `These ${photos} are ${megabytes(selection.bytes as number)} together, more than the server accepts in one send (${megabytes(ARRIVAL_SEND_GATEWAY_LIMIT_BYTES)}).`
+      : `These ${photos} are too large to send together.`} They were not sent. Retake them with the in-app Camera, whose photos are much smaller, or send fewer photos: each arrival request takes one set of photos. ${kept}`;
+  }
+  if (transport && status === undefined && (value.code === 'ETIMEDOUT' || /timeout|timed out/i.test(message))) {
+    return `Sending took longer than 10 minutes and was stopped, so the photos are not confirmed. Check the lot in Incoming: if the photos are not there, send again on a stronger connection. ${kept}`;
+  }
+  if (transport && status === undefined) {
+    return `The connection was lost while sending, so the photos are not confirmed. Check the lot in Incoming: if the photos are not there, send again on a stronger Wi-Fi or mobile data connection. ${kept}`;
+  }
+  if (status !== undefined) {
+    return `The server did not confirm the photos (error ${status}). Check the lot in Incoming before sending again: the photos may have arrived. ${kept}`;
+  }
+  return `${kept} Check the lot in Incoming before sending again; the previous upload may have arrived.`;
+}

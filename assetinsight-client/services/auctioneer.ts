@@ -1032,6 +1032,7 @@ export const AuctioneerService = {
     return payload as CompletedArrivalPhotoRequest[];
   },
 
+  /** See arrivalPhotoSendErrorMessage, exported below the service. */
   async sendArrivalPhotos(
     requestId: string,
     files: File[],
@@ -1309,3 +1310,50 @@ export const AuctioneerService = {
 };
 
 export default AuctioneerService;
+
+/**
+ * The production gateway (nginx client_max_body_size, checked 2026-12-09)
+ * stops one request over 32 MB before it reaches the server. Its refusal has no
+ * CORS headers, so the browser reports only "Network Error". The server itself
+ * accepts arrival sends up to 120 MB.
+ */
+export const ARRIVAL_SEND_GATEWAY_LIMIT_BYTES = 32 * 1024 * 1024;
+
+const arrivalMegabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+
+/**
+ * Arrival photos (owner, 2026-12-09): say what went wrong, not only that it
+ * did. The server's own reason first; then too large, timed out, connection
+ * lost, or the error number.
+ */
+export function arrivalPhotoSendErrorMessage(error: unknown, files: { size: number }[]): string {
+  const kept = "Your photos are still here.";
+  const value = asRecord(error);
+  const response = asRecord(value.response);
+  const body = asRecord(response.data);
+  const serverMessage = typeof body.message === "string" ? body.message.trim() : "";
+  if (serverMessage && serverMessage.length < 1000 && !/<!doctype|<html/i.test(serverMessage)) return serverMessage;
+  const transport = value.isAxiosError === true || value.request != null || value.response != null;
+  const message = typeof value.message === "string" ? value.message : "";
+  if (!transport) {
+    return error instanceof Error && message.trim()
+      ? message.trim()
+      : `The arrival photos could not be confirmed. ${kept} Check the request in Incoming before retrying.`;
+  }
+  const status = typeof response.status === "number" ? response.status : undefined;
+  const bytes = files.reduce((sum, file) => sum + (Number.isFinite(file.size) ? file.size : 0), 0);
+  const tooBig = bytes > ARRIVAL_SEND_GATEWAY_LIMIT_BYTES;
+  const photos = `${files.length} photo${files.length === 1 ? "" : "s"}`;
+  if (status === 413 || (status === undefined && tooBig)) {
+    return `${tooBig
+      ? `These ${photos} are ${arrivalMegabytes(bytes)} together, more than the server accepts in one send (${arrivalMegabytes(ARRIVAL_SEND_GATEWAY_LIMIT_BYTES)}).`
+      : `These ${photos} are too large to send together.`} They were not sent. Use smaller copies of the photos, or fewer photos: each arrival request takes one set of photos. ${kept}`;
+  }
+  if (status === undefined && (value.code === "ETIMEDOUT" || /timeout|timed out/i.test(message))) {
+    return `Sending took longer than 10 minutes and was stopped, so the photos are not confirmed. Check the request in Incoming: if the photos are not there, send again on a stronger connection. ${kept}`;
+  }
+  if (status === undefined) {
+    return `The connection was lost while sending, so the photos are not confirmed. Check the request in Incoming: if the photos are not there, send again on a stronger connection. ${kept}`;
+  }
+  return `The server did not confirm the photos (error ${status}). Check the request in Incoming before sending again: the photos may have arrived. ${kept}`;
+}

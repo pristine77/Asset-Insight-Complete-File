@@ -42,7 +42,7 @@ import { currencyForReportLocation, normalizeReportCurrency } from "@/lib/report
 import { countWithNoun } from "@/lib/mediaCounts";
 import { useAuthContext } from "@/context/AuthContext";
 import { createLotListing } from "@/services/lotListing";
-import AuctioneerService, { type ArrivalPhotoRequest } from "@/services/auctioneer";
+import AuctioneerService, { arrivalPhotoSendErrorMessage, type ArrivalPhotoRequest } from "@/services/auctioneer";
 import { invalidateArrivalPhotoLists } from "@/services/arrivalPhotoCache";
 import { backgroundUploads } from "@/services/backgroundUploadManager";
 import { browserStorageUnavailable } from "@/services/uploadResumeStore";
@@ -1758,12 +1758,9 @@ export default function LotListingForm({
       router.push("/incoming?tab=arrival&view=completed");
     } catch (sendError) {
       if (!current()) return;
-      // The server's own words (e.g. "This request was cancelled…") first.
-      const serverMessage = (sendError as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
-      const message =
-        typeof serverMessage === "string" && serverMessage.trim()
-          ? serverMessage
-          : sendError instanceof Error ? sendError.message : "The arrival photos could not be confirmed. Your photos are still here. Check the request before retrying.";
+      // The server's own words (e.g. "This request was cancelled…") first, then
+      // what went wrong: too large, timed out, connection lost (owner, 2026-12-09).
+      const message = arrivalPhotoSendErrorMessage(sendError, files);
       setError(message);
       toast.error(message);
     } finally {

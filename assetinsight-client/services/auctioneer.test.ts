@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import API from "@/lib/api";
-import { AuctioneerService, auctioneerReopenErrorMessage } from "./auctioneer";
+import { AuctioneerService, arrivalPhotoSendErrorMessage, auctioneerReopenErrorMessage } from "./auctioneer";
 
 vi.mock("@/lib/api", () => ({
   default: {
@@ -800,5 +800,38 @@ describe("Change report type", () => {
 
     await expect(AuctioneerService.changeReportType("work-1", "asset-old", "lotListing"))
       .rejects.toThrow("The report type change was not confirmed.");
+  });
+});
+
+describe("arrivalPhotoSendErrorMessage", () => {
+  const MB = 1024 * 1024;
+  const photos = (count: number, each: number) => Array.from({ length: count }, () => ({ size: each }));
+
+  it("keeps the server's own reason", () => {
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 409, data: { message: "This request was cancelled." } } }, photos(3, MB)))
+      .toBe("This request was cancelled.");
+  });
+
+  it("says the photos are too large, with their size, when the browser reports only a network error", () => {
+    // The gateway's 413 has no CORS headers, so the browser sees no response (Erick, 2026-12-09).
+    const message = arrivalPhotoSendErrorMessage({ isAxiosError: true, request: {}, message: "Network Error" }, photos(9, 4.5 * MB));
+    expect(message).toContain("These 9 photos are 41 MB together, more than the server accepts in one send (32 MB).");
+    expect(message).toContain("Your photos are still here.");
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 413, data: "<html></html>" } }, photos(2, MB)))
+      .toContain("These 2 photos are too large to send together.");
+  });
+
+  it("says the connection was lost, or the send timed out, for a small selection", () => {
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, request: {}, message: "Network Error" }, photos(9, 200_000)))
+      .toContain("The connection was lost while sending");
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, request: {}, code: "ECONNABORTED", message: "timeout of 600000ms exceeded" }, photos(9, 200_000)))
+      .toContain("Sending took longer than 10 minutes");
+  });
+
+  it("gives the error number for any other unreadable answer, and keeps the app's own errors", () => {
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 502, data: "<html></html>" } }, photos(1, MB)))
+      .toContain("The server did not confirm the photos (error 502).");
+    expect(arrivalPhotoSendErrorMessage(new Error("Auctioneer did not confirm all the photos."), photos(9, 5 * MB)))
+      .toBe("Auctioneer did not confirm all the photos.");
   });
 });

@@ -69,7 +69,8 @@ import AuctioneerFormBoundary, { type AuctioneerFormControl } from './Auctioneer
 import AuctioneerFormHeader from './AuctioneerFormHeader';
 import { confirmCloseLotting } from './confirmCloseLotting';
 import auctioneerService, { type ArrivalPhotoRequest, type AuctioneerWorkItemSetup } from '../../services/auctioneerService';
-import { auctioneerErrorMessage, auctioneerLotReassigned } from '../../services/auctioneerErrors';
+import { arrivalPhotoSendErrorMessage, auctioneerLotReassigned } from '../../services/auctioneerErrors';
+import { totalFileBytes } from '../../utils/fileBytes';
 import { closeFormForReassignedLot } from './reassignedLotSubmit';
 import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
@@ -1097,9 +1098,12 @@ const LotListingFormSheet = ({
       );
     } catch (error) {
       if (!isCurrent()) return;
+      // Say what went wrong: too large, timed out, connection lost (owner, 2026-12-09).
+      const bytes = await totalFileBytes(photos.map((photo) => photo.uri));
+      if (!isCurrent()) return;
       Alert.alert(
         'Arrival photos not confirmed',
-        auctioneerErrorMessage(error, 'Your photos are kept on this device. Check the lot in Incoming before sending again; the previous upload may have arrived.')
+        arrivalPhotoSendErrorMessage(error, { count: photos.length, bytes })
       );
     } finally {
       if (isCurrent()) {

@@ -1,4 +1,5 @@
 import {
+  arrivalPhotoSendErrorMessage,
   auctioneerErrorMessage,
   auctioneerLotReassigned,
   auctioneerReopenErrorMessage,
@@ -98,5 +99,50 @@ describe('auctioneerLotReassigned', () => {
     { response: { status: 409, data: { code: 'DRAFT_ALREADY_PROMOTED' } } },
   ])('is null for any other error %#', (error) => {
     expect(auctioneerLotReassigned(error)).toBeNull();
+  });
+});
+
+describe('arrivalPhotoSendErrorMessage', () => {
+  const MB = 1024 * 1024;
+  const network = (extra: Record<string, unknown> = {}) => ({ isAxiosError: true, request: {}, message: 'Network Error', ...extra });
+
+  it("keeps the server's own reason", () => {
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 413, data: {
+      message: 'Send up to 60 photos, below 20 MB each and 120 MB total. Keep the photos and retry with a smaller selection.',
+    } } }, { count: 9, bytes: 40 * MB })).toBe('Send up to 60 photos, below 20 MB each and 120 MB total. Keep the photos and retry with a smaller selection.');
+  });
+
+  it('says the photos are too large, with their size, when the gateway refuses them', () => {
+    const message = arrivalPhotoSendErrorMessage(
+      { isAxiosError: true, message: 'Request failed with status code 413', response: { status: 413, data: '<html>413 Request Entity Too Large</html>' } },
+      { count: 9, bytes: 41 * MB }
+    );
+    expect(message).toContain('These 9 photos are 41 MB together, more than the server accepts in one send (32 MB).');
+    expect(message).toContain('Retake them with the in-app Camera');
+    expect(message).toContain('Your photos are kept on this device.');
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 413, data: '' } }, { count: 2 }))
+      .toContain('These 2 photos are too large to send together.');
+  });
+
+  it('calls a dropped send of a too-large selection too large', () => {
+    expect(arrivalPhotoSendErrorMessage(network(), { count: 9, bytes: 45 * MB }))
+      .toContain('These 9 photos are 45 MB together');
+  });
+
+  it('says the connection was lost, or the send timed out, for a small selection', () => {
+    expect(arrivalPhotoSendErrorMessage(network(), { count: 9, bytes: 2 * MB }))
+      .toContain('The connection was lost while sending');
+    expect(arrivalPhotoSendErrorMessage(network({ code: 'ECONNABORTED', message: 'timeout of 600000ms exceeded' }), { count: 9, bytes: 2 * MB }))
+      .toContain('Sending took longer than 10 minutes');
+  });
+
+  it('gives the error number for any other unreadable server answer', () => {
+    expect(arrivalPhotoSendErrorMessage({ isAxiosError: true, response: { status: 520, data: '<html></html>' } }, { count: 3, bytes: MB }))
+      .toContain('The server did not confirm the photos (error 520).');
+  });
+
+  it("keeps the app's own errors as they are", () => {
+    expect(arrivalPhotoSendErrorMessage(new Error('Auctioneer did not confirm all arrival photos. Your local photos are kept. Check Incoming before sending again.'), { count: 9, bytes: 45 * MB }))
+      .toBe('Auctioneer did not confirm all arrival photos. Your local photos are kept. Check Incoming before sending again.');
   });
 });

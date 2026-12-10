@@ -47,6 +47,7 @@ const answerCloseLottingYes = (title?: string, _message?: string, buttons?: Arra
 jest.setTimeout(20_000);
 
 let mockOwner: string | null = 'owner';
+jest.mock('../../utils/fileBytes', () => ({ totalFileBytes: jest.fn(async () => undefined) }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => require('node:crypto').randomUUID() }));
 jest.mock('@react-native-community/netinfo', () => ({ __esModule: true, default: { fetch: jest.fn(async () => ({ isConnected: true, isInternetReachable: true })) } }));
 jest.mock('../../services/offlineCaptureStore', () => ({ __esModule: true, default: { getOwnerId: () => mockOwner, getDraft: jest.fn(), setSubmissionState: jest.fn(async () => undefined), recordDraftOpened: jest.fn(async () => undefined) } }));
@@ -683,6 +684,21 @@ describe('Arrival Photos Submit', () => {
     await act(async () => { refuse(new Error('Send refused')); });
     await pressed;
     expect(screen.getByTestId('mock-picker-disabled').props.children).toBe('false');
+    expect(screen.getByTestId('mock-photo-count').props.children).toBe(2);
+    expect(AutoSaveService.removeDraftRecordOnly).not.toHaveBeenCalled();
+  });
+
+  it('says the arrival photos are too large, with their size, when the gateway refuses them', async () => {
+    const { totalFileBytes } = jest.requireMock('../../utils/fileBytes');
+    jest.mocked(totalFileBytes).mockResolvedValueOnce(41 * 1024 * 1024);
+    jest.mocked(auctioneerService.sendArrivalPhotos).mockRejectedValueOnce({
+      isAxiosError: true, message: 'Request failed with status code 413', response: { status: 413, data: '<html>413</html>' },
+    });
+    await mountArrival();
+    jest.mocked(Alert.alert).mockClear();
+    await fireEvent.press(screen.getByRole('button', { name: 'Send arrival photos' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Arrival photos not confirmed',
+      expect.stringContaining('are 41 MB together, more than the server accepts in one send (32 MB).')));
     expect(screen.getByTestId('mock-photo-count').props.children).toBe(2);
     expect(AutoSaveService.removeDraftRecordOnly).not.toHaveBeenCalled();
   });
