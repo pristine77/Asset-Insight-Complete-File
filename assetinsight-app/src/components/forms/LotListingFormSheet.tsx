@@ -45,6 +45,7 @@ import { useUploadAutoResume } from './useUploadAutoResume';
 import { canResumeDraftSnapshot, uploadResumeDraftKey } from '../../services/uploadResumeDraft';
 import UploadWaitingForSignal from './UploadWaitingForSignal';
 import { needsExplicitUploadResume, setDraftCaptureMode } from '../../services/offlineDraftPolicy';
+import { confirmLeaveOffline } from './leaveOfflineCapture';
 import CameraScreen from '../camera/NativeAuctionCameraScreen';
 import { MixedLot, createNewLot } from '../camera/types';
 import LotManager from './LotManager';
@@ -59,7 +60,7 @@ import type { DirectUploadProgress } from '../../services/directR2UploadService'
 import { getPhotoUploadUri, normalizePhotoFile } from '../../utils/photoFileUtils';
 import { DEFAULT_IMAGE_WATERMARK, restoreImageWatermarkPreference } from '../../utils/watermarkPreference';
 import { getHiddenCurrentLocation, normalizeHiddenLocation } from '../../utils/mobileLocation';
-import { countSavedLotVideos, videoCountLabel } from '../../utils/videoCounts';
+import { countFormLotVideos, countSavedLotVideos, videoCountLabel } from '../../utils/videoCounts';
 import type {
   AuctionManagementDestination,
   AuctionManagementServiceItem,
@@ -212,10 +213,36 @@ const LotListingFormSheet = ({
   const [localSavedAt, setLocalSavedAt] = useState<string>();
   const [localSaveError, setLocalSaveError] = useState<string>();
   const [uploadPaused, setUploadPaused] = useState(false);
+  // Set by an explicit switch from Offline to Online and sent with the next save:
+  // the only save allowed to clear this draft's Offline mark, so its photos back up.
+  const switchToOnlineRef = useRef<object | null>(null);
   const changeCaptureMode = (mode: 'online' | 'offline') => {
-    setDraftCaptureMode(currentDraftId || draftIdentityRef.current, mode);
-    if (mode === 'offline') setManualSubmissionRequired(true);
-    setCaptureMode(mode);
+    const id = currentDraftId || draftIdentityRef.current;
+    if (mode === 'offline') {
+      switchToOnlineRef.current = null;
+      setDraftCaptureMode(id, mode);
+      setManualSubmissionRequired(true);
+      setCaptureMode(mode);
+      return;
+    }
+    if (captureMode !== 'offline' && !manualSubmissionRequired) return;
+    if (arrivalPhotosRef.current) {
+      setDraftCaptureMode(id, mode);
+      setCaptureMode(mode);
+      return;
+    }
+    confirmLeaveOffline({
+      contractNo,
+      photos: lots.reduce((sum, lot) => sum + lot.files.length + (lot.extraFiles?.length || 0), 0),
+      videos: countFormLotVideos(lots),
+      savedOffline: reviewingSavedDraft,
+      onConfirm: () => {
+        switchToOnlineRef.current = {};
+        setDraftCaptureMode(id, 'online');
+        setManualSubmissionRequired(false);
+        setCaptureMode('online');
+      },
+    });
   };
   const submissionIdRef = useRef<string | null>(auctioneer?.clientSubmissionId || null);
   const supersedesSubmissionIdRef = useRef<string | undefined>(undefined);
@@ -543,6 +570,7 @@ const LotListingFormSheet = ({
       if (data.formData.auctionsoftSnapshot) setRecoveredAuctionTask(data.formData.auctionsoftSnapshot as AuctionManagementTaskPayload);
       if (data.formData.auctionServiceSelections) setAuctionServiceSelections(data.formData.auctionServiceSelections as Record<number, string[]>);
       if (typeof data.formData.auctionCloseContract === 'boolean') setAuctionCloseContract(data.formData.auctionCloseContract);
+      switchToOnlineRef.current = null;
       setCaptureMode(((data as any).captureMode || data.formData.captureMode) === 'offline' ? 'offline' : 'online');
       setManualSubmissionRequired(Boolean((data as any).manualSubmissionRequired || data.formData.manualSubmissionRequired || (data as any).captureMode === 'offline' || data.formData.captureMode === 'offline'));
       setUploadPaused(needsExplicitUploadResume((data as any).submissionState));
@@ -742,8 +770,10 @@ const LotListingFormSheet = ({
     if (!hasValidAuctioneerLotStructure(auctioneer, lotsSnapshot)) throw new Error('Schedule A lots cannot be added, removed, reordered or regrouped.');
     if (!arrivalPhotosRef.current && captureMode !== 'offline' && (!hasDraftableWork(lotsSnapshot) || !contractNo.trim())) return null;
 
+    const switchToken = captureMode === 'online' ? switchToOnlineRef.current : null;
     const savePromise = AutoSaveService.saveDraft({
       explicitActivitySave,
+      ...(switchToken ? { switchToOnline: true } : {}),
       id: draftIdOverride || currentDraftId || draftIdentityRef.current,
       captureMode,
       type: 'lotListing',
@@ -761,6 +791,7 @@ const LotListingFormSheet = ({
       const draft = await savePromise;
       draftIdentityRef.current = draft.id;
       setLocalSavedAt(draft.updatedAt); setLocalSaveError(undefined);
+      if (switchToken && switchToOnlineRef.current === switchToken) switchToOnlineRef.current = null;
       if (currentDraftId !== draft.id) setCurrentDraftId(draft.id);
       return draft;
     } catch (error) {
@@ -1572,6 +1603,7 @@ const LotListingFormSheet = ({
     draftIdentityRef.current = randomUUID();
     setReviewingSavedDraft(false); setDraftLoadError(undefined); reviewEventRef.current = randomUUID();
     setCaptureMode('online'); setManualSubmissionRequired(false); setLocalSavedAt(undefined); setLocalSaveError(undefined); setUploadPaused(false);
+    switchToOnlineRef.current = null;
     setContractNo('');
     setSalesDate(isoDate(new Date()));
     resetCurrency(auctioneer?.contract.currency);

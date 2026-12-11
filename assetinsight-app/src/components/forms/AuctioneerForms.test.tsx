@@ -1019,6 +1019,26 @@ describe.each(['asset', 'lotListing'] as const)('%s offline save then review', t
     if (type === 'asset') expect(jest.mocked(upload).mock.calls[0][0]).toMatchObject({ appraiser: 'Saved appraiser', appraisal_company: 'Saved company', factors_analysis: 'Saved line one\nSaved line two' });
     expect(OfflineCaptureStore.setSubmissionState).toHaveBeenCalledWith('local-parent', 'ready');
   });
+  it('switches a saved Offline draft to Online only after asking, then saves it released for cloud backup', async () => {
+    jest.mocked(AutoSaveService.getDraft).mockResolvedValue(savedDraft() as any);
+    let answer = 'Stay Offline';
+    jest.mocked(Alert.alert).mockImplementation(((title: string, _message?: string, buttons?: Array<{ text?: string; onPress?: () => void }>) => {
+      if (title === 'Back up this draft?') buttons?.find((button) => button.text === answer)?.onPress?.();
+    }) as typeof Alert.alert);
+    await render(<Form visible draftIdToLoad="local-parent" onClose={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('mock-photo-count').props.children).toBe(2));
+    const switched = () => jest.mocked(AutoSaveService.saveDraft).mock.calls.filter(([input]) => input.switchToOnline);
+    await fireEvent.press(screen.getByRole('radio', { name: 'Online capture' }));
+    expect(Alert.alert).toHaveBeenCalledWith('Back up this draft?', expect.stringContaining('Its 3 photos will upload'), expect.any(Array), { cancelable: true });
+    expect(screen.getByRole('radio', { name: 'Offline capture' }).props.accessibilityState.checked).toBe(true);
+    answer = 'Go Online';
+    await fireEvent.press(screen.getByRole('radio', { name: 'Online capture' }));
+    expect(screen.getByRole('radio', { name: 'Online capture' }).props.accessibilityState.checked).toBe(true);
+    await waitFor(() => expect(switched().length).toBeGreaterThan(0), { timeout: 4000 });
+    expect(switched()[0][0]).toMatchObject({ captureMode: 'online', formData: expect.objectContaining({ captureMode: 'online', manualSubmissionRequired: false }) });
+    expect(upload).not.toHaveBeenCalled();
+    expect(reportDraftService.upsertFromLocalDraft).not.toHaveBeenCalled();
+  }, 15000);
   it.each(['ready', 'uploading', 'paused'])('opens interrupted %s work with explicit Resume, never auto-upload', async state => {
     jest.mocked(AutoSaveService.getDraft).mockResolvedValue(savedDraft(state) as any);
     await render(<Form visible draftIdToLoad="local-parent" onClose={jest.fn()} />);

@@ -377,6 +377,29 @@ describe('owner-scoped offline capture metadata', () => {
     expect((await store.listSummaries()).find((item) => item.id === saved.id)?.inventoryError).toBeUndefined();
   });
 
+  test('an explicit switch to Online is the only save that clears the Offline mark, and the request is never stored', async () => {
+    const { store, database } = fixtureStore();
+    const saved = await store.saveDraft(draft());
+    const latest = async () => (await store.getDraft(saved.id))!;
+    const online = (current: OfflineReportDraft): OfflineReportDraft => ({ ...current, captureMode: 'online',
+      formData: { ...current.formData, captureMode: 'online', manualSubmissionRequired: false } });
+    await store.saveDraft(online(await latest()));
+    expect((await latest()).manualSubmissionRequired).toBe(true);
+    // A request whose form still says Offline does not release it either.
+    const stale = online(await latest());
+    await store.saveDraft({ ...stale, formData: { ...stale.formData, captureMode: 'offline' }, switchToOnline: true });
+    expect((await latest()).manualSubmissionRequired).toBe(true);
+    const released = await store.saveDraft({ ...online(await latest()), switchToOnline: true });
+    expect(released).toMatchObject({ captureMode: 'online', manualSubmissionRequired: false, formData: expect.objectContaining({ manualSubmissionRequired: false }) });
+    expect(released).not.toHaveProperty('switchToOnline');
+    const row = database.prepare('SELECT data FROM capture_drafts WHERE owner_id = ? AND id = ?').get('owner-one', saved.id) as { data: string };
+    expect(JSON.parse(row.data)).not.toHaveProperty('switchToOnline');
+    // Ordinary saves after the switch keep it Online, and it leaves Offline captures.
+    await store.saveDraft({ ...(await latest()), title: 'Edited online' });
+    expect((await latest()).manualSubmissionRequired).toBe(false);
+    expect((await store.listSummaries()).find((item) => item.id === saved.id)).toMatchObject({ captureMode: 'online', manualSubmissionRequired: false });
+  });
+
   test('keeps an existing inventory current after switching back to Online and supports bounded reads', async () => {
     const { store } = fixtureStore();
     const saved = await store.saveDraft(draft());

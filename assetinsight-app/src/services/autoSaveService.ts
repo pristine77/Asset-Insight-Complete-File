@@ -155,6 +155,11 @@ export type OfflineDraftType = 'asset' | 'lotListing';
 export type { DraftCloudSyncErrorKind } from './draftCloudSyncState';
 
 export interface OfflineReportDraft extends OfflineCaptureMetadata {
+  /**
+   * One save's request from an explicit Offline-to-Online switch. It is the only
+   * way a save may clear manualSubmissionRequired; the store never writes it.
+   */
+  switchToOnline?: boolean;
   id: string;
   type: OfflineDraftType;
   title: string;
@@ -866,6 +871,8 @@ export const AutoSaveService = {
     lots: AutoSaveLotInput[];
     activeLotIdx: number;
     captureMode?: CaptureModePreference;
+    /** The person switched this draft from Offline to Online; see OfflineReportDraft. */
+    switchToOnline?: boolean;
   }): Promise<OfflineReportDraft> {
     const ownerId = OfflineCaptureStore.getOwnerId();
     if (!ownerId) throw new Error('Sign in before saving a report draft.');
@@ -921,6 +928,7 @@ export const AutoSaveService = {
       ...existing,
       ownerId,
       captureMode: args.captureMode || args.formData.captureMode || existing?.captureMode || 'online',
+      ...(args.switchToOnline ? { switchToOnline: true } : {}),
       id,
       type: args.type,
       title: draftTitleFor(args.type, args.formData, args.title),

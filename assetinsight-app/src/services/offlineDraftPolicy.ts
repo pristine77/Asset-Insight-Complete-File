@@ -13,11 +13,15 @@ export function needsExplicitUploadResume(state: unknown): boolean {
  * Uncertain server acceptance keeps its original identity for explicit Resume;
  * no queued job may restart automatically. Cloud saves also stop at their next
  * gate because allowsCloudDraft() refuses a held draft.
+ * An explicit Online choice lifts the hold; the draft's saved Offline mark is
+ * cleared by the next save that carries switchToOnline (OfflineCaptureStore).
  */
 export function setDraftCaptureMode(id: string, mode: 'online' | 'offline') {
   if (mode === 'offline') {
     held.add(id);
     pauseActiveUploads('offline_mode');
+  } else {
+    held.delete(id);
   }
 }
 export function allowsCloudDraft(draft: OfflineReportDraft) {

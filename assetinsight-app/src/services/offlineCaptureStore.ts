@@ -226,8 +226,12 @@ export function createOfflineCaptureStore(openDatabase: DatabaseFactory, legacyS
       const previous = old ? readJson<OfflineReportDraft>(old.data) : null;
       if (old && draft.localRevision != null && draft.localRevision !== old.revision) throw new Error('This draft changed while saving. Reopen it before retrying.');
       const revision = (old?.revision || 0) + 1;
-      saved = { ...draft, captureId: previous?.captureId || draft.captureId || randomUUID(), ownerId: expected, localRevision: revision,
-        manualSubmissionRequired: Boolean(previous?.manualSubmissionRequired || previous?.captureMode === 'offline' || draft.captureMode === 'offline' || draft.manualSubmissionRequired || draft.formData.manualSubmissionRequired),
+      // Once Offline, a draft stays manual-submit, so a save that omits the mark
+      // cannot start uploads. The one way out is the person switching it to Online.
+      const { switchToOnline, ...incoming } = draft;
+      const leavesOffline = switchToOnline === true && incoming.captureMode === 'online' && incoming.formData.captureMode !== 'offline';
+      saved = { ...incoming, captureId: previous?.captureId || draft.captureId || randomUUID(), ownerId: expected, localRevision: revision,
+        manualSubmissionRequired: leavesOffline ? false : Boolean(previous?.manualSubmissionRequired || previous?.captureMode === 'offline' || draft.captureMode === 'offline' || draft.manualSubmissionRequired || draft.formData.manualSubmissionRequired),
         inventoryAppVersion: getAppVersionLabel() || 'unknown', inventoryPlatform: Platform.OS === 'ios' ? 'ios' : 'android',
         captureMode: draft.captureMode || previous?.captureMode || 'online',
         submissionState: draft.submissionState || previous?.submissionState || 'local' };

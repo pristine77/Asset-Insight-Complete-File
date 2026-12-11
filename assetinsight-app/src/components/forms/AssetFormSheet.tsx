@@ -45,6 +45,7 @@ import { useUploadAutoResume } from './useUploadAutoResume';
 import { canResumeDraftSnapshot, uploadResumeDraftKey } from '../../services/uploadResumeDraft';
 import UploadWaitingForSignal from './UploadWaitingForSignal';
 import { needsExplicitUploadResume, setDraftCaptureMode } from '../../services/offlineDraftPolicy';
+import { confirmLeaveOffline } from './leaveOfflineCapture';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useAuth } from '../../context/AuthContext';
 import CameraCapture, { CaptureMode, MixedLot } from './CameraCapture';
@@ -239,10 +240,31 @@ const AssetFormSheet = ({
   const [localSavedAt, setLocalSavedAt] = useState<string>();
   const [localSaveError, setLocalSaveError] = useState<string>();
   const [uploadPaused, setUploadPaused] = useState(false);
+  // Set by an explicit switch from Offline to Online and sent with the next save:
+  // the only save allowed to clear this draft's Offline mark, so its photos back up.
+  const switchToOnlineRef = useRef<object | null>(null);
   const changeCaptureMode = (mode: 'online' | 'offline') => {
-    setDraftCaptureMode(currentDraftId || draftIdentityRef.current, mode);
-    if (mode === 'offline') setManualSubmissionRequired(true);
-    setCaptureMode(mode);
+    const id = currentDraftId || draftIdentityRef.current;
+    if (mode === 'offline') {
+      switchToOnlineRef.current = null;
+      setDraftCaptureMode(id, mode);
+      setManualSubmissionRequired(true);
+      setCaptureMode(mode);
+      return;
+    }
+    if (captureMode !== 'offline' && !manualSubmissionRequired) return;
+    confirmLeaveOffline({
+      contractNo,
+      photos: lots.reduce((sum, lot) => sum + lot.files.length + (lot.extraFiles?.length || 0), 0),
+      videos: countFormLotVideos(lots),
+      savedOffline: reviewingSavedDraft,
+      onConfirm: () => {
+        switchToOnlineRef.current = {};
+        setDraftCaptureMode(id, 'online');
+        setManualSubmissionRequired(false);
+        setCaptureMode('online');
+      },
+    });
   };
   const submissionIdRef = useRef<string | null>(auctioneer?.clientSubmissionId || null);
   const supersedesSubmissionIdRef = useRef<string | undefined>(undefined);
@@ -482,6 +504,7 @@ const AssetFormSheet = ({
 
   const applyStoredDraftData = useCallback(
     (data: Pick<AutoSaveData, 'formData' | 'lots' | 'activeLotIdx'>) => {
+      switchToOnlineRef.current = null;
       setCaptureMode(((data as any).captureMode || data.formData.captureMode) === 'offline' ? 'offline' : 'online');
       setManualSubmissionRequired(Boolean((data as any).manualSubmissionRequired || data.formData.manualSubmissionRequired || (data as any).captureMode === 'offline' || data.formData.captureMode === 'offline'));
       setUploadPaused(needsExplicitUploadResume((data as any).submissionState));
@@ -781,8 +804,10 @@ const AssetFormSheet = ({
     if (!hasValidAuctioneerLotStructure(auctioneer, lotsSnapshot)) throw new Error('Schedule A lots cannot be added, removed, reordered or regrouped.');
     if (captureMode !== 'offline' && (!hasDraftableWork(lotsSnapshot) || !contractNo.trim())) return null;
 
+    const switchToken = captureMode === 'online' ? switchToOnlineRef.current : null;
     const savePromise = AutoSaveService.saveDraft({
       explicitActivitySave,
+      ...(switchToken ? { switchToOnline: true } : {}),
       id: draftIdOverride || currentDraftId || draftIdentityRef.current,
       captureMode,
       type: 'asset',
@@ -801,6 +826,7 @@ const AssetFormSheet = ({
       draftIdentityRef.current = draft.id;
       setLocalSavedAt(draft.updatedAt);
       setLocalSaveError(undefined);
+      if (switchToken && switchToOnlineRef.current === switchToken) switchToOnlineRef.current = null;
       if (currentDraftId !== draft.id) setCurrentDraftId(draft.id);
       return draft;
     } catch (error) {
@@ -1626,6 +1652,7 @@ const AssetFormSheet = ({
     draftIdentityRef.current = randomUUID();
     setReviewingSavedDraft(false); setDraftLoadError(undefined); reviewEventRef.current = randomUUID();
     setCaptureMode('online'); setManualSubmissionRequired(false); setLocalSavedAt(undefined); setLocalSaveError(undefined); setUploadPaused(false);
+    switchToOnlineRef.current = null;
     submissionIdRef.current = null;
     supersedesSubmissionIdRef.current = undefined;
     setClientName('');
