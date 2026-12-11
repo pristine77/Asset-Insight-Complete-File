@@ -176,7 +176,7 @@ const LotManager = ({
     (lotIdx: number, imgIdx: number) => {
       const lot = lots[lotIdx];
       const file = lot?.files?.[imgIdx];
-      return file ? getPhotoDisplayUri(file) : undefined;
+      return file && !isMissingMedia(file) ? getPhotoDisplayUri(file) : undefined;
     },
     [lots]
   );
@@ -391,20 +391,67 @@ const LotManager = ({
   };
 
   const removeVideo = (lot: MixedLot, label: string) => {
-    const uri = lot.videoFile?.uri;
-    if (!uri) return;
-    Alert.alert('Remove video?', `Remove this video from ${label}? The original stays on this device.`, [
+    const video = lot.videoFile;
+    if (!video) return;
+    const missing = isMissingMedia(video);
+    if (!missing && !video.uri) return;
+    const message = missing
+      ? `Remove the missing video marker from ${label}?`
+      : `Remove this video from ${label}? The original stays on this device.`;
+    Alert.alert('Remove video?', message, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Remove', style: 'destructive', onPress: () => {
         // Resolve the stable lot after confirmation: reordering or replacing a
         // clip while the dialog is open must not remove a different attachment.
         setLots(previous => previous.map(candidate =>
-          candidate.id === lot.id && candidate.videoFile?.uri === uri
+          candidate.id === lot.id && (missing ? candidate.videoFile === video : candidate.videoFile?.uri === video.uri)
             ? { ...candidate, videoFile: undefined }
             : candidate
         ));
       } },
     ]);
+  };
+
+  const removeMissingPhoto = (lot: MixedLot, file: PhotoFile, slot: 'files' | 'extraFiles') => {
+    Alert.alert('Remove missing photo?', 'This removes the marker from this draft. You can add the original again if you find it.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => {
+        setLots(previous => previous.map(candidate => {
+          if (candidate.id !== lot.id) return candidate;
+          const index = candidate[slot].indexOf(file);
+          if (index < 0 || !isMissingMedia(candidate[slot][index])) return candidate;
+          const photos = candidate[slot].filter((_, position) => position !== index);
+          const photoCount = candidate.files.length + candidate.extraFiles.length - 1;
+          const removedPosition = slot === 'files' ? index : candidate.files.length + index;
+          const coverIndex = Math.max(0, Math.min(photoCount - 1, candidate.coverIndex - Number(removedPosition < candidate.coverIndex)));
+          return { ...candidate, [slot]: photos, coverIndex };
+        }));
+      } },
+    ]);
+  };
+
+  const renderMissingExtraPhotos = (lot: MixedLot, label: string) => {
+    const markers = lot.extraFiles.map((file, index) => ({ file, index })).filter(({ file }) => isMissingMedia(file));
+    if (!markers.length) return null;
+    return (
+      <View style={styles.imageGrid}>
+        {markers.map(({ file, index }) => (
+          <TouchableOpacity key={index} style={styles.imageItem} onPress={explainMissingPhoto}
+            accessibilityLabel={`${label}, report-only photo ${index + 1} missing`}>
+            <MissingPhotoThumb />
+            <View style={styles.imageOverlay}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Remove missing report-only photo ${index + 1} from ${label}`}
+                style={[styles.imageBtn, styles.imageBtnDelete]} onPress={(event) => {
+                  event.stopPropagation();
+                  removeMissingPhoto(lot, file, 'extraFiles');
+                }}>
+                <Feather name="x" size={14} color="#fff" />
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        ))}
+      </View>
+    );
   };
 
   const pickImages = async (lotIdx: number) => {
@@ -652,12 +699,12 @@ const LotManager = ({
             </View>
 
             {lot.videoFile ? (
-              <View style={styles.videoAttachment} accessibilityRole="summary" accessibilityLabel={`${lotLabel}, 1 video attached: ${lot.videoFile.name}`}>
+              <View style={styles.videoAttachment} accessibilityRole="summary" accessibilityLabel={`${lotLabel}, ${isMissingMedia(lot.videoFile) ? 'missing video' : '1 video attached'}: ${lot.videoFile.name}`}>
                 <Feather name="video" size={20} color="#374151" />
                 <View style={styles.videoDetails}>
                   <Text style={styles.videoName} numberOfLines={2}>{lot.videoFile.name}</Text>
                   <Text style={styles.videoNote}>
-                    {photosOnly ? 'Video is kept on this device and will not be sent. Remove this attachment before sending photos.' : `${lot.videoFile.size ? `${formatFileSize(lot.videoFile.size)} · ` : ''}Included in media ZIP`}
+                    {isMissingMedia(lot.videoFile) ? 'Missing video. Remove this marker before submitting.' : photosOnly ? 'Video is kept on this device and will not be sent. Remove this attachment before sending photos.' : `${lot.videoFile.size ? `${formatFileSize(lot.videoFile.size)} · ` : ''}Included in media ZIP`}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -677,10 +724,10 @@ const LotManager = ({
                   <TouchableOpacity
                     key={`${lot.id}-${imgIdx}`}
                     style={styles.imageItem}
-                    onPress={() => isMissingPhoto(file) ? explainMissingPhoto() : openImageViewer(idx, imgIdx)}
-                    accessibilityLabel={isMissingPhoto(file) ? `${lotLabel}, photo ${imgIdx + 1} missing` : undefined}
+                    onPress={() => isMissingMedia(file) ? explainMissingPhoto() : openImageViewer(idx, imgIdx)}
+                    accessibilityLabel={isMissingMedia(file) ? `${lotLabel}, photo ${imgIdx + 1} missing` : undefined}
                     activeOpacity={0.8}>
-                    {isMissingPhoto(file) ? <MissingPhotoThumb /> : <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />}
+                    {isMissingMedia(file) ? <MissingPhotoThumb /> : <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />}
                     {lot.coverIndex === imgIdx && (
                       <View style={styles.coverBadge}>
                         <Feather name="star" size={12} color="#fff" />
@@ -701,10 +748,13 @@ const LotManager = ({
                         <Feather name="star" size={14} color="#fff" />
                       </TouchableOpacity>
                       <TouchableOpacity
+                        accessibilityRole={isMissingMedia(file) ? 'button' : undefined}
+                        accessibilityLabel={isMissingMedia(file) ? `Remove missing photo ${imgIdx + 1} from ${lotLabel}` : undefined}
                         style={[styles.imageBtn, styles.imageBtnDelete]}
                         onPress={(e) => {
                           e.stopPropagation();
-                          void removeImage(idx, imgIdx);
+                          if (isMissingMedia(file)) removeMissingPhoto(lot, file, 'files');
+                          else void removeImage(idx, imgIdx);
                         }}>
                         <Feather name="x" size={14} color="#fff" />
                       </TouchableOpacity>
@@ -714,8 +764,10 @@ const LotManager = ({
               </View>
             )}
 
+            {renderMissingExtraPhotos(lot, lotLabel)}
+
             {/* Empty State */}
-            {lot.files.length === 0 && lot.mode && (
+            {lot.files.length === 0 && !lot.extraFiles.length && lot.mode && (
               <View style={styles.emptyState}>
                 <Feather name="image" size={40} color="#D1D5DB" />
                 <Text style={styles.emptyText}>No images yet</Text>
@@ -736,6 +788,7 @@ const LotManager = ({
   const showArrivalPanel = photosOnly && lots.length <= 1;
   const arrivalLot = showArrivalPanel ? lots[0] : undefined;
   const arrivalTaken = (arrivalLot?.files.length ?? 0) + (arrivalLot?.extraFiles.length ?? 0);
+  const availableArrivalExtras = arrivalLot?.extraFiles.filter(file => !isMissingMedia(file)).length ?? 0;
   const arrivalPanel = (
     <View style={styles.arrivalPanel} testID="arrival-camera-panel">
       <View style={styles.arrivalHeader}>
@@ -783,7 +836,7 @@ const LotManager = ({
               <Feather name="video" size={20} color="#374151" />
               <View style={styles.videoDetails}>
                 <Text style={styles.videoName}>{arrivalLot.videoFile.name}</Text>
-                <Text style={styles.videoNote}>Video is kept on this device and will not be sent. Remove this attachment before sending photos.</Text>
+                <Text style={styles.videoNote}>{isMissingMedia(arrivalLot.videoFile) ? 'Missing video. Remove this marker before sending photos.' : 'Video is kept on this device and will not be sent. Remove this attachment before sending photos.'}</Text>
               </View>
               <TouchableOpacity accessibilityRole="button" accessibilityLabel="Remove video from Arrival capture"
                 style={styles.videoRemove} onPress={() => removeVideo(arrivalLot, 'Arrival capture')}>
@@ -797,10 +850,10 @@ const LotManager = ({
                 <TouchableOpacity
                   key={`${arrivalLot.id}-${imgIdx}`}
                   style={styles.imageItem}
-                  onPress={() => isMissingPhoto(file) ? explainMissingPhoto() : openImageViewer(0, imgIdx)}
-                  accessibilityLabel={isMissingPhoto(file) ? `Arrival photo ${imgIdx + 1} missing` : undefined}
+                  onPress={() => isMissingMedia(file) ? explainMissingPhoto() : openImageViewer(0, imgIdx)}
+                  accessibilityLabel={isMissingMedia(file) ? `Arrival photo ${imgIdx + 1} missing` : undefined}
                   activeOpacity={0.8}>
-                  {isMissingPhoto(file) ? <MissingPhotoThumb /> : <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />}
+                  {isMissingMedia(file) ? <MissingPhotoThumb /> : <Image source={{ uri: getPhotoDisplayUri(file) }} style={styles.imageThumb} />}
                   <View style={styles.imageOverlay}>
                     <TouchableOpacity
                       accessibilityRole="button"
@@ -808,7 +861,8 @@ const LotManager = ({
                       style={[styles.imageBtn, styles.imageBtnDelete]}
                       onPress={(e) => {
                         e.stopPropagation();
-                        void removeImage(0, imgIdx);
+                        if (isMissingMedia(file)) removeMissingPhoto(arrivalLot, file, 'files');
+                        else void removeImage(0, imgIdx);
                       }}>
                       <Feather name="x" size={14} color="#fff" />
                     </TouchableOpacity>
@@ -817,9 +871,10 @@ const LotManager = ({
               ))}
             </View>
           ) : null}
-          {arrivalLot.extraFiles.length > 0 ? (
+          {renderMissingExtraPhotos(arrivalLot, 'Arrival capture')}
+          {availableArrivalExtras > 0 ? (
             <Text style={styles.arrivalHelp}>
-              + {arrivalLot.extraFiles.length} extra {arrivalLot.extraFiles.length === 1 ? 'photo' : 'photos'} from the camera, sent with these.
+              + {availableArrivalExtras} extra {availableArrivalExtras === 1 ? 'photo' : 'photos'} from the camera, sent with these.
             </Text>
           ) : null}
           {arrivalTaken === 0 && arrivalLot.mode ? (
@@ -1068,12 +1123,12 @@ const LotManager = ({
   );
 };
 
-/** A photo whose original is on no device and in no backup (owner 2026-12-10). */
-const isMissingPhoto = (file: PhotoFile) => file.availability === 'missing' || file.missing === true;
+/** An original unavailable in this draft. */
+const isMissingMedia = (file: PhotoFile) => file.availability === 'missing' || file.missing === true;
 
 const explainMissingPhoto = () => Alert.alert(
   'Photo missing',
-  'This photo was never backed up to the cloud, so it could not be restored. Retake it or add it from the gallery, then remove this marker with ×. The report can\'t be submitted while a photo is missing.'
+  'This photo was never backed up to the cloud, so it could not be restored. Retake it or add it from the gallery, and remove this marker with × before submitting. The report can\'t be submitted while a photo is missing.'
 );
 
 function MissingPhotoThumb() {

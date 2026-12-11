@@ -40,6 +40,22 @@ describe("bounded arrival transfer and durable receipts",()=>{
     expect(mocks.upload.mock.calls.map(call=>call[2].length)).toEqual([2,2,2]);
     expect(mocks.upload.mock.calls.every(call=>call[2].reduce((n:number,p:any)=>n+p.buffer.length,0)<=35*1024*1024)).toBe(true);
   });
+  it("accepts 100 MiB of originals and rejects any additional byte before delivery", async () => {
+    const mebibyte = 1024 * 1024;
+    const buffer = Buffer.alloc(17 * mebibyte);
+    const files = Array.from({ length: 6 }, (_, index) => ({
+      ...photo(`photo-${index}.jpg`),
+      buffer: index === 5 ? buffer.subarray(0, 15 * mebibyte) : buffer,
+    }));
+    const oversized = [...files, photo("extra")];
+    await expect(sendArrivalPhotos("u", "r", oversized)).rejects.toMatchObject({
+      statusCode: 413, code: "arrival_photos_too_large",
+    });
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.watermark).not.toHaveBeenCalled();
+    mocks.watermark.mockResolvedValue({ buffer: Buffer.from("watermarked"), format: "jpeg" });
+    await expect(sendArrivalPhotos("u", "r", files)).resolves.toMatchObject({ sent: files.length });
+  });
   it("replays a durable complete receipt after a lost client response without sending bytes, regardless of filenames",async()=>{
     const files=[photo("front")];
     const first=await sendArrivalPhotos("u","r",files);

@@ -70,7 +70,13 @@ export function hydrateCompleteCloudDraft(cloud: ReportDraft, expected: CloudDra
  * back, so it is kept, and Submit refuses while anything is marked missing.
  */
 export function hydrateCloudDraftWithGaps(cloud: ReportDraft, expected: CloudDraftExpectation): CloudDraftRestore {
-  return hydrateCloudDraft(cloud, expected, true);
+  const restored = hydrateCloudDraft(cloud, expected, true);
+  // The capture form stores one video per lot. Opening more would let its next
+  // save silently drop the other clips from the manifest.
+  if (restored.lots.some(lot => lot.videoFiles.length > 1)) {
+    fail('A lot in this draft contains more than one video. Open the draft on the web to preserve every clip.');
+  }
+  return restored;
 }
 
 function hydrateCloudDraft(cloud: ReportDraft, expected: CloudDraftExpectation, allowMissing: boolean): CloudDraftRestore {

@@ -393,6 +393,25 @@ it('shows the verified count for a 1,109-file backup and opens it with the missi
   expect(photos[493]).toMatchObject({ clientFileId: 'p493', uri: '', size: 50, availability: 'missing', missing: true });
 });
 
+it('keeps a changed partial backup in the cloud when its prior snapshot was confirmed', async () => {
+  const cloud = cloudCopy('draft-a');
+  cloud.media[0].verifiedSize = 49;
+  const latest = { ...cloud, discardRevision: 'b'.repeat(64) };
+  jest.mocked(reportDraftService.get).mockResolvedValueOnce(cloud as any).mockResolvedValueOnce(latest as any);
+  const { onContinue, press } = await openCloudOnly(cloud);
+
+  await press();
+  await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Some photos never reached the cloud',
+    expect.any(String), expect.any(Array), expect.any(Object)));
+  const open = jest.mocked(Alert.alert).mock.lastCall![2]!.find((item) => item.text === 'Open anyway')!;
+  await act(async () => { open.onPress!(); });
+
+  await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Draft could not be opened', expect.any(String)));
+  expect(reportDraftService.get).toHaveBeenCalledTimes(2);
+  expect(AutoSaveService.saveCloudDraftSnapshot).not.toHaveBeenCalled();
+  expect(onContinue).not.toHaveBeenCalled();
+});
+
 it('keeps drafts whose opaque IDs differ only in case separate', async () => {
   showDrafts(localDraft('Draft-a', { cloudSyncedAt: UPDATED_AT }), localDraft('draft-b', { cloudSyncedAt: UPDATED_AT }));
   jest.mocked(reportDraftService.list).mockResolvedValue([cloudCopy('draft-a')] as any);
