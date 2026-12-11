@@ -27,6 +27,9 @@ const mocks = vi.hoisted(() => ({
   releaseClaim: vi.fn(),
   getCapturePermission: vi.fn(),
   reopenContractPart: vi.fn(),
+  sendToOriginator: vi.fn(),
+  takeBackFromOriginator: vi.fn(),
+  mergeReceived: vi.fn(),
   routerPush: vi.fn(),
   authUser: {
     _id: "user-1",
@@ -67,6 +70,9 @@ vi.mock("@/services/auctioneer", async (importOriginal) => {
     releaseClaim: mocks.releaseClaim,
     getCapturePermission: mocks.getCapturePermission,
     reopenContractPart: mocks.reopenContractPart,
+    sendToOriginator: mocks.sendToOriginator,
+    takeBackFromOriginator: mocks.takeBackFromOriginator,
+    mergeReceived: mocks.mergeReceived,
   };
   return {
     ...actual,
@@ -173,6 +179,9 @@ describe("Incoming", () => {
     mocks.releaseClaim.mockReset();
     mocks.getCapturePermission.mockReset();
     mocks.reopenContractPart.mockReset();
+    mocks.sendToOriginator.mockReset();
+    mocks.takeBackFromOriginator.mockReset();
+    mocks.mergeReceived.mockReset();
     mocks.routerPush.mockReset();
     window.sessionStorage.clear();
     mocks.authUser = {
@@ -918,6 +927,233 @@ describe("Incoming", () => {
     expect(mocks.routerPush).toHaveBeenCalledWith(
       "/reports?search=CV%2F200%20%26%20300"
     );
+  });
+
+  /*
+     Owner 2026-12-11: a whole-contract Proposal pushed to several people.
+     Each sends their report to the Originator (the salesperson on it), who
+     merges them and sends one report to Auctioneer 2.0. "The 'Send to
+     Originator' button will only show when it is applicable": the server
+     says when, with canSendToOriginator.
+  */
+  describe("shared Proposal and its Originator", () => {
+    const at = "2026-12-11T12:00:00.000Z";
+    const personRow: AuctioneerIncomingItem = {
+      ...claimedItem,
+      cycleKey: "proposal-contract:826200:user-1",
+      workItemId: "work-person",
+      contractId: "contract-826200",
+      contractNo: "826200",
+      kind: "unknown",
+      status: "report_created",
+      reportId: "report-person",
+      salespersonName: "Pat Lee",
+    };
+    const originatorRow: AuctioneerIncomingItem = {
+      ...personRow,
+      cycleKey: "proposal-contract:826200:user-1-originator",
+      workItemId: "work-originator",
+      reportId: "report-originator",
+    };
+
+    it("offers Send to the Originator only when the server says it applies, and asks first", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        { ...personRow, sharedProposal: { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, canSendToOriginator: true } },
+        {
+          ...personRow,
+          cycleKey: "proposal-contract:826201:user-1",
+          workItemId: "work-other",
+          contractId: "contract-826201",
+          contractNo: "826201",
+          sharedProposal: { originator: { id: "user-pat", name: "Pat Lee", isMe: false } },
+        },
+      ]);
+      mocks.sendToOriginator.mockResolvedValue({ workItemId: "work-person", sentToOriginator: { name: "Pat Lee", at } });
+      renderIncoming();
+
+      // Not applicable: nothing extra at all.
+      let panel = await selectContract("826201");
+      expect(within(panel).queryByRole("button", { name: /Send to/ })).toBeNull();
+      expect(within(panel).queryByText(/Sent to/)).toBeNull();
+      expect(within(panel).getByRole("button", { name: "Open report" })).toBeEnabled();
+
+      panel = await selectContract("826200");
+      fireEvent.click(within(panel).getByRole("button", { name: "Send to Pat Lee" }));
+      const dialog = await screen.findByRole("alertdialog", { name: "Send to Pat Lee?" });
+      expect(dialog).toHaveTextContent(
+        "Pat Lee merges everyone's reports for contract 826200 and sends one report to Auctioneer 2.0. You can take yours back until then."
+      );
+
+      // Cancel sends nothing.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(mocks.sendToOriginator).not.toHaveBeenCalled();
+
+      const calls = mocks.getIncoming.mock.calls.length;
+      fireEvent.click(within(panel).getByRole("button", { name: "Send to Pat Lee" }));
+      fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(mocks.sendToOriginator).toHaveBeenCalledExactlyOnceWith("work-person"));
+      await waitFor(() => expect(mocks.getIncoming.mock.calls.length).toBeGreaterThan(calls));
+      expect(mocks.routerPush).not.toHaveBeenCalled();
+    });
+
+    it("shows the server's own refusal when sending to the Originator is refused", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        { ...personRow, sharedProposal: { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, canSendToOriginator: true } },
+      ]);
+      mocks.sendToOriginator.mockRejectedValue({
+        response: { status: 409, data: { success: false, message: "Pat Lee has already sent the merged report.", code: "auctioneer_proposal_handover_sent" } },
+        message: "Request failed with status code 409",
+      });
+      renderIncoming();
+      const panel = await selectContract("826200");
+      fireEvent.click(within(panel).getByRole("button", { name: "Send to Pat Lee" }));
+      fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Send" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Pat Lee has already sent the merged report.");
+      expect(alert).not.toHaveTextContent(/Another user claimed|status code/);
+    });
+
+    it("says the report is with the Originator and lets the person take it back", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        { ...personRow, sharedProposal: { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at } } },
+      ]);
+      mocks.takeBackFromOriginator.mockResolvedValue({ workItemId: "work-person", takenBack: true });
+      renderIncoming();
+      const panel = await selectContract("826200");
+
+      expect(within(panel).getByText("Sent to Pat Lee to merge · 11 Dec")).toBeInTheDocument();
+      expect(within(panel).queryByRole("button", { name: /Send to/ })).toBeNull();
+      const calls = mocks.getIncoming.mock.calls.length;
+      fireEvent.click(within(panel).getByRole("button", { name: "Take back" }));
+      await waitFor(() => expect(mocks.takeBackFromOriginator).toHaveBeenCalledExactlyOnceWith("work-person"));
+      await waitFor(() => expect(mocks.getIncoming.mock.calls.length).toBeGreaterThan(calls));
+    });
+
+    // Once merged, a report cannot be taken back (the server refuses it).
+    it("says a report the Originator has merged is merged, with no Take back", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        { ...personRow, sharedProposal: { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at, merged: true } } },
+      ]);
+      renderIncoming();
+      const panel = await selectContract("826200");
+
+      expect(within(panel).getByText("Sent to Pat Lee · merged")).toBeInTheDocument();
+      expect(within(panel).queryByText(/to merge/)).toBeNull();
+      expect(within(panel).queryByRole("button", { name: "Take back" })).toBeNull();
+      expect(within(panel).queryByRole("button", { name: /Send to/ })).toBeNull();
+      expect(mocks.takeBackFromOriginator).not.toHaveBeenCalled();
+    });
+
+    it("lists what was sent to the Originator and merges it again, then shows the report being prepared", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        {
+          ...originatorRow,
+          sharedProposal: {
+            originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+            received: [
+              { workItemId: "work-a", fromName: "Shane Mooyman", reportId: "report-a", at, merged: true },
+              { workItemId: "work-b", fromName: "Riley Moss", reportId: "report-b", at, merged: false },
+            ],
+            merged: { reportId: "merged-old", at },
+          },
+        },
+      ]);
+      mocks.mergeReceived.mockResolvedValue({
+        workItemId: "work-originator", reportId: "merged-new", status: "processing", resumed: false,
+        sourceCount: 3, mergedFrom: ["Shane Mooyman", "Riley Moss"], lotCount: 9,
+      });
+      renderIncoming();
+      const panel = await selectContract("826200");
+
+      const list = within(panel).getByRole("list", { name: "Sent to you to merge" });
+      const entries = within(list).getAllByRole("listitem");
+      expect(entries[0]).toHaveTextContent("Shane Mooyman · 11 Dec");
+      expect(entries[0]).toHaveTextContent("merged");
+      expect(entries[1]).toHaveTextContent("Riley Moss · 11 Dec");
+      expect(entries[1]).not.toHaveTextContent("merged");
+      expect(within(panel).queryByText(/Merged report ready/)).toBeNull();
+
+      // The queue read after merging lists everything as merged.
+      mocks.getIncoming.mockResolvedValue([
+        {
+          ...originatorRow,
+          sharedProposal: {
+            originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+            received: [
+              { workItemId: "work-a", fromName: "Shane Mooyman", reportId: "report-a", at, merged: true },
+              { workItemId: "work-b", fromName: "Riley Moss", reportId: "report-b", at, merged: true },
+            ],
+            merged: { reportId: "merged-new", at },
+          },
+        },
+      ]);
+      fireEvent.click(within(panel).getByRole("button", { name: "Merge again" }));
+      await waitFor(() => expect(mocks.mergeReceived).toHaveBeenCalledExactlyOnceWith("work-originator"));
+      expect(mocks.claim).not.toHaveBeenCalled();
+      // Still being prepared: no preview to open yet, so it says so with a link.
+      expect(await within(panel).findByText(/Merged report is being prepared/)).toBeInTheDocument();
+      expect(within(panel).queryByRole("button", { name: /Merge/ })).toBeNull();
+      expect(within(panel).getByRole("link", { name: "Open the merged report" })).toHaveAttribute(
+        "href", "/previews?reportId=merged-new&reportType=asset"
+      );
+      expect(mocks.routerPush).not.toHaveBeenCalled();
+    });
+
+    it("claims an unclaimed Proposal as an Asset report before merging, without opening the form", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        {
+          ...availableItem,
+          cycleKey: "proposal-contract:826200:user-1",
+          contractId: "contract-826200",
+          contractNo: "826200",
+          kind: "unknown",
+          sharedProposal: {
+            originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+            received: [{ workItemId: "work-a", fromName: "Shane Mooyman", reportId: "report-a", at, merged: false }],
+          },
+        },
+      ]);
+      mocks.claim.mockResolvedValue({
+        ...setupFor({ ...availableItem, cycleKey: "proposal-contract:826200:user-1", contractId: "contract-826200", contractNo: "826200" }),
+        workItemId: "work-claimed-now",
+      });
+      mocks.mergeReceived.mockResolvedValue({
+        workItemId: "work-claimed-now", reportId: "merged-1", status: "preview", resumed: false,
+        sourceCount: 1, mergedFrom: ["Shane Mooyman"], lotCount: 4,
+      });
+      renderIncoming();
+      const panel = await selectContract("826200");
+
+      fireEvent.click(within(panel).getByRole("button", { name: "Merge into one report" }));
+      await waitFor(() => expect(mocks.mergeReceived).toHaveBeenCalledExactlyOnceWith("work-claimed-now"));
+      expect(mocks.claim).toHaveBeenCalledExactlyOnceWith("proposal-contract:826200:user-1", "asset");
+      await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/previews?reportId=merged-1&reportType=asset"));
+      expect(mocks.routerPush).not.toHaveBeenCalledWith("/create/asset");
+      expect(window.sessionStorage.getItem("cv:report-form-handoff:v1")).toBeNull();
+    });
+
+    it("opens the merged report once everything sent has been merged", async () => {
+      mocks.getIncoming.mockResolvedValue([
+        {
+          ...originatorRow,
+          sharedProposal: {
+            originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+            received: [{ workItemId: "work-a", fromName: "Shane Mooyman", reportId: "report-a", at, merged: true }],
+            merged: { reportId: "merged-9", at },
+          },
+        },
+      ]);
+      renderIncoming();
+      const panel = await selectContract("826200");
+
+      expect(within(panel).getByText(/Merged report ready/)).toBeInTheDocument();
+      expect(within(panel).getByRole("link", { name: "Open the merged report" })).toHaveAttribute(
+        "href", "/previews?reportId=merged-9&reportType=asset"
+      );
+      expect(within(panel).queryByRole("button", { name: /Merge/ })).toBeNull();
+    });
   });
 });
 

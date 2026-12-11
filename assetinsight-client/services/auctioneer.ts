@@ -112,6 +112,49 @@ export type AuctioneerIncomingItem = AuctioneerContractReopenMetadata & {
    * it first. Only their name.
    */
   heldBy?: { name: string };
+  /**
+   * A whole-contract Proposal with an Originator (owner 2026-12-11): everyone
+   * it was pushed to claims their own copy and sends their report to the
+   * Originator, the salesperson named on it, who merges them into the one
+   * report that goes back to Auctioneer 2.0.
+   */
+  sharedProposal?: AuctioneerSharedProposal;
+};
+
+/** One report sent to the Originator to merge, as listed on their own row. */
+export type AuctioneerSharedProposalReceived = {
+  workItemId: string;
+  fromName: string;
+  reportId: string;
+  at: string;
+  merged: boolean;
+};
+
+export type AuctioneerSharedProposal = {
+  originator: { id: string; name: string; isMe: boolean };
+  /** "Send to <name>" applies now. The server decides (owner: "only when it is applicable"). */
+  canSendToOriginator?: true;
+  /** This person's report is with the Originator to merge; they may take it back. */
+  sentToOriginator?: {
+    at: string;
+    /** The Originator has merged it: it can no longer be taken back. */
+    merged?: true;
+  };
+  /** The Originator's own row only: the reports sent to them. */
+  received?: AuctioneerSharedProposalReceived[];
+  /** The Originator's own row only: their current merged report. */
+  merged?: { reportId: string; at: string };
+};
+
+/** What merging the reports sent to the Originator made. */
+export type AuctioneerOriginatorMerge = {
+  workItemId: string;
+  reportId: string;
+  status: string;
+  resumed: boolean;
+  sourceCount: number;
+  mergedFrom: string[];
+  lotCount: number;
 };
 
 /** Someone else an Appraisal was pushed to ("Also with: …"). */
@@ -647,6 +690,7 @@ function normalizeIncomingItem(value: unknown): AuctioneerIncomingItem {
     ...(normalizeSalvageReturn(item.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(item.salvageReturn) } : {}),
     ...(normalizeAlsoWith(item.alsoWith) ? { alsoWith: normalizeAlsoWith(item.alsoWith) } : {}),
     ...(normalizeHeldBy(item.heldBy) ? { heldBy: normalizeHeldBy(item.heldBy) } : {}),
+    ...(normalizeSharedProposal(item.sharedProposal) ? { sharedProposal: normalizeSharedProposal(item.sharedProposal) } : {}),
   };
 }
 
@@ -654,6 +698,74 @@ function normalizeIncomingItem(value: unknown): AuctioneerIncomingItem {
 function normalizeHeldBy(value: unknown): { name: string } | undefined {
   const name = textValue(asRecord(value).name);
   return name && name.length <= 200 ? { name } : undefined;
+}
+
+/** An id the shared Proposal fields carry (and a link may name), or nothing. */
+function sharedProposalId(value: unknown): string | undefined {
+  return typeof value === "string" && /^[A-Za-z0-9:_-]{1,128}$/.test(value.trim()) ? value.trim() : undefined;
+}
+
+/** A person's name, trimmed and at most 200 characters, or nothing. */
+function sharedProposalName(value: unknown): string | undefined {
+  const name = typeof value === "string" ? value.trim() : "";
+  return name && name.length <= 200 ? name : undefined;
+}
+
+/** A date the server sent as text, kept only when it reads as a date. */
+function sharedProposalTime(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+/**
+ * "sharedProposal", checked rather than trusted: without a well-formed
+ * Originator it is dropped whole; a malformed part is dropped on its own. A
+ * person's fields never reach the Originator's row, nor the other way round,
+ * and a report already sent is never offered to send again.
+ */
+export function normalizeSharedProposal(value: unknown): AuctioneerSharedProposal | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = asRecord(value);
+  const person = raw.originator && typeof raw.originator === "object" && !Array.isArray(raw.originator)
+    ? asRecord(raw.originator)
+    : {};
+  const id = sharedProposalId(person.id);
+  const name = sharedProposalName(person.name);
+  if (!id || !name || typeof person.isMe !== "boolean") return undefined;
+  const originator = { id, name, isMe: person.isMe };
+  if (originator.isMe) {
+    const seen = new Set<string>();
+    const received: AuctioneerSharedProposalReceived[] = [];
+    for (const entry of Array.isArray(raw.received) ? raw.received.slice(0, 100) : []) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const report = asRecord(entry);
+      const workItemId = sharedProposalId(report.workItemId);
+      const fromName = sharedProposalName(report.fromName);
+      const reportId = sharedProposalId(report.reportId);
+      const at = sharedProposalTime(report.at);
+      if (!workItemId || !fromName || !reportId || !at || typeof report.merged !== "boolean" || seen.has(workItemId)) continue;
+      seen.add(workItemId);
+      received.push({ workItemId, fromName, reportId, at, merged: report.merged });
+    }
+    const merged = raw.merged && typeof raw.merged === "object" && !Array.isArray(raw.merged) ? asRecord(raw.merged) : {};
+    const mergedReportId = sharedProposalId(merged.reportId);
+    const mergedAt = sharedProposalTime(merged.at);
+    return {
+      originator,
+      ...(received.length ? { received } : {}),
+      ...(mergedReportId && mergedAt ? { merged: { reportId: mergedReportId, at: mergedAt } } : {}),
+    };
+  }
+  const sentRecord = raw.sentToOriginator && typeof raw.sentToOriginator === "object" && !Array.isArray(raw.sentToOriginator)
+    ? asRecord(raw.sentToOriginator)
+    : {};
+  const sent = sharedProposalTime(sentRecord.at);
+  if (sent) {
+    return {
+      originator,
+      sentToOriginator: { at: sent, ...(sentRecord.merged === true ? { merged: true as const } : {}) },
+    };
+  }
+  return { originator, ...(raw.canSendToOriginator === true ? { canSendToOriginator: true as const } : {}) };
 }
 
 function normalizeLot(value: unknown, index: number): AuctioneerSourceLot {
@@ -1233,6 +1345,63 @@ export const AuctioneerService = {
       throw new Error("Auctioneer 2.0 did not confirm the report. Refresh Incoming before trying again.");
     }
     return { workItemId, status, salvageReturn };
+  },
+
+  /*
+     A whole-contract Proposal shared by several people (owner 2026-12-11): a
+     person sends their Asset report to the Originator instead of to
+     Auctioneer 2.0, and may take it back until the merged report is sent; the
+     Originator merges what was sent into one report. A refusal arrives as the
+     server's own message; an answer that does not confirm the step is refused.
+  */
+  async sendToOriginator(workItemId: string): Promise<{ workItemId: string; sentToOriginator: { name: string; at: string } }> {
+    const response = await API.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/send-to-originator`,
+      {}
+    );
+    const raw = asRecord(unwrap(response.data));
+    const sent = asRecord(raw.sentToOriginator);
+    const at = sharedProposalTime(sent.at);
+    if (asRecord(response.data).success !== true || raw.workItemId !== workItemId || !at) {
+      throw new Error("Sending your report was not confirmed. Refresh Incoming before trying again.");
+    }
+    return { workItemId, sentToOriginator: { name: sharedProposalName(sent.name) ?? "", at } };
+  },
+
+  async takeBackFromOriginator(workItemId: string): Promise<{ workItemId: string; takenBack: true }> {
+    const response = await API.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/take-back-from-originator`,
+      {}
+    );
+    const raw = asRecord(unwrap(response.data));
+    if (asRecord(response.data).success !== true || raw.workItemId !== workItemId || raw.takenBack !== true) {
+      throw new Error("Taking your report back was not confirmed. Refresh Incoming before trying again.");
+    }
+    return { workItemId, takenBack: true };
+  },
+
+  async mergeReceived(workItemId: string): Promise<AuctioneerOriginatorMerge> {
+    const response = await API.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/merge-received`,
+      {}
+    );
+    const raw = asRecord(unwrap(response.data));
+    const reportId = sharedProposalId(raw.reportId);
+    if (asRecord(response.data).success !== true || raw.workItemId !== workItemId || !reportId) {
+      throw new Error("The merged report was not confirmed. Refresh Incoming before trying again.");
+    }
+    const count = (value: unknown) => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0);
+    return {
+      workItemId,
+      reportId,
+      status: textValue(raw.status),
+      resumed: raw.resumed === true,
+      sourceCount: count(raw.sourceCount),
+      mergedFrom: (Array.isArray(raw.mergedFrom) ? raw.mergedFrom : [])
+        .map(sharedProposalName)
+        .filter((name): name is string => Boolean(name)),
+      lotCount: count(raw.lotCount),
+    };
   },
 
   async getDeliveries(): Promise<AuctioneerDeliverySummary[]> {

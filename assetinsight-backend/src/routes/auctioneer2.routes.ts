@@ -15,7 +15,10 @@ import {
   getAuctioneerSetup,
   getAuctioneerStatus,
   markAuctioneerProposalItemsNotFoundController,
+  mergeReceivedController,
   reconcileAuctioneerDeliveryController,
+  sendToOriginatorController,
+  takeBackFromOriginatorController,
   retryAuctioneerSalvageReturnController,
   sendAuctioneerDelivery,
 } from "../controller/auctioneer2.controller.js";
@@ -75,6 +78,10 @@ router.delete("/work-items/:id/claim", deleteAuctioneerClaim);
 router.post("/work-items/:id/report-type", changeAuctioneerReportTypeController);
 // A Proposal list's items the user could not find go back as not found (owner 2026-10-28).
 router.post("/work-items/:id/proposal-items/not-found", markAuctioneerProposalItemsNotFoundController);
+// A Proposal shared by several people (owner 2026-12-11).
+router.post("/work-items/:id/send-to-originator", sendToOriginatorController);
+router.post("/work-items/:id/take-back-from-originator", takeBackFromOriginatorController);
+router.post("/work-items/:id/merge-received", mergeReceivedController);
 // An Appraisal's approved and released report PDF, sent to Auctioneer by its user
 // (owner 2026-12-05); Retry sends it again after a failure (owner 2026-12-03).
 router.post("/work-items/:id/salvage-report/send", retryAuctioneerSalvageReturnController);

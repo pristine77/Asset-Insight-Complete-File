@@ -263,6 +263,39 @@ export interface IAuctioneerSalvageReturn {
   sentWithWorkItemId?: Types.ObjectId;
 }
 
+/**
+ * A shared Proposal (owner 2026-12-11): "when everyone is done, they can send
+ * to the Originator ... The originator can now merge together as 1 file."
+ * Set on a person's work item when they send their report to the Originator,
+ * the salesperson named on the Proposal. Only the Originator's merged report
+ * goes back to Auctioneer; this work item is finished with it.
+ */
+export interface IAuctioneerProposalHandover {
+  toUserId: Types.ObjectId;
+  toUserName?: string;
+  /** The person's report as it was sent (their own linked report). */
+  reportId: Types.ObjectId;
+  at: Date;
+  /** The Originator's work item whose delivery returned this report's lots. */
+  sentWithWorkItemId?: Types.ObjectId;
+  /** This person's part of the contract, closed in Auctioneer after that delivery. */
+  partClosedAt?: Date;
+  partCloseError?: string;
+}
+
+export interface IAuctioneerProposalMerge {
+  mergedReportId: Types.ObjectId;
+  /**
+   * The Originator's own report, as linked before their first merge, if they
+   * captured one. Every merge starts again from it and the reports currently
+   * sent to them, so a report taken back is simply left out.
+   */
+  ownReportId?: Types.ObjectId;
+  /** The people's work items whose reports went into the merged report. */
+  sourceWorkItemIds: Types.ObjectId[];
+  at: Date;
+}
+
 export interface IAuctioneerWorkItem extends Document {
   source: "auctioneer2";
   cycleKey: string;
@@ -324,6 +357,16 @@ export interface IAuctioneerWorkItem extends Document {
   salvageAppraisal?: IAuctioneerSalvageAppraisalSnapshot;
   /** Present only on a Salvage Appraisal once its report is approved. */
   salvageReturn?: IAuctioneerSalvageReturn;
+  /**
+   * A whole-contract Proposal claimed by this person alone (owner 2026-12-11):
+   * everyone it was pushed to claims their own, so one claim no longer locks
+   * the others out. Older claims carry the one contract-wide cycle key instead.
+   */
+  sharedProposal?: boolean;
+  /** This person's report, sent to the Proposal's Originator to merge (owner 2026-12-11). */
+  proposalHandover?: IAuctioneerProposalHandover;
+  /** On the Originator's work item: the merged report it now sends, and what went into it. */
+  proposalMerge?: IAuctioneerProposalMerge;
   status: AuctioneerWorkItemStatus;
   delivery: IAuctioneerDelivery;
   createdAt: Date;
@@ -576,6 +619,28 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
     proposalNotFound: { type: [ProposalNotFoundSchema], default: undefined },
     salvageAppraisal: { type: Schema.Types.Mixed, default: undefined, immutable: true },
     salvageReturn: { type: SalvageReturnSchema, default: undefined },
+    sharedProposal: { type: Boolean, default: undefined },
+    proposalHandover: {
+      type: new Schema({
+        toUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+        toUserName: { type: String },
+        reportId: { type: Schema.Types.ObjectId, required: true },
+        at: { type: Date, required: true },
+        sentWithWorkItemId: { type: Schema.Types.ObjectId },
+        partClosedAt: { type: Date },
+        partCloseError: { type: String },
+      }, { _id: false }),
+      default: undefined,
+    },
+    proposalMerge: {
+      type: new Schema({
+        mergedReportId: { type: Schema.Types.ObjectId, required: true },
+        ownReportId: { type: Schema.Types.ObjectId },
+        sourceWorkItemIds: { type: [Schema.Types.ObjectId], default: [] },
+        at: { type: Date, required: true },
+      }, { _id: false }),
+      default: undefined,
+    },
     status: {
       type: String,
       enum: ["claimed", "report_created", "abandoned", "sent"],
@@ -649,6 +714,10 @@ AuctioneerWorkItemSchema.index({ claimedBy: 1, updatedAt: -1 });
 AuctioneerWorkItemSchema.index({ assignmentUserId: 1, updatedAt: -1 });
 AuctioneerWorkItemSchema.index({ "contract.id": 1, status: 1 });
 AuctioneerWorkItemSchema.index({ "delivery.status": 1, "delivery.queuedAt": 1 });
+AuctioneerWorkItemSchema.index(
+  { "proposalHandover.toUserId": 1, "contract.id": 1 },
+  { partialFilterExpression: { "proposalHandover.toUserId": { $exists: true } } }
+);
 
 AuctioneerWorkItemSchema.plugin(reportActivityPlugin, { model: "AuctioneerWorkItem" });
 const AuctioneerWorkItem = mongoose.model<IAuctioneerWorkItem>(

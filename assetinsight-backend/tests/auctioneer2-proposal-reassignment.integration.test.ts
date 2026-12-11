@@ -9,6 +9,10 @@
  * for the person holding the claim: still listed, they keep it; no longer
  * listed, the claim, the draft and its saved photos move to the new person.
  * See settleMovedProposals in src/service/auctioneer2IntegrationService.ts.
+ *
+ * Since 2026-12-11 (contract 826182) everyone a Proposal is pushed to claims
+ * their own, so a person added while another is still on it is no longer
+ * locked out: they find it available (auctioneer2-shared-proposal tests).
  */
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
@@ -185,7 +189,7 @@ describe("a Proposal moved to someone else in Auctioneer 2.0", () => {
     expect(await AuctioneerReassignment.countDocuments()).toBe(1);
   });
 
-  it("ADDED: while Shane is still on the Proposal he keeps it, and Tanner sees who has it", async () => {
+  it("ADDED: while Shane is still on the Proposal he keeps his, and Tanner may claim his own", async () => {
     const shane = String((await createUser("Shane"))._id);
     const tanner = String((await createUser("Tanner"))._id);
     const { claim } = await shaneOpensTheProposal(shane);
@@ -198,7 +202,8 @@ describe("a Proposal moved to someone else in Auctioneer 2.0", () => {
     const shaneReadsBefore = readsFor(shane);
     const [row] = await integration.listAuctioneerIncoming(true, tanner);
 
-    expect(row).toMatchObject({ contractId: CONTRACT_ID, status: "claimed", claimedByMe: false, heldBy: { name: "Shane" } });
+    expect(row).toMatchObject({ contractId: CONTRACT_ID, status: "available", claimedByMe: false });
+    expect(row).not.toHaveProperty("heldBy");
     expect(row).not.toHaveProperty("claimedBy");
     expect(row).not.toHaveProperty("workItemId");
     expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean())!.claimedBy)).toBe(shane);
@@ -215,6 +220,14 @@ describe("a Proposal moved to someone else in Auctioneer 2.0", () => {
     const [shaneRow] = await integration.listAuctioneerIncoming(true, shane);
     expect(shaneRow).toMatchObject({ claimedByMe: true, workItemId: claim.workItemId });
     expect(shaneRow).not.toHaveProperty("heldBy");
+
+    // Tanner claims his own; nothing of Shane's moves, now or on a later read.
+    const tannerClaim = await integration.claimAuctioneerIncoming(row.cycleKey, tanner, "asset");
+    expect(tannerClaim.workItemId).not.toBe(claim.workItemId);
+    auctioneerLists({ [tanner]: [proposal(tanner, "Tanner Pitolay")] });
+    await integration.listAuctioneerIncoming(true, tanner);
+    expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean())!.claimedBy)).toBe(shane);
+    expect(await AuctioneerReassignment.countDocuments()).toBe(0);
   });
 
   it("a claim past the draft stage stays with Shane, without asking Auctioneer about him", async () => {
@@ -227,7 +240,8 @@ describe("a Proposal moved to someone else in Auctioneer 2.0", () => {
     const shaneReadsBefore = readsFor(shane);
     const [row] = await integration.listAuctioneerIncoming(true, tanner);
 
-    expect(row).toMatchObject({ status: "claimed", claimedByMe: false, heldBy: { name: "Shane" } });
+    expect(row).toMatchObject({ status: "available", claimedByMe: false });
+    expect(row).not.toHaveProperty("heldBy");
     expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean())!.claimedBy)).toBe(shane);
     expect(readsFor(shane)).toBe(shaneReadsBefore);
     expect(upstream.notify).not.toHaveBeenCalled();
@@ -244,8 +258,9 @@ describe("a Proposal moved to someone else in Auctioneer 2.0", () => {
       }
       return userId === tanner ? [proposal(tanner, "Tanner Pitolay")] : [];
     });
-    const [blocked] = await integration.listAuctioneerIncoming(true, tanner);
-    expect(blocked).toMatchObject({ status: "claimed", claimedByMe: false, heldBy: { name: "Shane" } });
+    const [notMoved] = await integration.listAuctioneerIncoming(true, tanner);
+    expect(notMoved).toMatchObject({ status: "available", claimedByMe: false });
+    expect(notMoved).not.toHaveProperty("heldBy");
     expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean())!.claimedBy)).toBe(shane);
 
     // The failure is not remembered: the next load asks again and moves it.

@@ -40,6 +40,7 @@ import {
 import { salvageStatusPath } from "@/services/salvage";
 import AuctioneerReopenAction from "@/components/reports/AuctioneerReopenAction";
 import ArrivalPhotoRequests, { CompletedArrivalPhotos } from "./ArrivalPhotoRequests";
+import SharedProposalActions, { assetPreviewPath, sendsThroughOriginator } from "./SharedProposalActions";
 import { assertAuthSessionCurrent, captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
 import { arrivalPhotoListKey } from "@/services/arrivalPhotoCache";
 import { formatCalendarDate } from "@/lib/calendarDate";
@@ -66,6 +67,26 @@ function messageFor(error: unknown, fallback: string) {
     fallback
   );
 }
+
+/**
+ * The server's own reason, as it wrote it, for a shared Proposal's steps
+ * (owner 2026-12-11). Not messageFor: a refusal there is not a claim race.
+ */
+function serverMessageFor(error: unknown, fallback: string) {
+  const candidate = error as {
+    response?: { data?: { message?: unknown } };
+    isAxiosError?: boolean;
+  } | null;
+  const message = candidate?.response?.data?.message;
+  if (typeof message === "string" && message.trim()) return message.trim();
+  if (error instanceof Error && !candidate?.response && !candidate?.isAxiosError && error.message.trim()) {
+    return error.message.trim();
+  }
+  return fallback;
+}
+
+/** Report states whose preview can open straight away (others are still being prepared). */
+const OPENABLE_REPORT_STATES = new Set(["preview", "declined", "pending_approval", "approved"]);
 
 // A sale's day as the day it names, not shifted by the viewer's time zone
 // (owner, 2026-10-29: the 30 Oct Winnipeg sale showed as 29 Oct; lib/calendarDate.ts).
@@ -201,6 +222,8 @@ function IncomingContent() {
     useState<AuctioneerReportType>("asset");
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  // A shared Proposal's merged report still being prepared, for the row that made it.
+  const [preparingMerge, setPreparingMerge] = useState<{ cycleKey: string; reportId: string } | null>(null);
   const reopenBusy = useRef<symbol | null>(null);
   const selectedAction = useRef<symbol | null>(null);
   const actionScope = useRef<{ userId: string; selectedKey: string | null; sessionRevision: number } | null>(null);
@@ -543,6 +566,7 @@ function IncomingContent() {
   const sendSalvageReturn = useCallback(async () => {
     const state = selected?.salvageReturn?.state;
     if (!selected?.workItemId || !isSalvageAppraisal(selected) || (state !== "ready" && state !== "failed") || !isMine(selected)) return;
+    if (sendsThroughOriginator(selected)) return;
     const action = beginSelectedAction(selected, `salvage-send:${selected.workItemId}`);
     if (!action) return;
     try {
@@ -565,6 +589,79 @@ function IncomingContent() {
       action.finish();
     }
   }, [beginSelectedAction, isMine, mutate, selected]);
+
+  /*
+     A whole-contract Proposal shared by several people (owner 2026-12-11): a
+     person sends their Asset report to the Originator (only when the server
+     says it applies) and may take it back; the Originator merges what was
+     sent into the one report that goes back to Auctioneer 2.0.
+  */
+  const sendToOriginator = useCallback(async () => {
+    if (!selected?.workItemId || selected.sharedProposal?.canSendToOriginator !== true || selected.sharedProposal.originator.isMe) return;
+    const action = beginSelectedAction(selected, `originator-send:${selected.workItemId}`);
+    if (!action) return;
+    try {
+      await AuctioneerService.sendToOriginator(selected.workItemId);
+      if (!action.isCurrent()) return;
+      await refresh().catch(() => undefined);
+    } catch (error) {
+      if (action.isCurrent()) setActionError(serverMessageFor(error, "Your report could not be sent. Refresh Incoming and try again."));
+    } finally {
+      action.finish();
+    }
+  }, [beginSelectedAction, refresh, selected]);
+
+  const takeBackFromOriginator = useCallback(async () => {
+    if (!selected?.workItemId || !selected.sharedProposal?.sentToOriginator || selected.sharedProposal.originator.isMe) return;
+    if (selected.sharedProposal.sentToOriginator.merged === true) return;
+    const action = beginSelectedAction(selected, `originator-take-back:${selected.workItemId}`);
+    if (!action) return;
+    try {
+      await AuctioneerService.takeBackFromOriginator(selected.workItemId);
+      if (!action.isCurrent()) return;
+      await refresh().catch(() => undefined);
+    } catch (error) {
+      if (action.isCurrent()) setActionError(serverMessageFor(error, "Your report could not be taken back. Refresh Incoming and try again."));
+    } finally {
+      action.finish();
+    }
+  }, [beginSelectedAction, refresh, selected]);
+
+  const mergeReceived = useCallback(async () => {
+    const shared = selected?.sharedProposal;
+    if (!selected || !shared?.originator.isMe || !shared.received?.some((entry) => !entry.merged)) return;
+    if (!selected.workItemId && selected.status !== "available") return;
+    const action = beginSelectedAction(selected, `originator-merge:${selected.cycleKey}`);
+    if (!action) return;
+    setPreparingMerge(null);
+    try {
+      let workItemId = selected.workItemId;
+      if (!workItemId) {
+        // Not claimed yet: claim it as an Asset report, without opening the form.
+        const setup = await AuctioneerService.claim(selected.cycleKey, "asset");
+        if (!action.isCurrent()) return;
+        if (!setup.workItemId || (setup.cycleKey && setup.cycleKey !== selected.cycleKey)) {
+          throw new Error("This contract could not be confirmed. Refresh Incoming to try again.");
+        }
+        workItemId = setup.workItemId;
+      }
+      const result = await AuctioneerService.mergeReceived(workItemId);
+      if (!action.isCurrent()) return;
+      if (OPENABLE_REPORT_STATES.has(result.status)) {
+        router.push(assetPreviewPath(result.reportId));
+      } else {
+        setPreparingMerge({ cycleKey: selected.cycleKey, reportId: result.reportId });
+      }
+      await refresh().catch(() => undefined);
+    } catch (error) {
+      const mergeError = serverMessageFor(error, "The reports could not be merged. Refresh Incoming and try again.");
+      if (!action.isCurrent()) return;
+      await refresh().catch(() => undefined);
+      if (action.isCurrent()) setActionError(mergeError);
+    } finally {
+      action.finish();
+    }
+  }, [beginSelectedAction, refresh, router, selected]);
 
   const primaryAction = useCallback(() => {
     if (!selected || reopenBusy.current) return;
@@ -1115,7 +1212,7 @@ function IncomingContent() {
                     role={selected.salvageReturn?.state === "failed" ? "alert" : "status"}
                   >
                     <span>{salvageReturnText(selected)}</span>
-                    {selected.salvageReturn?.state === "ready" ? (
+                    {sendsThroughOriginator(selected) ? null : selected.salvageReturn?.state === "ready" ? (
                       <button
                         className="app-button app-button--primary"
                         disabled={Boolean(busyAction)}
@@ -1135,6 +1232,18 @@ function IncomingContent() {
                       </button>
                     ) : null}
                   </div>
+                ) : null}
+
+                {selected.sharedProposal ? (
+                  <SharedProposalActions
+                    key={`${userId}:${sessionRevision}:${selected.cycleKey}`}
+                    item={selected}
+                    busy={Boolean(busyAction)}
+                    preparingReportId={preparingMerge?.cycleKey === selected.cycleKey ? preparingMerge.reportId : null}
+                    onSend={() => void sendToOriginator()}
+                    onTakeBack={() => void takeBackFromOriginator()}
+                    onMerge={() => void mergeReceived()}
+                  />
                 ) : null}
 
                 <div className={styles.detailActions}>

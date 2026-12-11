@@ -82,6 +82,14 @@ export function staleListText(staleSince: string): string {
   return `Auctioneer 2.0 is slow to answer, so this is your list${time ? ` as of ${time}` : ''}. Pull down to check again.`;
 }
 
+/** "Dec 11" for a time the server sent, or '' when it is not a time. */
+export function shortDate(value: string): string {
+  const at = new Date(value);
+  return Number.isFinite(at.getTime())
+    ? at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    : '';
+}
+
 /** "3 Schedule A items · Appraisal". */
 export function appraisalScope(itemCount: number): string {
   return `${plural(itemCount, 'Schedule A item')} · Appraisal`;

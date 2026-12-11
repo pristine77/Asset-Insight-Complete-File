@@ -1,4 +1,4 @@
-import { hasValue, plural, readableCase, sameName } from './incomingText';
+import { hasValue, plural, readableCase, sameName, shortDate } from './incomingText';
 
 describe('readableCase', () => {
   it('turns an all-capitals event title into title case, keeping codes', () => {
@@ -42,4 +42,14 @@ it('pluralises a count', () => {
   expect(plural(1, 'imported lot')).toBe('1 imported lot');
   expect(plural(0, 'imported lot')).toBe('0 imported lots');
   expect(plural(12, 'imported lot')).toBe('12 imported lots');
+});
+
+// owner 2026-12-11: when a report was sent to a shared Proposal's Originator.
+describe('shortDate', () => {
+  it('gives a short day for a time the server sent, and nothing for anything else', () => {
+    expect(shortDate('2026-12-11T15:00:00.000Z')).toBe(
+      new Date('2026-12-11T15:00:00.000Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    );
+    expect(shortDate('not a time')).toBe('');
+  });
 });

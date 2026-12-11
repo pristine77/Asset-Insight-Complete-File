@@ -346,3 +346,16 @@ describe('Change report type', () => {
       .toBe('Job not found.');
   });
 });
+
+// owner 2026-12-11: a shared Proposal's reports go through its Originator; the server's refusal reaches the user as written.
+it.each([
+  ['auctioneer_proposal_send_to_originator', 'Pat Seller merges this Proposal and sends it to Auctioneer 2.0. Send your report to Pat Seller instead.'],
+  ['auctioneer_proposal_sent_to_originator', 'You sent this report to Pat Seller to merge. Take it back first if you want to send it yourself.'],
+  ['auctioneer_proposal_merge_first', 'Merge the reports sent to you first (Sam), then send the merged report.'],
+  ['auctioneer_proposal_merge_again', 'Someone took their report back after you merged. Merge again so the merged report leaves it out.'],
+])('shows the shared Proposal refusal %s as the server wrote it', async (code, message) => {
+  jest.mocked(api.post).mockRejectedValue({ response: { status: 409, data: { success: false, code, message } } });
+  const error = await service.sendDelivery(fixture(), { destination: 'LottingBoard' }).catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect(auctioneerDeliveryErrorMessage(error)).toBe(message);
+});

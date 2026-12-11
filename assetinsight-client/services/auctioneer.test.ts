@@ -803,6 +803,159 @@ describe("Change report type", () => {
   });
 });
 
+/*
+   Owner 2026-12-11: a whole-contract Proposal shared by several people sends
+   each report to its Originator, who merges them into the one report that goes
+   back. sharedProposal is checked rather than trusted.
+*/
+describe("shared Proposal", () => {
+  const at = "2026-12-11T12:00:00.000Z";
+  const row = {
+    cycleKey: "proposal-contract:826200:user-1",
+    contractId: "contract-826200",
+    contractNo: "826200",
+    customerName: "Proposal customer",
+    eventTitle: "ProposalInAssetInsight",
+    location: "Regina",
+    kind: "unknown",
+    lotCount: 0,
+    status: "report_created",
+  };
+  async function readRows(sharedProposals: unknown[]) {
+    vi.mocked(API.get).mockResolvedValueOnce({
+      data: { success: true, data: { items: sharedProposals.map((sharedProposal, index) => ({ ...row, cycleKey: `${row.cycleKey}:${index}`, sharedProposal })) } },
+    } as any);
+    return (await AuctioneerService.getIncoming()).map((item) => item.sharedProposal);
+  }
+
+  beforeEach(() => {
+    vi.mocked(API.get).mockReset();
+    vi.mocked(API.post).mockReset();
+  });
+
+  it("keeps a well-formed person's and Originator's details", async () => {
+    const [person, sent, originator] = await readRows([
+      { originator: { id: "user-pat", name: "  Pat Lee  ", isMe: false }, canSendToOriginator: true },
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at } },
+      {
+        originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+        received: [{ workItemId: "work-a", fromName: "Shane Mooyman", reportId: "report-a", at, merged: true }],
+        merged: { reportId: "merged-1", at },
+      },
+    ]);
+    expect(person).toEqual({ originator: { id: "user-pat", name: "Pat Lee", isMe: false }, canSendToOriginator: true });
+    expect(sent).toEqual({ originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at } });
+    expect(originator).toEqual({
+      originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+      received: [{ workItemId: "work-a", fromName: "Shane Mooyman", reportId: "report-a", at, merged: true }],
+      merged: { reportId: "merged-1", at },
+    });
+  });
+
+  it("drops a sharedProposal without a well-formed Originator", async () => {
+    const rows = await readRows([
+      null,
+      "Pat Lee",
+      [{ originator: { id: "user-pat", name: "Pat Lee", isMe: false } }],
+      { canSendToOriginator: true },
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: "false" }, canSendToOriginator: true },
+      { originator: { id: "user-pat", name: "   ", isMe: false }, canSendToOriginator: true },
+      { originator: { id: "user-pat", name: "P".repeat(201), isMe: false }, canSendToOriginator: true },
+      { originator: { id: "user pat/../x", name: "Pat Lee", isMe: false }, canSendToOriginator: true },
+      { originator: { id: 42, name: "Pat Lee", isMe: false }, canSendToOriginator: true },
+      { originator: [], canSendToOriginator: true },
+    ]);
+    expect(rows).toEqual(Array(10).fill(undefined));
+  });
+
+  it("keeps a sent report's merged mark only when it is exactly true", async () => {
+    const [merged, notTrue, stringTrue] = await readRows([
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at, merged: true } },
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at, merged: false } },
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at, merged: "true" } },
+    ]);
+    const pat = { id: "user-pat", name: "Pat Lee", isMe: false };
+    expect(merged).toEqual({ originator: pat, sentToOriginator: { at, merged: true } });
+    expect(notTrue).toEqual({ originator: pat, sentToOriginator: { at } });
+    expect(stringTrue).toEqual({ originator: pat, sentToOriginator: { at } });
+  });
+
+  it("drops malformed parts on their own, and never offers sending a report twice", async () => {
+    const [notTrue, badSent, both, personWithOriginatorFields, originator] = await readRows([
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, canSendToOriginator: "true" },
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at: "yesterday" }, canSendToOriginator: 1 },
+      { originator: { id: "user-pat", name: "Pat Lee", isMe: false }, sentToOriginator: { at }, canSendToOriginator: true },
+      {
+        originator: { id: "user-pat", name: "Pat Lee", isMe: false },
+        received: [{ workItemId: "work-a", fromName: "Shane", reportId: "report-a", at, merged: false }],
+        merged: { reportId: "merged-1", at },
+      },
+      {
+        originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+        canSendToOriginator: true,
+        sentToOriginator: { at },
+        received: [
+          { workItemId: "work-a", fromName: "Shane", reportId: "report-a", at, merged: "yes" },
+          { workItemId: "work-b", fromName: "", reportId: "report-b", at, merged: false },
+          { workItemId: "work-c", fromName: "Riley", reportId: "report c<script>", at, merged: false },
+          { workItemId: "work-d", fromName: "Dana", reportId: "report-d", at: "not a date", merged: false },
+          "work-e",
+          { workItemId: "work-f", fromName: "Frank", reportId: "report-f", at, merged: false },
+          { workItemId: "work-f", fromName: "Frank again", reportId: "report-g", at, merged: true },
+        ],
+        merged: { reportId: "merged-1" },
+      },
+    ]);
+    const pat = { id: "user-pat", name: "Pat Lee", isMe: false };
+    expect(notTrue).toEqual({ originator: pat });
+    expect(badSent).toEqual({ originator: pat });
+    expect(both).toEqual({ originator: pat, sentToOriginator: { at } });
+    expect(personWithOriginatorFields).toEqual({ originator: pat });
+    expect(originator).toEqual({
+      originator: { id: "user-1", name: "Alex Morgan", isMe: true },
+      received: [{ workItemId: "work-f", fromName: "Frank", reportId: "report-f", at, merged: false }],
+    });
+  });
+
+  it("sends to the Originator, takes back and merges, each confirmed by the server", async () => {
+    vi.mocked(API.post)
+      .mockResolvedValueOnce({ data: { success: true, data: { workItemId: "work-1", originatorId: "user-pat", sentToOriginator: { name: "Pat Lee", at } } } } as any)
+      .mockResolvedValueOnce({ data: { success: true, data: { workItemId: "work-1", takenBack: true, originatorId: "user-pat" } } } as any)
+      .mockResolvedValueOnce({ data: { success: true, data: {
+        workItemId: "work-1", reportId: "merged-1", status: "processing", resumed: false, sourceCount: 3,
+        mergedFrom: ["Shane Mooyman", "Riley Moss"], lotCount: 9, merge_conflicts: [],
+      } } } as any);
+
+    await expect(AuctioneerService.sendToOriginator("work-1")).resolves.toEqual({
+      workItemId: "work-1", sentToOriginator: { name: "Pat Lee", at },
+    });
+    await expect(AuctioneerService.takeBackFromOriginator("work-1")).resolves.toEqual({ workItemId: "work-1", takenBack: true });
+    await expect(AuctioneerService.mergeReceived("work-1")).resolves.toEqual({
+      workItemId: "work-1", reportId: "merged-1", status: "processing", resumed: false, sourceCount: 3,
+      mergedFrom: ["Shane Mooyman", "Riley Moss"], lotCount: 9,
+    });
+    expect(vi.mocked(API.post).mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      ["/auctioneer/work-items/work-1/send-to-originator", {}],
+      ["/auctioneer/work-items/work-1/take-back-from-originator", {}],
+      ["/auctioneer/work-items/work-1/merge-received", {}],
+    ]);
+  });
+
+  it("refuses answers that do not confirm the step, and passes refusals on unchanged", async () => {
+    vi.mocked(API.post)
+      .mockResolvedValueOnce({ data: { success: true, data: { workItemId: "work-2", sentToOriginator: { name: "Pat Lee", at } } } } as any)
+      .mockResolvedValueOnce({ data: { success: true, data: { workItemId: "work-1" } } } as any)
+      .mockResolvedValueOnce({ data: { success: true, data: { workItemId: "work-1", status: "processing" } } } as any);
+    await expect(AuctioneerService.sendToOriginator("work-1")).rejects.toThrow("Sending your report was not confirmed.");
+    await expect(AuctioneerService.takeBackFromOriginator("work-1")).rejects.toThrow("Taking your report back was not confirmed.");
+    await expect(AuctioneerService.mergeReceived("work-1")).rejects.toThrow("The merged report was not confirmed.");
+
+    const refusal = { response: { status: 409, data: { success: false, message: "Nobody has sent you their report for this Proposal yet.", code: "auctioneer_proposal_nothing_received" } } };
+    vi.mocked(API.post).mockRejectedValueOnce(refusal);
+    await expect(AuctioneerService.mergeReceived("work-1")).rejects.toBe(refusal);
+  });
+});
+
 describe("arrivalPhotoSendErrorMessage", () => {
   const MB = 1024 * 1024;
   const photos = (count: number, each: number) => Array.from({ length: count }, () => ({ size: each }));

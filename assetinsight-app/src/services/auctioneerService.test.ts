@@ -799,3 +799,166 @@ describe('Appraisal lots in the form and camera (2026-12-07)', () => {
     expect(appraisalLotPresentation(undefined, [])).toBeUndefined();
   });
 });
+
+/*
+ * A Proposal shared by several people (owner 2026-12-11): everyone claims
+ * their own copy and sends their report to the Originator, the salesperson
+ * named on it, who merges them into one. "The 'Send to Originator' button
+ * will only show when it is applicable": the server says when.
+ */
+describe('a shared Proposal and its Originator', () => {
+  const row = {
+    cycleKey: 'cycle', contractId: 'contract', contractNo: '826200', kind: 'unknown', lotCount: 0,
+    status: 'report_created', claimedByMe: true, workItemId: 'work-1', selectedReportType: 'asset',
+  };
+  const pat = { id: 'u-pat', name: ' Pat Seller ', isMe: false };
+  const patRead = { id: 'u-pat', name: 'Pat Seller', isMe: false };
+  const sam = { workItemId: 'w-sam', fromName: 'Sam', reportId: 'r-sam', at: '2026-12-11T14:00:00.000Z', merged: true };
+  const kim = { workItemId: 'w-kim', fromName: 'Kim', reportId: 'r-kim', at: '2026-12-11T14:30:00.000Z', merged: false };
+  const read = async (...sharedProposals: unknown[]) => {
+    jest.mocked(api.get).mockResolvedValue({ data: { data: sharedProposals.map((sharedProposal, index) => ({
+      ...row, cycleKey: `cycle-${index}`, sharedProposal,
+    })) } });
+    return auctioneerService.getIncoming();
+  };
+
+  it('keeps a person’s Send and sent states, and the Originator’s received and merged reports', async () => {
+    const [send, sent, plain, mine] = await read(
+      { originator: pat, canSendToOriginator: true },
+      // Once sent, Send is never offered again.
+      { originator: pat, sentToOriginator: { at: '2026-12-11T15:00:00.000Z' }, canSendToOriginator: true },
+      { originator: pat },
+      {
+        originator: { ...pat, isMe: true },
+        received: [sam, kim],
+        merged: { reportId: 'r-merged', at: '2026-12-11T14:10:00.000Z' },
+        canSendToOriginator: true,
+        sentToOriginator: { at: '2026-12-11T15:00:00.000Z' },
+      },
+    );
+    expect(send.sharedProposal).toEqual({ originator: patRead, canSendToOriginator: true });
+    expect(sent.sharedProposal).toEqual({ originator: patRead, sentToOriginator: { at: '2026-12-11T15:00:00.000Z' } });
+    expect(plain.sharedProposal).toEqual({ originator: patRead });
+    expect(mine.sharedProposal).toEqual({
+      originator: { ...patRead, isMe: true },
+      received: [sam, kim],
+      merged: { reportId: 'r-merged', at: '2026-12-11T14:10:00.000Z' },
+    });
+  });
+
+  // The Originator's merged report already has it: it can no longer be taken back.
+  it('keeps merged on a sent report only when it is a real true', async () => {
+    const at = '2026-12-11T15:00:00.000Z';
+    const [merged, asText, notMerged] = await read(
+      { originator: pat, sentToOriginator: { at, merged: true } },
+      { originator: pat, sentToOriginator: { at, merged: 'true' } },
+      { originator: pat, sentToOriginator: { at, merged: false } },
+    );
+    expect(merged.sharedProposal).toEqual({ originator: patRead, sentToOriginator: { at, merged: true } });
+    expect(asText.sharedProposal).toEqual({ originator: patRead, sentToOriginator: { at } });
+    expect(notMerged.sharedProposal).toEqual({ originator: patRead, sentToOriginator: { at } });
+  });
+
+  it.each([
+    ['a plain name', 'Pat Seller'],
+    ['no Originator', { canSendToOriginator: true }],
+    ['an Originator without isMe', { originator: { id: 'u-pat', name: 'Pat' }, canSendToOriginator: true }],
+    ['isMe as text', { originator: { id: 'u-pat', name: 'Pat', isMe: 'false' }, canSendToOriginator: true }],
+    ['a blank id', { originator: { id: ' ', name: 'Pat', isMe: false }, canSendToOriginator: true }],
+    ['a name that is not text', { originator: { id: 'u-pat', name: 7, isMe: false }, canSendToOriginator: true }],
+    ['an overlong name', { originator: { id: 'u-pat', name: 'x'.repeat(201), isMe: false }, canSendToOriginator: true }],
+  ])('drops a sharedProposal with %s and keeps the row', async (_label, sharedProposal) => {
+    const [only] = await read(sharedProposal);
+    expect(only.contractNo).toBe('826200');
+    expect(only).not.toHaveProperty('sharedProposal');
+  });
+
+  it('leaves out each malformed part on its own', async () => {
+    const [loose, badTime, someone, mine] = await read(
+      { originator: pat, canSendToOriginator: 'true' },
+      { originator: pat, sentToOriginator: { at: 'yesterday' }, canSendToOriginator: true },
+      // received and merged belong to the Originator's own row only.
+      { originator: pat, received: [kim], merged: { reportId: 'r-merged', at: '2026-12-11T14:10:00.000Z' } },
+      {
+        originator: { ...pat, isMe: true },
+        received: [
+          sam,
+          { ...kim, merged: 'no' },
+          { ...kim, workItemId: 'w-2', reportId: '' },
+          { ...kim, workItemId: 'w-3', at: 'soon' },
+          { ...kim, workItemId: 'w-4', fromName: 'y'.repeat(201) },
+          { ...sam, fromName: 'Sam again' },
+          'Kim',
+        ],
+        merged: { reportId: 'r-merged' },
+      },
+    );
+    expect(loose.sharedProposal).toEqual({ originator: patRead });
+    expect(badTime.sharedProposal).toEqual({ originator: patRead, canSendToOriginator: true });
+    expect(someone.sharedProposal).toEqual({ originator: patRead });
+    expect(mine.sharedProposal).toEqual({ originator: { ...patRead, isMe: true }, received: [sam] });
+  });
+
+  it('reads no Originator on an Appraisal or a Proposal list row', async () => {
+    jest.mocked(api.get).mockResolvedValue({ data: { data: [
+      { ...row, kind: 'salvageAppraisal', sharedProposal: { originator: pat, canSendToOriginator: true } },
+      { ...row, cycleKey: 'list', proposalList: true, sharedProposal: { originator: pat, canSendToOriginator: true } },
+    ] } });
+    const [appraisal, list] = await auctioneerService.getIncoming();
+    expect(appraisal).not.toHaveProperty('sharedProposal');
+    expect(list).not.toHaveProperty('sharedProposal');
+  });
+
+  it('sends a report to the Originator and reads the confirmed hand-over', async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { success: true, data: {
+      workItemId: 'work/1', originatorId: 'u-pat', sentToOriginator: { name: 'Pat Seller', at: '2026-12-11T15:00:00.000Z' },
+    } } });
+    await expect(auctioneerService.sendToOriginator('work/1')).resolves.toEqual({
+      workItemId: 'work/1', originatorId: 'u-pat', sentToOriginator: { name: 'Pat Seller', at: '2026-12-11T15:00:00.000Z' },
+    });
+    expect(api.post).toHaveBeenCalledWith('/auctioneer/work-items/work%2F1/send-to-originator', {}, { timeout: 60_000 });
+  });
+
+  it('takes a report back from the Originator', async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { success: true, data: { workItemId: 'work/1', takenBack: true, originatorId: 'u-pat' } } });
+    await expect(auctioneerService.takeBackFromOriginator('work/1')).resolves.toEqual({
+      workItemId: 'work/1', takenBack: true, originatorId: 'u-pat',
+    });
+    expect(api.post).toHaveBeenCalledWith('/auctioneer/work-items/work%2F1/take-back-from-originator', {});
+  });
+
+  it('merges the reports sent to the Originator', async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { success: true, data: {
+      workItemId: 'work/1', reportId: 'r-merged', status: 'processing', resumed: false, sourceCount: 3,
+      mergedFrom: ['Sam', 'Kim', 7], lotCount: 12, merge_conflicts: [],
+    } } });
+    await expect(auctioneerService.mergeReceivedReports('work/1')).resolves.toEqual({
+      workItemId: 'work/1', reportId: 'r-merged', status: 'processing', resumed: false, sourceCount: 3,
+      mergedFrom: ['Sam', 'Kim'], lotCount: 12, conflictCount: 0,
+    });
+    expect(api.post).toHaveBeenCalledWith('/auctioneer/work-items/work%2F1/merge-received', {}, { timeout: 120_000 });
+  });
+
+  it.each([
+    ['sendToOriginator', { success: true, data: { workItemId: 'other', sentToOriginator: { name: 'Pat', at: '2026-12-11T15:00:00.000Z' } } }],
+    ['sendToOriginator', { success: true, data: { workItemId: 'work-1', sentToOriginator: { name: 'Pat', at: 'now' } } }],
+    ['sendToOriginator', { success: false, data: { workItemId: 'work-1', sentToOriginator: { name: 'Pat', at: '2026-12-11T15:00:00.000Z' } } }],
+    ['takeBackFromOriginator', { success: true, data: { workItemId: 'work-1', takenBack: 'yes' } }],
+    ['takeBackFromOriginator', { success: true, data: { workItemId: 'other', takenBack: true } }],
+    ['mergeReceivedReports', { success: true, data: { workItemId: 'work-1' } }],
+    ['mergeReceivedReports', { success: true, data: { workItemId: 'other', reportId: 'r-merged' } }],
+  ] as const)('does not report an unconfirmed %s answer as done %#', async (method, body) => {
+    jest.mocked(api.post).mockResolvedValue({ data: body });
+    await expect(auctioneerService[method]('work-1')).rejects.toThrow('not confirmed');
+  });
+
+  it.each(['sendToOriginator', 'takeBackFromOriginator', 'mergeReceivedReports'] as const)(
+    'passes a server refusal to %s through unchanged for Incoming to show',
+    async (method) => {
+      const refusal = { response: { status: 409, data: { success: false, code: 'auctioneer_proposal_handover_sent', message: 'The merged report with yours has already gone to Auctioneer 2.0.' } } };
+      jest.mocked(api.post).mockRejectedValue(refusal);
+      await expect(auctioneerService[method]('work-1')).rejects.toBe(refusal);
+      await expect(auctioneerService[method](' ')).rejects.toThrow('Refresh Incoming');
+    }
+  );
+});

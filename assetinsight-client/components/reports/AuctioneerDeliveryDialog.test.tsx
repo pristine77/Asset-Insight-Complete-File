@@ -358,6 +358,29 @@ describe("AuctioneerDeliveryDialog", () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
+  // Owner 2026-12-11: a shared Proposal's reports go back through its Originator.
+  it.each([
+    ["auctioneer_proposal_send_to_originator", "Send your report to Pat Lee to merge. Only the merged report goes back to Auctioneer 2.0."],
+    ["auctioneer_proposal_sent_to_originator", "Your report is with Pat Lee to merge. Take it back first to send it yourself."],
+    ["auctioneer_proposal_merge_first", "Merge the reports sent to you first (Shane Mooyman), then send the merged report."],
+    ["auctioneer_proposal_merge_again", "Someone took their report back after you merged. Merge again so the merged report leaves it out."],
+  ])("shows a shared Proposal refusal (%s) like other send errors", async (code, message) => {
+    const onClose = vi.fn();
+    mocks.sendDelivery.mockRejectedValueOnce({
+      response: { status: 409, data: { success: false, message, code } },
+      message: "Request failed with status code 409",
+    });
+    render(<AuctioneerDeliveryDialog open delivery={delivery} onClose={onClose} onUpdated={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(message);
+    expect(alert).not.toHaveTextContent("status code 409");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
   it.each([
     null,
     { response: { data: { message: [], error: { details: { private: "hidden" } }, code: {} } } },

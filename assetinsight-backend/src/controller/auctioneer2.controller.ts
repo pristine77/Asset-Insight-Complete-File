@@ -21,7 +21,13 @@ import {
   queueAuctioneerDelivery,
   reconcileAuctioneerDelivery,
   releaseAuctioneerClaim,
+  clearAuctioneer2IncomingCacheForUser,
 } from "../service/auctioneer2IntegrationService.js";
+import {
+  handOverToOriginator,
+  mergeReceivedForOriginator,
+  takeBackFromOriginator,
+} from "../service/auctioneerSharedProposalService.js";
 import { TransferError } from "../service/reportTransferService.js";
 import { getAuctioneerCapturePermission, reopenAuctioneerContractPart } from "../service/auctioneerContractReopenService.js";
 import { retrySalvageAppraisalReturn } from "../service/auctioneerSalvageAppraisalService.js";
@@ -185,6 +191,49 @@ export async function markAuctioneerProposalItemsNotFoundController(req: AuthReq
   try {
     const data = await markAuctioneerProposalItemsNotFound(req.params.id, requireUserId(req), req.body);
     return res.json({ success: true, data });
+  } catch (error) {
+    return sendIntegrationError(res, error);
+  }
+}
+
+/*
+   A Proposal shared by several people (owner 2026-12-11): a person sends their
+   report to the Originator, may take it back, and the Originator merges what
+   was sent. Each changes two people's Incoming, so both lists are refreshed.
+*/
+export async function sendToOriginatorController(req: AuthRequest, res: Response) {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const userId = requireUserId(req);
+    const data = await handOverToOriginator(req.params.id, userId);
+    clearAuctioneer2IncomingCacheForUser(userId);
+    if (data.originatorId) clearAuctioneer2IncomingCacheForUser(data.originatorId);
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendIntegrationError(res, error);
+  }
+}
+
+export async function takeBackFromOriginatorController(req: AuthRequest, res: Response) {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const userId = requireUserId(req);
+    const data = await takeBackFromOriginator(req.params.id, userId);
+    clearAuctioneer2IncomingCacheForUser(userId);
+    if ("originatorId" in data && data.originatorId) clearAuctioneer2IncomingCacheForUser(data.originatorId);
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendIntegrationError(res, error);
+  }
+}
+
+export async function mergeReceivedController(req: AuthRequest, res: Response) {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const userId = requireUserId(req);
+    const data = await mergeReceivedForOriginator(req.params.id, userId);
+    clearAuctioneer2IncomingCacheForUser(userId);
+    return res.status(data.resumed ? 200 : 201).json({ success: true, data });
   } catch (error) {
     return sendIntegrationError(res, error);
   }

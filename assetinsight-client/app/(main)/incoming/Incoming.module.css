@@ -522,6 +522,58 @@
   color: var(--app-danger, #dc2626);
 }
 
+/* A shared Proposal: sent to the Originator, merged by them (owner 2026-12-11). */
+.sharedProposal {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  font-size: 0.78rem;
+  color: var(--app-text-muted);
+}
+
+.sharedProposalTitle {
+  color: var(--app-text);
+  font-weight: 650;
+}
+
+.sharedProposalList {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sharedProposalList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sharedProposalMerged {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--app-success);
+  font-weight: 650;
+}
+
+.sharedProposalLink {
+  color: var(--app-accent);
+  font-weight: 650;
+  text-decoration: underline;
+}
+
+/* The confirmation sits above the contract panel, which covers the page on a narrow screen. */
+.dialogLayer {
+  position: relative;
+  z-index: 110;
+}
+
 .radio {
   width: 16px;
   height: 16px;

@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { Alert, StyleSheet } from 'react-native';
 import { act, fireEvent, render as nativeRender, screen, waitFor } from '@testing-library/react-native';
 import { ThemeProvider } from '../../context/ThemeContext';
 import AuctioneerIncoming, { retainAuctioneerAccessRevision } from './AuctioneerIncoming';
@@ -33,7 +33,7 @@ jest.mock('../../services/auctioneerService', () => ({
   isOwnIncomingWork: jest.requireActual('../../services/auctioneerService').isOwnIncomingWork,
   isAppraisal: jest.requireActual('../../services/auctioneerService').isAppraisal,
   APPRAISAL_SALVAGE_ON_WEBSITE: jest.requireActual('../../services/auctioneerService').APPRAISAL_SALVAGE_ON_WEBSITE,
-  default: { getStatus: jest.fn(), getIncoming: jest.fn(), getArrivalPhotoRequests: jest.fn(), getCompletedArrivalPhotoRequests: jest.fn(), getSetup: jest.fn(), claim: jest.fn(), getCapturePermission: jest.fn(), reopenContract: jest.fn(), sendAppraisalReport: jest.fn() },
+  default: { getStatus: jest.fn(), getIncoming: jest.fn(), getArrivalPhotoRequests: jest.fn(), getCompletedArrivalPhotoRequests: jest.fn(), getSetup: jest.fn(), claim: jest.fn(), getCapturePermission: jest.fn(), reopenContract: jest.fn(), sendAppraisalReport: jest.fn(), sendToOriginator: jest.fn(), takeBackFromOriginator: jest.fn(), mergeReceivedReports: jest.fn() },
 }));
 jest.mock('../../services/auctionManagementService', () => ({
   __esModule: true,
@@ -916,5 +916,248 @@ describe('an Appraisal from Auctioneer 2.0', () => {
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
     expect(await screen.findByText(/Open it on the Asset Insight website/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Open contract 826095/ })).toBeNull();
+  });
+});
+
+/*
+ * A Proposal shared by several people (owner 2026-12-11): everyone claims
+ * their own copy and sends their report to the Originator, the salesperson
+ * named on it, who merges them into one and sends that one to Auctioneer 2.0.
+ * "The 'Send to Originator' button will only show when it is applicable."
+ */
+describe('a shared Proposal and its Originator', () => {
+  let owner: jest.SpyInstance;
+  let alert: jest.SpyInstance;
+  beforeEach(() => {
+    owner = jest.spyOn(OfflineCaptureStore, 'getOwnerId').mockReturnValue('owner');
+    alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    owner.mockRestore();
+    alert.mockRestore();
+  });
+
+  const pat = { id: 'u-pat', name: 'Pat Seller', isMe: false };
+  const proposal: AuctioneerIncomingItem = {
+    ...available,
+    cycleKey: 'proposal-cycle',
+    contractId: 'p-contract',
+    contractNo: '826200',
+    kind: 'unknown',
+    lotCount: 0,
+    status: 'report_created',
+    claimedByMe: true,
+    workItemId: 'my-work',
+    selectedReportType: 'asset',
+    salespersonName: 'Pat Seller',
+  };
+  const canSend: AuctioneerIncomingItem = { ...proposal, sharedProposal: { originator: pat, canSendToOriginator: true } };
+  const sent: AuctioneerIncomingItem = {
+    ...proposal,
+    sharedProposal: { originator: pat, sentToOriginator: { at: '2026-12-11T15:00:00.000Z' } },
+  };
+  const sam = { workItemId: 'w-sam', fromName: 'Sam', reportId: 'r-sam', at: '2026-12-11T14:00:00.000Z', merged: false };
+  const kim = { workItemId: 'w-kim', fromName: 'Kim', reportId: 'r-kim', at: '2026-12-11T14:30:00.000Z', merged: false };
+  const originatorRow = (sharedProposal: Omit<NonNullable<AuctioneerIncomingItem['sharedProposal']>, 'originator'>, extra: Partial<AuctioneerIncomingItem> = {}): AuctioneerIncomingItem => ({
+    ...proposal,
+    ...extra,
+    sharedProposal: { originator: { ...pat, isMe: true }, ...sharedProposal },
+  });
+  const merged = { workItemId: 'my-work', reportId: 'r-merged', status: 'processing', resumed: false, sourceCount: 3, mergedFrom: ['Sam', 'Kim'], lotCount: 9, conflictCount: 0 };
+  const pressSend = (buttons?: { text?: string; onPress?: () => void }[]) => buttons?.find((button) => button.text === 'Send')?.onPress?.();
+
+  it('shows Send to the Originator only on the card where the server says it applies', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      canSend,
+      { ...proposal, cycleKey: 'p2', contractId: 'p2', contractNo: '826201', workItemId: 'w2', sharedProposal: { originator: pat } },
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByRole('button', { name: 'Send the report for contract 826200 to Pat Seller' })).toBeTruthy();
+    expect(screen.getAllByText('Send to Pat Seller')).toHaveLength(1);
+    expect(screen.getByText('Contract 826201')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /826201 to Pat Seller/ })).toBeNull();
+    expect(screen.queryByText(/to merge/)).toBeNull();
+    expect(screen.queryByText('Take back')).toBeNull();
+    expect(screen.queryByText(/is working on this contract/)).toBeNull();
+    // Both still open their own report.
+    expect(screen.getByRole('button', { name: 'Open contract 826200' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open contract 826201' })).toBeTruthy();
+  });
+
+  it('asks first, then sends the report to the Originator and refreshes Incoming', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValueOnce([canSend]).mockResolvedValue([sent]);
+    jest.mocked(auctioneerService.sendToOriginator).mockResolvedValue({
+      workItemId: 'my-work', originatorId: 'u-pat', sentToOriginator: { name: 'Pat Seller', at: '2026-12-11T15:00:00.000Z' },
+    });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    const send = await screen.findByRole('button', { name: 'Send the report for contract 826200 to Pat Seller' });
+    await fireEvent.press(send);
+    expect(alert).toHaveBeenCalledWith(
+      'Send to Pat Seller?',
+      "Pat Seller merges everyone's reports for contract 826200 and sends one report to Auctioneer 2.0. You can take yours back until then.",
+      [expect.objectContaining({ text: 'Cancel', style: 'cancel' }), expect.objectContaining({ text: 'Send' })]
+    );
+    // Cancel (the dialog closed without Send) sends nothing.
+    expect(auctioneerService.sendToOriginator).not.toHaveBeenCalled();
+
+    alert.mockImplementation((_title, _body, buttons) => pressSend(buttons));
+    await act(async () => {
+      fireEvent.press(send);
+    });
+    expect(auctioneerService.sendToOriginator).toHaveBeenCalledWith('my-work');
+    expect(await screen.findByText(/^Sent to Pat Seller to merge · .+$/)).toBeTruthy();
+    expect(screen.getByText('Contract 826200: your report was sent to Pat Seller to merge.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Take back the report for contract 826200 from Pat Seller' })).toBeTruthy();
+    expect(screen.queryByText('Send to Pat Seller')).toBeNull();
+    await waitFor(() => expect(auctioneerService.getIncoming).toHaveBeenCalledTimes(2));
+    expect(auctioneerService.getIncoming).toHaveBeenLastCalledWith(false);
+  });
+
+  it('shows the sent state and takes the report back without asking', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValueOnce([sent]).mockResolvedValue([canSend]);
+    jest.mocked(auctioneerService.takeBackFromOriginator).mockResolvedValue({ workItemId: 'my-work', takenBack: true, originatorId: 'u-pat' });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText(/^Sent to Pat Seller to merge · .+$/)).toBeTruthy();
+    expect(screen.queryByText('Send to Pat Seller')).toBeNull();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Take back the report for contract 826200 from Pat Seller' }));
+    });
+    expect(alert).not.toHaveBeenCalled();
+    expect(auctioneerService.takeBackFromOriginator).toHaveBeenCalledWith('my-work');
+    expect(await screen.findByText('Contract 826200: your report was taken back from Pat Seller.')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Send the report for contract 826200 to Pat Seller' })).toBeTruthy();
+    expect(screen.queryByText(/^Sent to Pat Seller to merge/)).toBeNull();
+    expect(auctioneerService.getIncoming).toHaveBeenCalledTimes(2);
+  });
+
+  // The Originator's merged report already has this report: it can no longer be taken back.
+  it('shows a report already in the merged report as merged, without Take back', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      { ...proposal, sharedProposal: { originator: pat, sentToOriginator: { at: '2026-12-11T15:00:00.000Z', merged: true } } },
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('Sent to Pat Seller · merged')).toBeTruthy();
+    expect(screen.queryByText('Take back')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Take back the report/ })).toBeNull();
+    expect(screen.queryByText(/Send to Pat Seller/)).toBeNull();
+    expect(screen.queryByText(/to merge/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open contract 826200' })).toBeTruthy();
+  });
+
+  it('shows a Take back the server refuses because the report was merged meanwhile', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([sent]);
+    const message = 'Pat Seller has already merged your report, so it can no longer be taken back. Ask them if something in it needs changing.';
+    jest.mocked(auctioneerService.takeBackFromOriginator).mockRejectedValue({
+      response: { status: 409, data: { success: false, code: 'auctioneer_proposal_already_merged', message } },
+    });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('button', { name: 'Take back the report for contract 826200 from Pat Seller' }));
+    });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText(/was taken back/)).toBeNull();
+  });
+
+  it('keeps the buttons disabled while a request is in flight, and shows a refusal as the server wrote it', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([sent]);
+    let refuse!: (cause: unknown) => void;
+    jest.mocked(auctioneerService.takeBackFromOriginator).mockReturnValue(new Promise((_, fail) => { refuse = fail; }));
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    const takeBack = await screen.findByRole('button', { name: 'Take back the report for contract 826200 from Pat Seller' });
+    await fireEvent.press(takeBack);
+    expect(screen.getByRole('button', { name: 'Take back the report for contract 826200 from Pat Seller' }).props.accessibilityState).toMatchObject({ disabled: true });
+    expect(screen.getByRole('button', { name: 'Open contract 826200' }).props.accessibilityState).toMatchObject({ disabled: true });
+    await fireEvent.press(takeBack);
+    expect(auctioneerService.takeBackFromOriginator).toHaveBeenCalledTimes(1);
+    await act(async () => refuse({ response: { status: 409, data: { success: false, code: 'auctioneer_proposal_handover_sending', message: 'Pat Seller is already sending the merged report with yours.' } } }));
+    expect(await screen.findByText('Pat Seller is already sending the merged report with yours.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Take back the report for contract 826200 from Pat Seller' }).props.accessibilityState).toMatchObject({ disabled: false });
+  });
+
+  it('never offers a person’s Asset report straight to Auctioneer 2.0 from Incoming', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      { ...proposal, kind: 'salvageAppraisal', salvageReturn: { state: 'ready' }, sharedProposal: { originator: pat } },
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText(/The report is approved and released/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /to Auctioneer 2.0$/ })).toBeNull();
+  });
+
+  it('lists the reports sent to the Originator and merges them into one without claiming again', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([originatorRow({ received: [sam, kim] })]);
+    jest.mocked(auctioneerService.mergeReceivedReports).mockResolvedValue(merged);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('Sent to you to merge')).toBeTruthy();
+    expect(screen.getByText(/^Sam · .+$/)).toBeTruthy();
+    expect(screen.getByText(/^Kim · .+$/)).toBeTruthy();
+    expect(screen.queryByText('Merged')).toBeNull();
+    expect(screen.queryByText(/Send to Pat Seller/)).toBeNull();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Merge the reports sent to you for contract 826200 into one report' }));
+    });
+    expect(auctioneerService.mergeReceivedReports).toHaveBeenCalledWith('my-work');
+    expect(auctioneerService.claim).not.toHaveBeenCalled();
+    expect(await screen.findByText('Contract 826200: merged report is being prepared.')).toBeTruthy();
+    await waitFor(() => expect(auctioneerService.getIncoming).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Asset form/)).toBeNull();
+  });
+
+  it('claims an unclaimed Proposal as an Asset report first, then merges, without opening the capture form', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      originatorRow({ received: [sam] }, { status: 'available', claimedByMe: false, workItemId: undefined, selectedReportType: undefined }),
+    ]);
+    jest.mocked(auctioneerService.claim).mockResolvedValue({ ...setup, workItemId: 'claimed-work', cycleKey: 'proposal-cycle', kind: 'unknown', lots: [] });
+    jest.mocked(auctioneerService.mergeReceivedReports).mockResolvedValue({ ...merged, workItemId: 'claimed-work' });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByRole('button', { name: 'Open contract 826200 as Asset' })).toBeTruthy();
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Merge the reports sent to you for contract 826200 into one report' }));
+    });
+    expect(auctioneerService.claim).toHaveBeenCalledWith('proposal-cycle', 'asset');
+    expect(auctioneerService.mergeReceivedReports).toHaveBeenCalledWith('claimed-work');
+    expect(jest.mocked(auctioneerService.claim).mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(auctioneerService.mergeReceivedReports).mock.invocationCallOrder[0]
+    );
+    expect(await screen.findByText('Contract 826200: merged report is being prepared.')).toBeTruthy();
+    expect(screen.queryByText('Asset form claimed-work')).toBeNull();
+    expect(auctioneerService.getSetup).not.toHaveBeenCalled();
+  });
+
+  it('refreshes after a claim whose merge was refused, and says why', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      originatorRow({ received: [sam] }, { status: 'available', claimedByMe: false, workItemId: undefined, selectedReportType: undefined }),
+    ]);
+    jest.mocked(auctioneerService.claim).mockResolvedValue({ ...setup, workItemId: 'claimed-work' });
+    jest.mocked(auctioneerService.mergeReceivedReports).mockRejectedValue({
+      response: { status: 409, data: { success: false, code: 'auctioneer_proposal_nothing_received', message: 'Nobody has sent you their report for this Proposal yet.' } },
+    });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await act(async () => {
+      fireEvent.press(await screen.findByRole('button', { name: 'Merge the reports sent to you for contract 826200 into one report' }));
+    });
+    expect(await screen.findByText('Nobody has sent you their report for this Proposal yet.')).toBeTruthy();
+    expect(auctioneerService.getIncoming).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/merged report is being prepared/)).toBeNull();
+  });
+
+  it('offers Merge again for a late report, and Merged report ready with Open once everything is merged', async () => {
+    const onOpenReport = jest.fn();
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([
+      originatorRow({ received: [{ ...sam, merged: true }, kim], merged: { reportId: 'r-old', at: '2026-12-11T14:10:00.000Z' } }),
+      originatorRow(
+        { received: [{ ...sam, merged: true }], merged: { reportId: 'r-merged', at: '2026-12-11T14:40:00.000Z' } },
+        { cycleKey: 'done-cycle', contractId: 'done', contractNo: '826202', workItemId: 'done-work' }
+      ),
+    ]);
+    await render(<AuctioneerIncoming onOpenReport={onOpenReport} />);
+    const again = await screen.findByRole('button', { name: 'Merge again the reports sent to you for contract 826200 into one report' });
+    expect(again).toBeTruthy();
+    expect(screen.getByText('Merge again')).toBeTruthy();
+    expect(screen.getAllByText('Merged')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /contract 826202 into one report/ })).toBeNull();
+    expect(screen.getAllByText('Merged report ready')).toHaveLength(1);
+    await fireEvent.press(screen.getByRole('button', { name: 'Open the merged report for contract 826202' }));
+    expect(onOpenReport).toHaveBeenCalledWith('r-merged', 'asset');
+    expect(screen.queryByRole('button', { name: 'Open the merged report for contract 826200' })).toBeNull();
   });
 });

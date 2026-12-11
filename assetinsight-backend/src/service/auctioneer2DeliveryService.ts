@@ -1532,6 +1532,20 @@ export async function runAuctioneerDeliveryJob(
     workItem.status = "sent";
     workItem.activeContractKey = undefined;
     await persistDelivery(workItem);
+    // The Originator's merged report of a shared Proposal (owner 2026-12-11):
+    // everyone whose report went into it is finished with it now.
+    // Fenced: the delivery is sent and saved, so nothing here may mark it failed.
+    if (workItem.proposalMerge?.sourceWorkItemIds?.length) {
+      try {
+        const { finishSharedProposalParts } = await import("./auctioneerSharedProposalService.js");
+        await finishSharedProposalParts(workItem);
+      } catch (error) {
+        console.error("[Auctioneer2Delivery] shared Proposal parts not finished", {
+          workItemId: String(workItem._id),
+          message: safeDeliveryError(error),
+        });
+      }
+    }
   } catch (error) {
     console.error("[Auctioneer2Delivery] delivery failed", {
       workItemId: String(workItem._id),

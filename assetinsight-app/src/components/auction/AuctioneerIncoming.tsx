@@ -6,6 +6,7 @@ import { getAuthOperationEpoch } from '../../services/authSessionOperation';
 import { auctioneerErrorMessage, auctioneerReopenErrorMessage, auctioneerReopenReason } from '../../services/auctioneerErrors';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   RefreshControl,
   StyleSheet,
@@ -37,6 +38,7 @@ import {
   plural,
   readableCase,
   sameName,
+  shortDate,
   staleListText,
 } from './incomingText';
 import ListNumberBadge from '../ListNumberBadge';
@@ -350,6 +352,137 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
     }
   }, []);
 
+  /*
+    A Proposal shared by several people (owner 2026-12-11): each person sends
+    their Asset report to the Originator, the salesperson named on it, who
+    merges everyone's into one report, gets it approved and sends that one to
+    Auctioneer 2.0. "The 'Send to Originator' button will only show when it is
+    applicable": the server says when (canSendToOriginator). A person may take
+    their report back until the merged report is sent.
+  */
+  const handOver = useCallback(async (item: AuctioneerIncomingItem, action: 'send' | 'takeBack') => {
+    const shared = item.sharedProposal;
+    const owner = OfflineCaptureStore.getOwnerId();
+    if (
+      claimLock.current || !item.workItemId || !shared || shared.originator.isMe ||
+      !isOwnIncomingWork(item, owner) ||
+      (action === 'send'
+        ? shared.canSendToOriginator !== true
+        : !shared.sentToOriginator || shared.sentToOriginator.merged === true)
+    ) return;
+    claimLock.current = true;
+    const epoch = getAuthOperationEpoch();
+    const isCurrent = () => mounted.current && owner === OfflineCaptureStore.getOwnerId() && epoch === getAuthOperationEpoch();
+    const name = shared.originator.name;
+    setOpening(item.cycleKey);
+    setNotice('');
+    setError('');
+    try {
+      // The card changes at once; the refresh after it brings the server's own state.
+      if (action === 'send') {
+        const result = await auctioneerService.sendToOriginator(item.workItemId);
+        if (!isCurrent()) return;
+        setItems((current) => current.map((row): AuctioneerIncomingItem =>
+          row.cycleKey === item.cycleKey && row.sharedProposal
+            ? { ...row, sharedProposal: { originator: row.sharedProposal.originator, sentToOriginator: { at: result.sentToOriginator.at } } }
+            : row));
+        setNotice(`Contract ${item.contractNo}: your report was sent to ${name} to merge.`);
+      } else {
+        await auctioneerService.takeBackFromOriginator(item.workItemId);
+        if (!isCurrent()) return;
+        setItems((current) => current.map((row): AuctioneerIncomingItem =>
+          row.cycleKey === item.cycleKey && row.sharedProposal
+            ? { ...row, sharedProposal: { originator: row.sharedProposal.originator } }
+            : row));
+        setNotice(`Contract ${item.contractNo}: your report was taken back from ${name}.`);
+      }
+      await load(true, false);
+    } catch (cause) {
+      if (isCurrent()) {
+        setError(auctioneerErrorMessage(
+          cause,
+          action === 'send'
+            ? `Your report could not be sent to ${name}. Refresh Incoming and try again.`
+            : `Your report could not be taken back from ${name}. Refresh Incoming and try again.`
+        ));
+      }
+    } finally {
+      claimLock.current = false;
+      if (isCurrent()) setOpening(null);
+    }
+  }, [load]);
+
+  const confirmSendToOriginator = useCallback((item: AuctioneerIncomingItem) => {
+    const name = item.sharedProposal?.originator.name;
+    if (!name || claimLock.current) return;
+    Alert.alert(
+      `Send to ${name}?`,
+      `${name} merges everyone's reports for contract ${item.contractNo} and sends one report to Auctioneer 2.0. You can take yours back until then.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Send', onPress: () => void handOver(item, 'send') },
+      ]
+    );
+  }, [handOver]);
+
+  /*
+    The Originator merges their own report, if they captured one, with every
+    report sent to them. Merging needs their own work item: when they have not
+    claimed the Proposal yet it is claimed as an Asset report first, without
+    opening the capture form.
+  */
+  const mergeReceived = useCallback(async (item: AuctioneerIncomingItem) => {
+    const shared = item.sharedProposal;
+    const owner = OfflineCaptureStore.getOwnerId();
+    const claiming = !item.workItemId;
+    if (
+      claimLock.current || !shared?.originator.isMe || !shared.received?.length ||
+      (claiming ? item.status !== 'available' : !isOwnIncomingWork(item, owner))
+    ) return;
+    claimLock.current = true;
+    const epoch = getAuthOperationEpoch();
+    const isCurrent = () => mounted.current && owner === OfflineCaptureStore.getOwnerId() && epoch === getAuthOperationEpoch();
+    setOpening(item.cycleKey);
+    setNotice('');
+    setError('');
+    try {
+      const workItemId = item.workItemId || (await auctioneerService.claim(item.cycleKey, 'asset')).workItemId;
+      if (!isCurrent()) return;
+      const result = await auctioneerService.mergeReceivedReports(workItemId);
+      if (!isCurrent()) return;
+      const at = new Date().toISOString();
+      // As the server leaves it: the merged report is this work item's report now.
+      setItems((current) => current.map((row): AuctioneerIncomingItem =>
+        row.cycleKey === item.cycleKey && row.sharedProposal?.originator.isMe
+          ? {
+              ...row,
+              workItemId,
+              status: 'report_created',
+              claimedByMe: true,
+              selectedReportType: 'asset',
+              sharedProposal: {
+                ...row.sharedProposal,
+                ...(row.sharedProposal.received
+                  ? { received: row.sharedProposal.received.map((entry) => ({ ...entry, merged: true })) }
+                  : {}),
+                merged: { reportId: result.reportId, at },
+              },
+            }
+          : row));
+      setNotice(`Contract ${item.contractNo}: merged report is being prepared.`);
+      await load(true, false);
+    } catch (cause) {
+      if (!isCurrent()) return;
+      const message = auctioneerErrorMessage(cause, 'The reports could not be merged. Refresh Incoming and try again.');
+      // A claim made before the merge failed stands: show it, then say what went wrong.
+      if (claiming) await load(true, false);
+      if (isCurrent()) setError(message);
+    } finally {
+      claimLock.current = false;
+      if (isCurrent()) setOpening(null);
+    }
+  }, [load]);
+
   // Closing a form or Arrival Photos reloads without a fresh Auctioneer 2.0
   // read: the server rebuilds the rows from its own claims and reports.
   const close = useCallback(() => {
@@ -460,6 +593,23 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       const returnText = appraisal && mine ? appraisalReturnText(item) : null;
       const returnState = item.salvageReturn?.state;
       const others = appraisal ? alsoWithText(item) : null;
+      // owner 2026-12-11: a shared Proposal's Originator and what this person may do about it.
+      const shared = unavailable || websiteOnly ? undefined : item.sharedProposal;
+      const originatorName = shared?.originator.name ?? '';
+      const handover =
+        shared && !shared.originator.isMe && mine && item.workItemId
+          ? shared.sentToOriginator
+            ? { sentAt: shortDate(shared.sentToOriginator.at), merged: shared.sentToOriginator.merged === true }
+            : shared.canSendToOriginator === true
+              ? { sentAt: null, merged: false }
+              : null
+          : null;
+      const received = shared?.originator.isMe ? shared.received ?? [] : [];
+      const mergedReport = shared?.originator.isMe ? shared.merged : undefined;
+      const toMerge = received.some((entry) => !entry.merged) || !mergedReport;
+      // A person's Asset report goes to the Originator, never straight to Auctioneer 2.0.
+      const viaOriginator =
+        item.sharedProposal?.originator.isMe === false && (item.selectedReportType ?? 'asset') === 'asset';
       const lots =
         appraisal
           ? appraisalScope(item.lotCount)
@@ -577,13 +727,110 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
               )}
             </View>
           )}
+          {/* A person's card on a shared Proposal: Send to the Originator, or Take back. */}
+          {handover ? (
+            <View style={styles.handover} testID="send-to-originator">
+              {handover.sentAt !== null ? (
+                <View style={styles.row}>
+                  <Feather name="check-circle" size={14} color={colors.success} />
+                  <Text style={styles.handoverLine}>
+                    {handover.merged
+                      ? `Sent to ${originatorName} · merged`
+                      : `Sent to ${originatorName} to merge${handover.sentAt ? ` · ${handover.sentAt}` : ''}`}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.handoverText}>
+                  {`${originatorName} merges everyone's reports into one for Auctioneer 2.0.`}
+                </Text>
+              )}
+              {/* Once the Originator's merged report has it, it can no longer be taken back. */}
+              {handover.merged ? null : (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    handover.sentAt !== null
+                      ? `Take back the report for contract ${item.contractNo} from ${originatorName}`
+                      : `Send the report for contract ${item.contractNo} to ${originatorName}`
+                  }
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  style={[handover.sentAt !== null ? styles.choiceButton : styles.button, busy && styles.disabled]}
+                  onPress={() =>
+                    handover.sentAt !== null ? void handOver(item, 'takeBack') : confirmSendToOriginator(item)
+                  }>
+                  <Feather
+                    name={handover.sentAt !== null ? 'corner-up-left' : 'send'}
+                    size={16}
+                    color={handover.sentAt !== null ? colors.accent : colors.accentText}
+                  />
+                  <Text
+                    style={handover.sentAt !== null ? styles.choiceButtonText : styles.buttonText}
+                    numberOfLines={1}>
+                    {handover.sentAt !== null ? 'Take back' : `Send to ${originatorName}`}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          ) : null}
+          {/* The Originator's card: the reports sent to them, and Merge. */}
+          {received.length ? (
+            <View style={styles.handover} testID="originator-received">
+              <Text style={styles.handoverHeading}>Sent to you to merge</Text>
+              {received.map((entry) => {
+                const sentAt = shortDate(entry.at);
+                return (
+                  <View key={entry.workItemId} style={styles.row}>
+                    <Feather
+                      name={entry.merged ? 'check-circle' : 'file-text'}
+                      size={14}
+                      color={entry.merged ? colors.success : colors.textMuted}
+                    />
+                    <Text style={styles.handoverLine} numberOfLines={1}>
+                      {`${entry.fromName}${sentAt ? ` · ${sentAt}` : ''}`}
+                    </Text>
+                    {entry.merged ? <Text style={styles.mergedTag}>Merged</Text> : null}
+                  </View>
+                );
+              })}
+              {toMerge ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={`${mergedReport ? 'Merge again' : 'Merge'} the reports sent to you for contract ${item.contractNo} into one report`}
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  style={[styles.button, busy && styles.disabled]}
+                  onPress={() => void mergeReceived(item)}>
+                  <Feather name="git-merge" size={16} color={colors.accentText} />
+                  <Text style={styles.buttonText}>{mergedReport ? 'Merge again' : 'Merge into one report'}</Text>
+                </TouchableOpacity>
+              ) : mergedReport ? (
+                <>
+                  <View style={styles.row}>
+                    <Feather name="check-circle" size={14} color={colors.success} />
+                    <Text style={styles.mergedReady}>Merged report ready</Text>
+                  </View>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open the merged report for contract ${item.contractNo}`}
+                    accessibilityState={{ disabled: busy }}
+                    disabled={busy}
+                    style={[styles.choiceButton, busy && styles.disabled]}
+                    onPress={() => onOpenReport(mergedReport.reportId, 'asset')}>
+                    <Feather name="file-text" size={16} color={colors.accent} />
+                    <Text style={styles.choiceButtonText}>Open</Text>
+                  </TouchableOpacity>
+                </>
+              ) : null}
+            </View>
+          ) : null}
           {returnText ? (
             <View
               style={[styles.appraisalReturn, returnState === 'failed' && styles.appraisalReturnFailed]}
               accessibilityRole={returnState === 'failed' ? 'alert' : 'text'}
               testID="appraisal-return">
               <Text style={styles.appraisalReturnText}>{returnText}</Text>
-              {returnState === 'ready' || returnState === 'failed' ? (
+              {!viaOriginator && (returnState === 'ready' || returnState === 'failed') ? (
                 <TouchableOpacity
                   accessibilityRole="button"
                   accessibilityLabel={`${returnState === 'ready' ? 'Send' : 'Retry sending'} the report for contract ${item.contractNo} to Auctioneer 2.0`}
@@ -618,7 +865,22 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
         </View>
       );
     },
-    [colors.accent, colors.accentText, colors.textMuted, open, opening, permissionRevision, reopen, sendAppraisal, styles]
+    [
+      colors.accent,
+      colors.accentText,
+      colors.success,
+      colors.textMuted,
+      confirmSendToOriginator,
+      handOver,
+      mergeReceived,
+      onOpenReport,
+      open,
+      opening,
+      permissionRevision,
+      reopen,
+      sendAppraisal,
+      styles,
+    ]
   );
 
   const completedItems = items.filter((item) => item.status === 'sent');
@@ -1071,6 +1333,21 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
     appraisalReturn: { gap: 8, marginTop: 6, padding: 10, borderRadius: 10, backgroundColor: colors.surfaceMuted },
     appraisalReturnFailed: { backgroundColor: colors.dangerSoft },
     appraisalReturnText: { fontSize: 13, lineHeight: 19, color: colors.text },
+    // A shared Proposal (owner 2026-12-11): Send to / Take back from the Originator, and what they received.
+    handover: { gap: 8, marginTop: 6, padding: 10, borderRadius: 10, backgroundColor: colors.surfaceMuted },
+    handoverHeading: { fontSize: 13, fontWeight: '700', color: colors.text },
+    handoverText: { fontSize: 13, lineHeight: 19, color: colors.text },
+    handoverLine: { flex: 1, fontSize: 13, lineHeight: 19, color: colors.text },
+    mergedTag: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.success,
+      backgroundColor: colors.successSoft,
+      borderRadius: 999,
+      paddingHorizontal: 7,
+      overflow: 'hidden',
+    },
+    mergedReady: { flex: 1, fontSize: 13, fontWeight: '700', color: colors.success },
     error: { padding: 12, backgroundColor: colors.dangerSoft, borderRadius: 8, gap: 10 },
     errorText: { color: colors.danger, fontSize: 13, lineHeight: 20 },
     retry: {

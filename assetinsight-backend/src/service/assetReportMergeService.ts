@@ -552,9 +552,18 @@ export async function mergeAssetReports(input: {
   sourceReportIds: string[];
   primaryReportId: string;
   mergeRequestId: string;
+  /**
+   * A shared Proposal's Originator merging the reports people sent them
+   * (owner 2026-12-11; auctioneerSharedProposalService.ts, which has already
+   * checked every source was sent to this user or is their own). They may own
+   * none of them, and one report sent to them is enough: the merge is how it
+   * becomes theirs to send.
+   */
+  originatorMerge?: boolean;
 }) {
   const sourceIds = Array.from(new Set((input.sourceReportIds || []).map(String).filter(Boolean)));
-  if (sourceIds.length < 2 || sourceIds.length > MAX_MERGE_SOURCES) {
+  const minimumSources = input.originatorMerge === true ? 1 : 2;
+  if (sourceIds.length < minimumSources || sourceIds.length > MAX_MERGE_SOURCES) {
     throw new AssetMergeError(`Select between 2 and ${MAX_MERGE_SOURCES} Asset reports.`);
   }
   if (!sourceIds.includes(String(input.primaryReportId))) {
@@ -600,7 +609,7 @@ export async function mergeAssetReports(input: {
   const ownsAtLeastOneSource = sources.some(
     (source) => String(source?.user?._id || source?.user || "") === String(ownerObjectId)
   );
-  if (!ownsAtLeastOneSource) {
+  if (!ownsAtLeastOneSource && input.originatorMerge !== true) {
     throw new AssetMergeError(
       "Select at least one Asset report that belongs to your account.",
       403
