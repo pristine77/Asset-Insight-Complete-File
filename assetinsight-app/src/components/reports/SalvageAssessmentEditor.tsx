@@ -10,7 +10,11 @@ import {
   type SalvageComparableEvidence,
   type SalvageCostInput,
   type SalvageReference,
+  type SalvageUsageUnit,
 } from '../../types/salvageAssessment';
+
+// 'hr' is an hour-meter reading, for equipment such as tractors.
+const USAGE_UNITS = ['', 'km', 'mi', 'hr'];
 
 export interface SalvageAssessmentEditorProps {
   assessment: SalvageAssessmentV2;
@@ -549,10 +553,10 @@ export default function SalvageAssessmentEditor({
         {!assessment.vehicleDetails && <Choice
           label="Odometer unit"
           value={data.odometerUnit}
-          options={['', 'km', 'mi']}
+          options={USAGE_UNITS}
           disabled={disabled}
           styles={styles}
-          onChange={(value) => set('odometerUnit', value as 'km' | 'mi' | null)}
+          onChange={(value) => set('odometerUnit', value as SalvageUsageUnit | null)}
         />}
         <Choice
           label="Market province"
@@ -1055,11 +1059,11 @@ export default function SalvageAssessmentEditor({
             <Choice
               label={`Comparable ${index + 1} odometer unit`}
               value={row.odometerUnit}
-              options={['', 'km', 'mi']}
+              options={USAGE_UNITS}
               disabled={disabled}
               styles={styles}
               onChange={(value) =>
-                setComparable(index, { odometerUnit: value as 'km' | 'mi' | null })
+                setComparable(index, { odometerUnit: value as SalvageUsageUnit | null })
               }
             />
             <Choice
@@ -1212,8 +1216,8 @@ export default function SalvageAssessmentEditor({
             </Text>
             <Text style={styles.text}>
               {candidate.odometer === null
-                ? 'Mileage unavailable'
-                : `${candidate.odometer} ${candidate.odometerUnit || ''}`}
+                ? 'Mileage or hours unavailable'
+                : `${candidate.odometer} ${candidate.odometerUnit === 'hr' ? 'hours' : candidate.odometerUnit || ''}`}
             </Text>
             <Text style={styles.text}>
               {candidate.condition || 'Condition unavailable'} · Brand:{' '}

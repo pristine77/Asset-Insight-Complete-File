@@ -29,7 +29,7 @@ export default function SalvageVehicleDetails({ details, overrides = {}, disable
   const renderField = (field: SalvageVehicleField) => {
     const inputId = `${prefix}-${encodeURIComponent(field.key)}`;
     const value = effective(field) ?? "";
-    const selectOptions = field.key === "odometerUnit" ? ["km", "mi"] : field.type === "checkbox" ? ["Yes", "No"] : field.key === "category" ? field.options || [] : [];
+    const selectOptions = field.key === "odometerUnit" ? ["km", "mi", "hr"] : field.type === "checkbox" ? ["Yes", "No"] : field.key === "category" ? field.options || [] : [];
     const options = [...new Set([...selectOptions, ...(value && !selectOptions.includes(value) ? [value] : [])])];
     const status = manual(field) ? value ? "User entered" : "Cleared by user"
       : field.status === "conflict" ? "Conflicting image evidence — review required"
@@ -41,7 +41,7 @@ export default function SalvageVehicleDetails({ details, overrides = {}, disable
       <label className={styles.field} htmlFor={inputId}>
         <span className={styles.vehicleLabel}>{field.label}</span>
         {selectOptions.length > 0 ? <select id={inputId} value={value} disabled={disabled} aria-describedby={`${inputId}-status`} onChange={(event) => change(event.target.value)}>
-          <option value="">Cannot find from image</option>{options.map((option) => <option value={option} key={option}>{field.key === "odometerUnit" ? option === "km" ? "Kilometres (km)" : option === "mi" ? "Miles (mi)" : option : option}</option>)}
+          <option value="">Cannot find from image</option>{options.map((option) => <option value={option} key={option}>{field.key === "odometerUnit" ? option === "km" ? "Kilometres (km)" : option === "mi" ? "Miles (mi)" : option === "hr" ? "Hours (hr)" : option : option}</option>)}
         </select> : <input id={inputId} value={value} disabled={disabled} placeholder="Cannot find from image"
           aria-describedby={`${inputId}-status`} maxLength={field.key === "vin" ? 17 : 1000}
           list={field.options?.length ? `${inputId}-options` : undefined}
@@ -72,7 +72,7 @@ export default function SalvageVehicleDetails({ details, overrides = {}, disable
   const specific = details.fields.filter((field) => field.key.startsWith("spec:"));
   return <section className={styles.section} aria-labelledby={`${prefix}-heading`}>
     <div className={styles.sectionHeading}><h2 id={`${prefix}-heading`}>Vehicle details from photos</h2><span className={styles.muted}>{missing} of {details.fields.length} fields not established</span></div>
-    <p className={`${styles.muted} mb-3`}>Only readable photo evidence is filled automatically. Check the VIN / serial plate, engine and odometer details. Add missing values or correct a reading here; your changes are labelled “User entered”.</p>
+    <p className={`${styles.muted} mb-3`}>Only readable photo evidence is filled automatically. Check the VIN / serial plate, engine and odometer or hour-meter details. Add missing values or correct a reading here; your changes are labelled “User entered”.</p>
     {details.warnings.length ? <ul className={`${styles.notice} mb-3`} aria-label="Vehicle evidence warnings">{details.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
     <div className={styles.vehicleFields}>{core.map(renderField)}</div>
     {specific.length ? <div className={styles.vehicleSpecs}><h3>Vehicle-type specifications{details.category ? ` · ${details.category}` : ""}</h3>

@@ -2,7 +2,10 @@
 
 import { useId } from "react";
 import { formatAssessmentMoney, type SalvageAssessmentInputs, type SalvageAssessmentV2,
-  type SalvageComparableEvidence, type SalvageCostInput, type SalvageReference, type SalvageAdjustment } from "@/lib/salvageAssessment";
+  type SalvageComparableEvidence, type SalvageCostInput, type SalvageReference, type SalvageAdjustment, type SalvageUsageUnit } from "@/lib/salvageAssessment";
+
+// "hr" is an hour-meter reading, for equipment such as tractors.
+const USAGE_UNITS: [string, string][] = [["km", "Kilometres"], ["mi", "Miles"], ["hr", "Hours"]];
 import styles from "./SalvagePreviewWorkspace.module.css";
 import SalvageVehicleDetails from "./SalvageVehicleDetails";
 import { salvageSystemText } from "@/lib/salvagePresentation";
@@ -142,7 +145,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
       {field("Assessment year", draft.year, (value) => update("year", value as number | null), { type: "number" })}
       {subjectText("make", "Assessment make")}{subjectText("model", "Assessment model")}{subjectText("trim", "Assessment trim")}{subjectText("powertrain", "Assessment powertrain")}{subjectText("vin", "Assessment VIN")}
       {field("Assessment odometer", draft.odometer, (value) => update("odometer", value as number | null), { type: "number" })}
-      {select("Odometer unit", draft.odometerUnit, [["km", "Kilometres"], ["mi", "Miles"]], (value) => update("odometerUnit", value as "km" | "mi" | null))}
+      {select("Odometer unit", draft.odometerUnit, USAGE_UNITS, (value) => update("odometerUnit", value as SalvageUsageUnit | null))}
       </> : null}
       {select("Market province", draft.province, PROVINCES.map((value) => [value, value]), (value) => update("province", value))}
       {subjectText("market", "Market city / region")}
@@ -240,7 +243,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
           {field(`${label} year`, comparable.year, (value) => change({ year: value as number | null }), { type: "number" })}
           {stringField("make", "make")}{stringField("model", "model")}{stringField("trim", "trim")}{stringField("powertrain", "powertrain")}{stringField("vin", "VIN")}
           {field(`${label} odometer`, comparable.odometer, (value) => change({ odometer: value as number | null }), { type: "number" })}
-          {select(`${label} odometer unit`, comparable.odometerUnit, [["km", "Kilometres"], ["mi", "Miles"]], (value) => change({ odometerUnit: value as "km" | "mi" | null }))}
+          {select(`${label} odometer unit`, comparable.odometerUnit, USAGE_UNITS, (value) => change({ odometerUnit: value as SalvageUsageUnit | null }))}
           {stringField("condition", "condition / damage")}{stringField("brand", "documented brand")}{stringField("location", "location")}
           {select(`${label} province`, comparable.province, PROVINCES.map((value) => [value, value]), (value) => change({ province: value }))}
           {stringField("country", "country code")}{rationale(`${label} appraiser rationale`, comparable.appraiserReason, (value) => change({ appraiserReason: value }))}
@@ -275,7 +278,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
             <dt>Adjusted CAD</dt><dd>{formatAssessmentMoney(candidate.adjustedPrice)}</dd>
             <dt>Evidence date / location</dt><dd>{candidate.eventDate || "Unknown"} · {candidate.location || "Unknown"} · {candidate.province || candidate.country || "Unknown"}</dd>
             <dt>Vehicle</dt><dd>{[candidate.year, candidate.make, candidate.model, candidate.trim, candidate.powertrain].filter(Boolean).join(" · ") || "Unknown"}</dd>
-            <dt>Odometer / condition</dt><dd>{candidate.odometer === null ? "Unknown mileage" : `${candidate.odometer} ${candidate.odometerUnit || "unit unknown"}`} · {candidate.condition || "Unknown condition"}</dd>
+            <dt>Odometer / condition</dt><dd>{candidate.odometer === null ? "Unknown mileage or hours" : `${candidate.odometer} ${candidate.odometerUnit === "hr" ? "hours" : candidate.odometerUnit || "unit unknown"}`} · {candidate.condition || "Unknown condition"}</dd>
             <dt>Evidence references</dt><dd>{candidate.referenceIds.join(", ") || "None"}</dd>
             {candidate.fx ? <><dt>FX observation</dt><dd>1 {candidate.currency} = CAD {candidate.fx.cadPerUnit} · {candidate.fx.date} · {candidate.fx.referenceId}</dd></> : null}
             {candidate.exclusionReasons.length ? <><dt>Why excluded</dt><dd>{candidate.exclusionReasons.join("; ")}</dd></> : null}

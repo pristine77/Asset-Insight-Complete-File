@@ -130,7 +130,8 @@ const object = (value: unknown): Json => (value && typeof value === "object" && 
 const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
 const odometerText = (value: unknown, unit: unknown) => {
   const n = num(value);
-  return n === null ? "" : `${n.toLocaleString("en-CA")} ${text(unit) || "km"}`.trim();
+  const label = text(unit) === "hr" ? "hours" : text(unit) || "km";
+  return n === null ? "" : `${n.toLocaleString("en-CA")} ${label}`.trim();
 };
 
 /** Which table row an adjustment belongs to, from its description. */

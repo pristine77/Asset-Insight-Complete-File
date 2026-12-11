@@ -17,6 +17,15 @@ export interface SalvageVehicleDetails {
 }
 /** Server-owned, auditable assessment. Legacy snapshots without this object stay legacy. */
 export const SALVAGE_ASSESSMENT_VERSION = 2 as const;
+
+/*
+  Usage is a distance (km, mi) for vehicles and an hour-meter reading (hr) for
+  equipment such as tractors (owner 2026-12-11: every Salvage report so far was
+  farm equipment and read "Unavailable", because only km or mi was accepted).
+  Hours and distance measure different things and are never converted into
+  each other.
+*/
+export type SalvageUsageUnit = "km" | "mi" | "hr";
 export type SalvageBasket = "pre_loss" | "as_is";
 export type SalvagePriceBasis = "sold" | "asking" | "reserve" | "current_bid" | "unknown";
 export interface SalvageReference {
@@ -51,7 +60,7 @@ export interface SalvageComparableEvidence {
   trim: string | null;
   powertrain: string | null;
   odometer: number | null;
-  odometerUnit: "km" | "mi" | null;
+  odometerUnit: SalvageUsageUnit | null;
   condition: string | null;
   brand: string | null;
   location: string | null;
@@ -122,7 +131,7 @@ export interface SalvageAssessmentInputs {
   powertrain: string | null;
   vin: string | null;
   odometer: number | null;
-  odometerUnit: "km" | "mi" | null;
+  odometerUnit: SalvageUsageUnit | null;
   province: string | null;
   market: string | null;
   effectiveDate: string | null;

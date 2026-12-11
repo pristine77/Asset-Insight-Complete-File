@@ -189,6 +189,14 @@ describe("canonical Canadian salvage review editor", () => {
     expect(screen.getByTestId("saved-as-is-value")).toHaveTextContent("12,000.00");
   });
 
+  it("records a supplied comparable's usage in hours", () => {
+    const changed = setup();
+    fireEvent.click(screen.getByRole("button", { name: "Add supplied comparable", hidden: true }));
+    fireEvent.change(screen.getByLabelText("Comparable 1 odometer"), { target: { value: "5200" } });
+    fireEvent.change(screen.getByLabelText("Comparable 1 odometer unit"), { target: { value: "hr" } });
+    expect(changed.mock.lastCall?.[0].suppliedComparables[0]).toMatchObject({ odometer: 5200, odometerUnit: "hr" });
+  });
+
   it("disables every editable field and mutation while report processing or saving is active", () => {
     const changed = setup(assessment(), true);
     expect(screen.getByLabelText("Assessment make")).toBeDisabled();

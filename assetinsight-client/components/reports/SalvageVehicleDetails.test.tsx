@@ -65,6 +65,14 @@ describe("Salvage image-only vehicle detail review", () => {
     expect(changed.mock.lastCall?.[0].odometerUnit).toBe("km");
   });
 
+  it("offers Hours for equipment with an hour meter", () => {
+    const changed = vi.fn();
+    render(<SalvageVehicleDetails details={fixture()} disabled={false} overrides={{}} onChange={changed} />);
+    expect(screen.getByRole("option", { name: "Hours (hr)" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Odometer unit"), { target: { value: "hr" } });
+    expect(changed.mock.lastCall?.[0].odometerUnit).toBe("hr");
+  });
+
   it("opens only valid original photo IDs and exposes rejected evidence without executable content", () => {
     const details = fixture(), showPhoto = vi.fn();
     details.fields[0].evidence[0].evidence = "<script>alert(1)</script>";

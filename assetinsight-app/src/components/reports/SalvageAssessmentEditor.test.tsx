@@ -441,3 +441,10 @@ it('leaves a reason without the software check text, and lines that are not esti
   const plain = { ...inputs.repairItems[0] };
   expect(checkedSalvageLine(plain)).toBe(plain);
 });
+
+it('records usage in hours for equipment with an hour meter', async () => {
+  const changed = jest.fn();
+  await render(<SalvageAssessmentEditor assessment={assessment} inputs={inputs} disabled={false} onChange={changed} />);
+  await fireEvent.press(screen.getByLabelText('Odometer unit: hr'));
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ odometerUnit: 'hr' }));
+});

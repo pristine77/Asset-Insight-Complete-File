@@ -4,6 +4,15 @@ import { buildSalvageVehicleDetails, normalizeSalvageVehicleOverrides, validateS
 
 /** Server-owned, auditable assessment. Legacy snapshots without this object stay legacy. */
 export const SALVAGE_ASSESSMENT_VERSION = 2 as const;
+
+/*
+  Usage is a distance (km, mi) for vehicles and an hour-meter reading (hr) for
+  equipment such as tractors (owner 2026-12-11: every Salvage report so far was
+  farm equipment and read "Unavailable", because only km or mi was accepted).
+  Hours and distance measure different things and are never converted into
+  each other.
+*/
+export type SalvageUsageUnit = "km" | "mi" | "hr";
 export type SalvageBasket = "pre_loss" | "as_is";
 export type SalvagePriceBasis = "sold" | "asking" | "reserve" | "current_bid" | "unknown";
 export interface SalvageReference {
@@ -38,7 +47,7 @@ export interface SalvageComparableEvidence {
   trim: string | null;
   powertrain: string | null;
   odometer: number | null;
-  odometerUnit: "km" | "mi" | null;
+  odometerUnit: SalvageUsageUnit | null;
   condition: string | null;
   brand: string | null;
   location: string | null;
@@ -109,7 +118,7 @@ export interface SalvageAssessmentInputs {
   powertrain: string | null;
   vin: string | null;
   odometer: number | null;
-  odometerUnit: "km" | "mi" | null;
+  odometerUnit: SalvageUsageUnit | null;
   province: string | null;
   market: string | null;
   effectiveDate: string | null;
@@ -315,7 +324,7 @@ function normalizeCandidate(value: unknown, aliases = new Map<string, string>())
     basket: raw.basket === "pre_loss" ? "pre_loss" : "as_is", title, url,
     sourceName: string(raw.sourceName, 200), listingId, vin: candidateVin, year: year(raw.year),
     make: string(raw.make, 100), model: string(raw.model, 150), trim: string(raw.trim, 150), powertrain: string(raw.powertrain, 300),
-    odometer: positive(raw.odometer), odometerUnit: raw.odometerUnit === "km" || raw.odometerUnit === "mi" ? raw.odometerUnit : null,
+    odometer: positive(raw.odometer), odometerUnit: salvageUsageUnit(raw.odometerUnit),
     condition: string(raw.condition, 3000), brand: string(raw.brand, 300), location: string(raw.location, 500), province: province(raw.province),
     country: string(raw.country, 80)?.toUpperCase() || null, eventDate: date(raw.eventDate),
     price: positive(raw.price), currency: /^[A-Z]{3}$/.test(String(raw.currency).toUpperCase()) ? String(raw.currency).toUpperCase() : null,
@@ -326,6 +335,13 @@ function normalizeCandidate(value: unknown, aliases = new Map<string, string>())
     appraiserReason: string(raw.appraiserReason, 6000), photoIds: strings(raw.photoIds, 50).filter(validPhotoId),
     eligible: false, selected: false, exclusionReasons: [], adjustedPrice: null, ageDays: null,
   };
+}
+
+/** The stored usage unit, also from the spellings listings and providers use for hours. */
+export function salvageUsageUnit(value: unknown): SalvageUsageUnit | null {
+  const unit = typeof value === "string" ? value.trim().toLowerCase().replace(/\.$/, "") : "";
+  if (unit === "km" || unit === "mi") return unit;
+  return ["hr", "hrs", "h", "hour", "hours", "heure", "heures"].includes(unit) ? "hr" : null;
 }
 
 /** Allowlisted normalization: unknown properties/provider provenance cannot enter via preview inputs. */
@@ -342,7 +358,7 @@ export function normalizeSalvageAssessmentInputs(value: unknown): SalvageAssessm
     ...(Object.prototype.hasOwnProperty.call(input, "vehicleOverrides") ? { vehicleOverrides: normalizeSalvageVehicleOverrides(input.vehicleOverrides) } : {}),
     year: year(input.year), make: string(input.make, 100), model: string(input.model ?? input.item_model, 150),
     trim: string(input.trim, 150), powertrain: string(input.powertrain, 300), vin: vin(input.vin),
-    odometer: positive(input.odometer), odometerUnit: input.odometerUnit === "km" || input.odometerUnit === "mi" ? input.odometerUnit : null,
+    odometer: positive(input.odometer), odometerUnit: salvageUsageUnit(input.odometerUnit),
     province: province(input.province), market: string(input.market, 500), effectiveDate: date(input.effectiveDate ?? input.effective_date),
     lossType: string(input.lossType ?? input.loss_type ?? input.reported_loss_type, 1000),
     condition: string(input.condition ?? input.item_condition, 4000), damageDescription: string(input.damageDescription ?? input.damage_description, 8000),
@@ -371,7 +387,7 @@ export function validateSalvageAssessmentInputs(value: unknown): { valid: boolea
   if (present(raw.year) && year(raw.year) === null) errors.push("year must be a valid vehicle year or null");
   if (present(raw.effectiveDate) && !date(raw.effectiveDate)) errors.push("effectiveDate must be a valid ISO date or null");
   if (present(raw.province) && !province(raw.province)) errors.push("province must be a Canadian province/territory code or null");
-  if (present(raw.odometerUnit) && !["km", "mi"].includes(String(raw.odometerUnit))) errors.push("odometerUnit must be km, mi or null");
+  if (present(raw.odometerUnit) && !["km", "mi", "hr"].includes(String(raw.odometerUnit))) errors.push("odometerUnit must be km, mi, hr or null");
   const groups: [string, number, string[]][] = [["repairItems", 300, ["quantity", "unitPrice"]], ["labourItems", 300, ["hours", "rate"]], ["charges", 50, ["amount"]], ["suppliedComparables", 20, ["price", "odometer"]], ["suppliedReferences", 50, []]];
   for (const [key, maximum, fields] of groups) {
     if (raw[key] !== undefined && !Array.isArray(raw[key])) { errors.push(`${key} must be an array`); continue; }
@@ -414,6 +430,8 @@ function hasEvidence(candidate: SalvageComparableEvidence, field: string, refs: 
   if (field === "price" || field === "odometer") {
     // A fetched page mentioning a number does not support a different model price.
     const numbers = (item.quote.match(/\d[\d, ]*(?:\.\d{1,2})?/g) || []).map((entry) => Number(entry.replace(/[, ]/g, "")));
+    // A number is not an hour-meter reading unless the page says hours.
+    if (field === "odometer" && candidate.odometerUnit === "hr" && !/\b(?:hours?|hrs?|h|heures?)\b/i.test(item.quote)) return false;
     return typeof value === "number" && numbers.includes(value);
   }
   if (["year", "make", "model", "condition", "brand", "location"].includes(field)) return value !== null && quote.includes(normalizedText(value));
@@ -520,8 +538,21 @@ function statedBrand(value: unknown): "normal" | "salvage" | "irreparable" | "re
   if (/^(?:rebuilt|rebuilt title|reconstructed|reconstruit|reconstruite)$/.test(text)) return "rebuilt";
   return null;
 }
+/** Both readings are known, and one is hours while the other is a distance. */
+function usageUnitsDiffer(candidate: SalvageComparableEvidence, input: SalvageAssessmentInputs): boolean {
+  if (candidate.odometer === null || !candidate.odometerUnit || input.odometer === null || !input.odometerUnit) return false;
+  return (candidate.odometerUnit === "hr") !== (input.odometerUnit === "hr");
+}
+/** Comparables may be this many model years older or newer than the subject (2022: 2018–2026). */
+export const SALVAGE_COMPARABLE_YEAR_RANGE = 4;
+function hoursGap(candidate: SalvageComparableEvidence, input: SalvageAssessmentInputs): boolean {
+  if (candidate.odometer === null || candidate.odometerUnit !== "hr" || input.odometer === null || input.odometerUnit !== "hr") return false;
+  // Conservative product selection policy, NOT a Canadian appraisal standard.
+  return Math.abs(input.odometer - candidate.odometer) > Math.max(2000, input.odometer * 0.3);
+}
 function mileageGap(candidate: SalvageComparableEvidence, input: SalvageAssessmentInputs): boolean {
   if (candidate.odometer === null || !candidate.odometerUnit || input.odometer === null || !input.odometerUnit) return false;
+  if (candidate.odometerUnit === "hr" || input.odometerUnit === "hr") return false;
   const subjectKm = input.odometer * (input.odometerUnit === "mi" ? 1.609344 : 1);
   const candidateKm = candidate.odometer * (candidate.odometerUnit === "mi" ? 1.609344 : 1);
   // Conservative product selection policy, NOT a Canadian appraisal standard.
@@ -537,12 +568,20 @@ function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageA
   if (candidate.url && !manual && !candidate.referenceIds.some((id) => refs.get(id)?.url === candidate.url)) exclusions.push("Source URL is not linked to saved evidence");
   if (candidate.price === null || candidate.price <= 0) exclusions.push("Missing supported positive price");
   if (candidate.priceBasis !== "sold" && candidate.priceBasis !== "asking") exclusions.push("Reserve, current bid or unknown price basis is not a realized/asking value");
-  if (candidate.year === null || !candidate.make || !candidate.model || !candidate.condition || candidate.odometer === null || !candidate.odometerUnit) exclusions.push("Missing critical vehicle specification, mileage or condition");
+  // A comparable's usage only matters when the subject's is known: unknown
+  // subject usage is a limitation, not a reason to reject every comparable.
+  const subjectUsage = input.odometer !== null && input.odometerUnit !== null;
+  if (candidate.year === null || !candidate.make || !candidate.model || !candidate.condition || (subjectUsage && (candidate.odometer === null || !candidate.odometerUnit))) {
+    exclusions.push(input.odometerUnit === "hr" ? "Missing critical specification, hours or condition" : "Missing critical vehicle specification, mileage or condition");
+  }
   if (!candidate.country || !candidate.location) exclusions.push("Missing market location");
-  if (input.year === null || !input.make || !input.model || input.odometer === null || !input.odometerUnit || !input.province || !input.market || !input.effectiveDate) exclusions.push("Subject identity, mileage, Canadian market or valuation date incomplete");
+  if (input.year === null || !input.make || !input.model || !input.province || !input.market || !input.effectiveDate) exclusions.push("Subject identity, Canadian market or valuation date incomplete");
   if (input.make && candidate.make && normalizedText(input.make) !== normalizedText(candidate.make)) exclusions.push("Different make requires professional selection outside automatic valuation");
   if (input.model && candidate.model && normalizedText(input.model) !== normalizedText(candidate.model)) exclusions.push("Different model requires professional selection outside automatic valuation");
-  if (input.year && candidate.year && Math.abs(input.year - candidate.year) > 2 && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Material year difference requires supported adjustment or appraiser rationale");
+  // Owner 2026-12-11: "if asset is 2022, comparable should look for 2022 to
+  // 2018 ... add newer model too": up to four model years older or newer,
+  // unless a supported adjustment or the appraiser's rationale covers more.
+  if (input.year && candidate.year && Math.abs(input.year - candidate.year) > SALVAGE_COMPARABLE_YEAR_RANGE && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Material year difference requires supported adjustment or appraiser rationale");
   if (input.trim && candidate.trim && normalizedText(input.trim) !== normalizedText(candidate.trim) && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Trim difference requires supported adjustment or appraiser rationale");
   if (input.powertrain && candidate.powertrain && normalizedText(input.powertrain) !== normalizedText(candidate.powertrain) && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Powertrain difference requires supported adjustment or appraiser rationale");
   if (input.trim && !candidate.trim && !reasoned(candidate.appraiserReason)) exclusions.push("Unknown comparable trim cannot match a known subject trim without appraiser rationale");
@@ -558,8 +597,12 @@ function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageA
     const supportedMileageAdjustment = candidate.adjustments.some((adjustment) => /\b(?:mileage|odometer|kilometres?|kilometers?|kilométrage|kilometrage)\b/.test(normalizedText(adjustment.description))
       && amountSupported(adjustment.referenceIds, adjustment.appraiserReason, refs, adjustment.amount, adjustment.description, true));
     if (mileageGap(candidate, input) && !supportedMileageAdjustment) exclusions.push("Mileage difference exceeds conservative automatic-selection policy (greater of 50,000 km or 30% of subject mileage); a supported mileage adjustment or appraiser rationale is required");
+    if (usageUnitsDiffer(candidate, input)) exclusions.push("Comparable usage is measured in different units (hours versus distance); appraiser rationale is required");
+    const supportedHoursAdjustment = candidate.adjustments.some((adjustment) => /\b(?:hours?|hour meter|hourmeter|heures?)\b/.test(normalizedText(adjustment.description))
+      && amountSupported(adjustment.referenceIds, adjustment.appraiserReason, refs, adjustment.amount, adjustment.description, true));
+    if (hoursGap(candidate, input) && !supportedHoursAdjustment) exclusions.push("Hours difference exceeds conservative automatic-selection policy (greater of 2,000 hours or 30% of subject hours); a supported hours adjustment or appraiser rationale is required");
   }
-  if (!manual) for (const field of ["price", "priceBasis", "currency", "year", "make", "model", "condition", "eventDate", "odometer", "location"]) {
+  if (!manual) for (const field of ["price", "priceBasis", "currency", "year", "make", "model", "condition", "eventDate", ...(subjectUsage ? ["odometer"] : []), "location"]) {
     if (!hasEvidence(candidate, field, refs)) exclusions.push(`Missing verified ${field} evidence`);
   }
   if (!manual && candidate.brand && !hasEvidence(candidate, "brand", refs)) exclusions.push("Missing verified brand evidence");
@@ -672,7 +715,7 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   if (!inputs.vin) add("SUBJECT_VIN_UNVERIFIED", "VIN is absent or unreadable; identity requires appraiser verification.");
   if (!inputs.province || !inputs.market || !inputs.effectiveDate) add("SUBJECT_MARKET_INCOMPLETE", "Canadian province, market and effective valuation date are required for automatic valuation.", "critical");
   if (!inputs.year || !inputs.make || !inputs.model) add("SUBJECT_IDENTITY_INCOMPLETE", "Vehicle year, make and model have not been established.", "critical");
-  if (inputs.odometer === null || !inputs.odometerUnit) add("SUBJECT_ODOMETER_UNVERIFIED", "Subject mileage and unit have not been established; automatic comparison is unavailable.");
+  if (inputs.odometer === null || !inputs.odometerUnit) add("SUBJECT_ODOMETER_UNVERIFIED", "Subject mileage or hours have not been established; comparables were selected without a usage comparison.");
   const brandRefId = inputs.brandEvidenceRef ? aliases.get(inputs.brandEvidenceRef) || inputs.brandEvidenceRef : null;
   const brandRef = brandRefId ? refs.get(brandRefId) : null;
   const suppliedBrandReference = brandRefId && inputs.suppliedReferences.some((reference) => (aliases.get(reference.id) || reference.id) === brandRefId);
@@ -697,6 +740,7 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   if (comparables.some((item) => !["CA", "CANADA"].includes(item.country || ""))) add("FOREIGN_MARKET_EVIDENCE", "Foreign-market evidence is included with any documented CAD conversion; currency conversion does not establish Canadian-market comparability.");
   if (comparables.some((item) => item.fx && item.fx.date !== inputs.effectiveDate)) add("PRIOR_DATE_FX_OBSERVATION", "A Bank of Canada daily rate from before the valuation date was used because no exact-date observation was available. Each comparable records the actual rate date (within seven days).");
   if (comparables.some((item) => item.verification === "appraiser_supplied")) add("APPRAISER_SUPPLIED_EVIDENCE", "Selected evidence includes appraiser-supplied records; the appraiser's attribution is not independent web verification.");
+  if (candidates.some((item) => hoursGap(item, inputs))) add("HOURS_SELECTION_POLICY", "Automatic selection flags an hours difference greater than the larger of 2,000 hours or 30% of subject hours. This conservative product policy is not a Canadian appraisal standard; inclusion requires a supported hours adjustment or recorded appraiser rationale.");
   if (candidates.some((item) => mileageGap(item, inputs))) add("MILEAGE_SELECTION_POLICY", "Automatic selection flags a mileage difference greater than the larger of 50,000 km or 30% of subject mileage (miles converted to kilometres). This conservative product policy is not a Canadian appraisal standard; inclusion requires a supported mileage adjustment or recorded appraiser rationale.");
   if (invalidPhotoReferences.length || invalidCandidatePhotos) add("PHOTO_REFERENCE_INVALID", "Evidence cited a photo that is not present in this report. Unsupported references are excluded from the reference ledger and automatic calculations.", "critical");
   if (photoFindings.some((item) => item.status === "not_analyzed")) add("PHOTOS_NOT_ANALYZED", "Some uploaded photos were not successfully analyzed; review the photo status list.", "critical");

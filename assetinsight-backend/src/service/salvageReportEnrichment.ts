@@ -148,7 +148,7 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
       [l("Currency conversion", "Conversion de devises", "Conversión de moneda"), c.currency === "CAD" ? "CAD" : c.fx ? `1 ${shown(c.currency)} = ${c.fx.cadPerUnit} CAD\n${c.fx.date}\n[${c.fx.referenceId}]` : unavailable],
       [l("Source and listing", "Source et annonce", "Fuente y anuncio"), [c.sourceName, c.listingId, safeSalvageSourceUrl(c.url)].filter(Boolean).join("\n") || unknown],
       [l("Vehicle and equipment", "Véhicule et équipement", "Vehículo y equipo"), [c.year, c.make, c.model, c.trim, c.powertrain].filter(v => v != null && v !== "").join(" / ") || unknown],
-      [l("Mileage and condition", "Kilométrage et état", "Kilometraje y estado"), `${shown(c.odometer)} ${text(c.odometerUnit)} / ${shown(c.condition)} / ${shown(c.brand)}`],
+      [l("Mileage and condition", "Kilométrage et état", "Kilometraje y estado"), `${shown(c.odometer)} ${text(c.odometerUnit) === "hr" ? l("hours", "heures", "horas") : text(c.odometerUnit)} / ${shown(c.condition)} / ${shown(c.brand)}`],
       [l("Market and date", "Marché et date", "Mercado y fecha"), [c.location, c.province, c.country, c.eventDate].filter(Boolean).join(" / ") || unknown],
       [l("Verification and valuation treatment", "Vérification et traitement", "Verificación y tratamiento"), `${status(c.verification)}\n${c.selected ? l("Selected for the stated conclusion", "Sélectionné pour la conclusion indiquée", "Seleccionado para la conclusión indicada") : c.eligible ? l("Eligible; not selected", "Admissible; non sélectionné", "Elegible; no seleccionado") : l("Excluded", "Exclu", "Excluido")}\n${c.exclusionReasons.map(systemMessage).join("\n")}`],
       [evidence, support(c)],
