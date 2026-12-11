@@ -167,6 +167,13 @@ describe('opening a backup cut short (owner 2026-12-10)', () => {
     expect(() => hydrateCloudDraftWithGaps(cloud, expected)).toThrow();
   });
 
+  it('keeps a draft with multiple videos in one lot on the web', () => {
+    const cloud = record();
+    cloud.media = [...cloud.media!, item(0, { clientFileId: 'clip-1', slot: 'video', mimeType: 'video/mp4' }),
+      item(1, { clientFileId: 'clip-2', slot: 'video', mimeType: 'video/mp4', ...pending })];
+    expect(() => hydrateCloudDraftWithGaps(cloud, expected)).toThrow('Open the draft on the web to preserve every clip.');
+  });
+
   it('still refuses another account, draft or older revision', () => {
     expect(() => hydrateCloudDraftWithGaps(record({ user: 'owner-b' }), expected)).toThrow();
     expect(() => hydrateCloudDraftWithGaps(record({ clientDraftId: 'other' }), expected)).toThrow();

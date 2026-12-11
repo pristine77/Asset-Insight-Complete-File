@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Calculator, ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-react";
 import { salvageAcvWorksheetTotals, type SalvageAcvComponent, type SalvageAcvWorksheet, type SalvageDamageMark } from "@/services/salvage";
 import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
 import { photoLoops } from "./SalvageDamageLoops";
+import { atPreviewScrollEnd, previewScrollContainer } from "./PreviewSections";
 import styles from "./SalvagePreviewWorkspace.module.css";
 
 /*
@@ -108,7 +109,7 @@ export function unitFigures(unit: Json, index: number) {
 export function PreviewCard({ id, number, title, description, actions, children }: {
   id: string; number?: number | string; title: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode;
 }) {
-  return <section id={id} className={styles.card} aria-labelledby={`${id}-title`}>
+  return <section id={id} className={styles.card} aria-labelledby={`${id}-title`} tabIndex={-1}>
     <div className={styles.cardHead}>
       {number !== undefined ? <span className={styles.cardNumber} aria-hidden="true">{number}</span> : null}
       <div className={styles.cardTitle}><h2 id={`${id}-title`}>{title}</h2>{description ? <p>{description}</p> : null}</div>
@@ -163,11 +164,18 @@ export function FigureTiles({ figures }: { figures: Figure[] }) {
 export type NavItem = { id: string; number: number | string; label: string; status?: string; tone?: "ok" | "need" };
 /** The sections in report order; the one on screen is marked, and a card still missing a required box says so. */
 export function SectionNav({ items, stickyTop }: { items: NavItem[]; /** Overrides the 76px offset, e.g. inside a drawer. */ stickyTop?: number }) {
+  const navRef = useRef<HTMLElement>(null);
   const [active, setActive] = useState(items[0]?.id);
   const ids = items.map((item) => item.id).join(" ");
   useEffect(() => {
     const list = ids.split(" ");
+    const root = stickyTop === undefined ? null : previewScrollContainer(navRef.current);
     const spy = () => {
+      const last = list.at(-1);
+      if (last && atPreviewScrollEnd(root)) {
+        setActive(last);
+        return;
+      }
       let current = list[0];
       for (const id of list) {
         const element = document.getElementById(id);
@@ -183,11 +191,19 @@ export function SectionNav({ items, stickyTop }: { items: NavItem[]; /** Overrid
       window.removeEventListener("scroll", spy);
       document.removeEventListener("scroll", spy, { capture: true });
     };
-  }, [ids]);
-  return <nav className={styles.toc} style={stickyTop === undefined ? undefined : { top: stickyTop }} aria-label="Report sections">
+  }, [ids, stickyTop]);
+  return <nav ref={navRef} className={styles.toc} style={stickyTop === undefined ? undefined : { top: stickyTop }} aria-label="Report sections">
     <p className={styles.tocTitle}>Report sections</p>
     <ol>{items.map((item) => <li key={item.id}><a href={`#${item.id}`} aria-current={active === item.id ? "location" : undefined}
-      onClick={(event) => { event.preventDefault(); document.getElementById(item.id)?.scrollIntoView?.({ behavior: "smooth", block: "start" }); setActive(item.id); }}>
+      onClick={(event) => {
+        event.preventDefault();
+        const section = document.getElementById(item.id);
+        if (!section) return;
+        const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        section.scrollIntoView?.({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+        section.focus({ preventScroll: true });
+        setActive(item.id);
+      }}>
       <span className={styles.tocNumber}>{item.number}</span><span className={styles.tocLabel}>{item.label}</span>
       {item.status ? <span className={item.tone === "need" ? styles.tocNeed : item.tone === "ok" ? styles.tocOk : styles.tocCount}>{item.status}</span> : null}
     </a></li>)}</ol>

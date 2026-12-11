@@ -26,7 +26,7 @@ import { useBackgroundUploads } from '../components/useBackgroundUploads';
 import backgroundUploadManager, { describeBackgroundUpload } from '../services/backgroundUploadManager';
 import reportDraftService, { isVerifiedCloudBackupOfLocal, ReportDraft } from '../services/reportDraftService';
 import DraftSyncService, { withDraftDiscard } from '../services/draftSyncService';
-import { hydrateCloudDraftWithGaps, isVerifiedDraftMedia, type CloudDraftRestore } from '../services/cloudDraftRestore';
+import { assertCloudDraftIdentity, hydrateCloudDraftWithGaps, isVerifiedDraftMedia, type CloudDraftRestore } from '../services/cloudDraftRestore';
 import {
   canAttemptDraftCloudSync,
   getDraftCloudSyncMessage,
@@ -333,8 +333,8 @@ const runDraftDelete = async (
  * Owner 2026-12-10: a backup cut short opens only when the user says so,
  * knowing what is missing and where the rest may still be.
  */
-function confirmOpenWithMissing({ missing, total, missingVideos }: CloudDraftRestore): Promise<boolean> {
-  const noun = missingVideos ? 'photos and videos' : 'photos';
+function confirmOpenWithMissing({ missing, total, lots }: CloudDraftRestore): Promise<boolean> {
+  const noun = lots.some(lot => lot.videoFiles.length > 0) ? 'media files' : 'photos';
   const kept = total - missing;
   return new Promise((resolve) => Alert.alert(
     `Some ${noun} never reached the cloud`,
@@ -890,6 +890,24 @@ const OfflineReportsScreen = ({
         if (await openLocalIfPresent() || !isCurrent()) return;
         if (heldByBackgroundUpload(localId)) {
           throw new Error('An upload now holds this draft. Keep its originals and open it from the upload bar.');
+        }
+        // Another device can finish uploading or edit the draft while the
+        // confirmation is open. Check the snapshot before creating a local
+        // copy, since that copy takes priority over the cloud thereafter.
+        const refreshed = await reportDraftService.get(cloudId).then(
+          (cloud) => ({ ok: true as const, cloud }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        if (!isCurrent() || await openLocalIfPresent() || !isCurrent()) return;
+        if (heldByBackgroundUpload(localId)) {
+          throw new Error('An upload now holds this draft. Keep its originals and open it from the upload bar.');
+        }
+        if (!refreshed.ok) throw refreshed.error;
+        const latest = refreshed.cloud;
+        assertCloudDraftIdentity(latest, { cloudId, clientDraftId: cloud.clientDraftId, ownerId, type: cloud.type });
+        if (latest.revision !== cloud.revision || latest.updatedAt !== cloud.updatedAt ||
+            latest.discardRevision !== cloud.discardRevision) {
+          throw new Error('The cloud draft changed while you were reviewing it. Refresh Drafts and open the latest copy.');
         }
       }
       const lots = restored.lots;

@@ -1086,9 +1086,12 @@ const LotListingFormSheet = ({
       Alert.alert('Choose the lot', 'Under Listing Details → Arrival Photos, choose the lot these photos are for.');
       return;
     }
-    const photos = lots
-      .flatMap((lot) => [...lot.files, ...(lot.extraFiles || [])])
-      .map((file) => ({ uri: getPhotoUploadUri(file), name: file.name, type: file.type }));
+    const arrivalFiles = lots.flatMap((lot) => [...lot.files, ...(lot.extraFiles || [])]);
+    if (arrivalFiles.some(file => file.availability === 'missing' || file.missing === true)) {
+      Alert.alert('Missing photos', 'Restore or replace the missing photos and remove their markers before sending.');
+      return;
+    }
+    const photos = arrivalFiles.map((file) => ({ uri: getPhotoUploadUri(file), name: file.name, type: file.type }));
     if (!photos.length) {
       Alert.alert('No photos yet', 'Take or add the arrival photos, then tap Send.');
       return;

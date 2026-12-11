@@ -21,7 +21,7 @@ export type PreviewNavItem = {
   attention?: boolean;
 };
 
-function scrollParent(element: HTMLElement | null): HTMLElement | null {
+export function previewScrollContainer(element: HTMLElement | null): HTMLElement | null {
   let node = element?.parentElement ?? null;
   while (node) {
     const { overflowY } = window.getComputedStyle(node);
@@ -29,6 +29,11 @@ function scrollParent(element: HTMLElement | null): HTMLElement | null {
     node = node.parentElement;
   }
   return null;
+}
+
+export function atPreviewScrollEnd(root: HTMLElement | null): boolean {
+  return Boolean(root && root.scrollHeight > root.clientHeight &&
+    root.scrollTop + root.clientHeight >= root.scrollHeight - 2);
 }
 
 export function PreviewSectionNav({
@@ -48,20 +53,30 @@ export function PreviewSectionNav({
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
     const order = ids.split("|");
+    const root = previewScrollContainer(navRef.current);
     const visible = new Map<string, boolean>();
+    const highlight = () => {
+      // The last, short section may be fully visible at the bottom without
+      // ever reaching the top of the drawer.
+      const current = atPreviewScrollEnd(root) ? order.at(-1) : order.find((id) => visible.get(id));
+      if (current) setActive(current);
+    };
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) visible.set(entry.target.id, entry.isIntersecting);
-        const first = order.find((id) => visible.get(id));
-        if (first) setActive(first);
+        highlight();
       },
-      { root: scrollParent(navRef.current), rootMargin: "-80px 0px -60% 0px" }
+      { root, rootMargin: "-80px 0px -60% 0px" }
     );
     for (const id of order) {
       const section = document.getElementById(id);
       if (section) observer.observe(section);
     }
-    return () => observer.disconnect();
+    root?.addEventListener("scroll", highlight, { passive: true });
+    return () => {
+      observer.disconnect();
+      root?.removeEventListener("scroll", highlight);
+    };
   }, [ids]);
 
   const jump = (id: string) => {

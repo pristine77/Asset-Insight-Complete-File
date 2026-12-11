@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Alert } from 'react-native';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import LotManager from './LotManager';
 import type { MixedLot } from '../camera/types';
 
@@ -15,8 +15,8 @@ jest.mock('./CameraCapture', () => ({}));
 const kept = { uri: 'https://storage.invalid/kept.jpg', name: 'kept.jpg', type: 'image/jpeg', size: 200 };
 const lost = { uri: '', originalUri: '', displayUri: '', name: 'lost.jpg', type: 'image/jpeg', size: 300, availability: 'missing' as const, missing: true };
 const initial: MixedLot[] = [{ id: 'restored-lot', lotNumber: '42', files: [kept, lost], extraFiles: [], coverIndex: 0, mode: 'single_lot' }];
-function Harness() {
-  const [lots, setLots] = useState(initial);
+function Harness({ draft = initial }: { draft?: MixedLot[] }) {
+  const [lots, setLots] = useState(draft);
   const [active, setActive] = useState(0);
   return <LotManager lots={lots} setLots={setLots} activeLotIdx={active} setActiveLotIdx={setActive} onOpenCamera={() => {}} onCreateLot={() => 0} />;
 }
@@ -29,4 +29,30 @@ it('shows a missing photo as a marked tile and explains it instead of opening an
   await fireEvent.press(screen.getByLabelText('Lot 42, photo 2 missing'));
   expect(alert).toHaveBeenCalledWith('Photo missing', expect.stringContaining('Retake it or add it from the gallery'));
   expect(alert.mock.calls[0][1]).toContain("can't be submitted while a photo is missing");
+});
+
+it('shows and removes only the selected missing report-only photo or video', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const draft = [{
+    ...initial[0],
+    extraFiles: [kept, { ...lost, clientFileId: 'missing-extra' }],
+    videoFile: { ...lost, type: 'video/mp4', name: 'clip.mp4' },
+  }];
+  await render(<Harness draft={draft} />);
+  expect(screen.getByLabelText('Lot 42, report-only photo 2 missing')).toBeTruthy();
+  expect(screen.getByText('Missing video. Remove this marker before submitting.')).toBeTruthy();
+
+  await fireEvent.press(screen.getByLabelText('Remove missing report-only photo 2 from Lot 42'));
+  const removeExtra = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === 'Remove')?.onPress;
+  expect(removeExtra).toBeDefined();
+  await act(async () => removeExtra?.());
+  expect(screen.queryByLabelText(/report-only photo .* missing/)).toBeNull();
+  expect(screen.getByLabelText('Lot 42, photo 2 missing')).toBeTruthy();
+
+  await fireEvent.press(screen.getByLabelText('Remove video from Lot 42'));
+  const removeVideo = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === 'Remove')?.onPress;
+  expect(removeVideo).toBeDefined();
+  await act(async () => removeVideo?.());
+  expect(screen.queryByText('clip.mp4')).toBeNull();
+  expect(screen.getByLabelText('Lot 42, photo 2 missing')).toBeTruthy();
 });
