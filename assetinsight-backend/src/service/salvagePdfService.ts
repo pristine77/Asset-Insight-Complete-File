@@ -8,6 +8,7 @@ import {
   configurePuppeteerPageTimeouts,
   PUPPETEER_NAVIGATION_TIMEOUT_MS,
 } from "../utils/puppeteerTimeout.js";
+import { runSalvageChromeRender, salvageRenderFailureReason, type SalvageChromeSession } from "../utils/salvageChrome.js";
 import handlebars from "handlebars";
 import sharp from "sharp";
 import fs from "fs/promises";
@@ -15,7 +16,7 @@ import path from "path";
 import { normalizeSalvageReportData, formatSalvageDate } from "./salvageReportData.js";
 import { presentSalvageSnapshot } from "./salvagePresentation.js";
 import { salvageReportSections, safeSalvageReportLink, salvageReportRowNeedsSplit } from "./salvageReportSections.js";
-import { prepareSalvagePhotos } from "./salvageImagePreparation.js";
+import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_PHOTO_MAX } from "./salvageImagePreparation.js";
 import { damageMarksByPhoto } from "../utils/salvageDamageMarks.js";
 import { renderSalvagePdfWithContents, salvagePdfPrintOptions } from "./salvagePdfLayout.js";
 import { PDFDocument } from "pdf-lib";
@@ -193,122 +194,125 @@ function salvageCoverShadeUrl(): Promise<string> {
 const salvageSlots = (count: number) => Array.from({ length: count }, (_slot, index) => ({ page: index + 1 }));
 
 async function renderSalvageAppraisalReport(reportData: any): Promise<Buffer> {
-  reportData = presentSalvageSnapshot(normalizeSalvageReportData(reportData));
-  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
   try {
-    await registerSalvageCoverPartial();
-    const template = handlebars.compile(await fs.readFile(path.resolve(process.cwd(), "src/templates/salvage-appraisal.html"), "utf-8"));
-    const logoUrl = `data:image/png;base64,${(await fs.readFile(path.resolve(process.cwd(), SALVAGE_REPORT_BRAND.logoFile))).toString("base64")}`;
-    const languageCode = String(reportData?.language || "").toLowerCase();
-    const lang: "en" | "fr" | "es" = languageCode === "fr" || languageCode === "es" ? languageCode : "en";
-    const data = JSON.parse(JSON.stringify(reportData));
-    const view: any = buildSalvageAppraisalView(data, lang);
-
-    // Photos, unit by unit: the unit pages show each photo with its damage
-    // loops drawn on; the cover shows unit 1's chosen photos clean (owner,
-    // 2026-11-01). Units are prepared one after another to bound memory.
-    const dataUri = (buffer: Buffer) => `data:image/jpeg;base64,${buffer.toString("base64")}`;
-    const units = salvageReportUnits(data);
-    const coverIndexes = salvageCoverIndexes(units[0]);
-    let coverPhotos: { src: string; index: number }[] = [];
-    for (const [unitIndex, unit] of units.entries()) {
-      const imageUrls: string[] = Array.isArray(unit.imageUrls) ? unit.imageUrls : [];
-      const clean = unitIndex === 0 ? coverIndexes : [];
-      const prepared = unit.damage_marks?.length
-        ? await prepareSalvagePhotos(imageUrls, { damageMarks: damageMarksByPhoto(unit.damage_marks, imageUrls.length), cleanCopyIndexes: clean })
-        : await prepareSalvagePhotos(imageUrls);
-      const captions: string[] = view.units[unitIndex].photoCaptions || [];
-      view.units[unitIndex].photos = prepared.map((photo, index) => ({ src: dataUri(photo.buffer), index: index + 1, caption: captions[index] || "" }));
-      // Four photos to a page, each page counted "1 / 3" (owner's samples, 2026-12-05).
-      view.units[unitIndex].photoPages = Array.from({ length: Math.ceil(prepared.length / 4) }, (_page, page) => ({
-        number: page + 1, photos: view.units[unitIndex].photos.slice(page * 4, page * 4 + 4),
-      }));
-      if (unitIndex === 0) coverPhotos = clean.map((index) => ({ src: dataUri(prepared[index].cleanBuffer ?? prepared[index].buffer), index: index + 1 }));
-    }
-
-    // The appraiser's profile (set once): signature image and CV PDF. A
-    // signature drawn in the preview signs this report instead (2026-12-05).
-    const profile = data.appraiser_profile && typeof data.appraiser_profile === "object" ? data.appraiser_profile : {};
-    const signatureSrc = await salvageReportSignature(data);
-    const pdfSlots: { anchor: string; bytes: Buffer }[] = [];
-    const cv: { slots: unknown[] } = { slots: [] };
-    if (typeof profile.cvUrl === "string" && profile.cvUrl) {
-      const loaded = await loadSalvageAppendixPdf(profile.cvUrl, "The appraiser's CV");
-      cv.slots = salvageSlots(loaded.pageCount);
-      pdfSlots.push({ anchor: "salvage-appraiser-profile", bytes: loaded.bytes });
-    }
-    // Appendices: a PDF reserves one page per page; a photo prints on its own page.
-    let appendixPages = 0;
-    for (const appendix of view.appendices) {
-      const name = `Appendix ${appendix.letter}`;
-      if (appendix.kind === "image") {
-        appendix.src = await loadSalvageAppendixImage(appendix.url, name);
-        appendix.pageCount = 1;
-      } else {
-        const loaded = await loadSalvageAppendixPdf(appendix.url, name);
-        appendix.pageCount = loaded.pageCount;
-        appendix.slots = salvageSlots(loaded.pageCount);
-        pdfSlots.push({ anchor: appendix.anchor, bytes: loaded.bytes });
-      }
-      appendixPages += appendix.pageCount;
-      if (appendixPages > SALVAGE_APPENDIX_LIMITS.totalPages) {
-        throw new Error(`The appendices exceed ${SALVAGE_APPENDIX_LIMITS.totalPages} pages.`);
-      }
-    }
-
-    const coverLogo = await salvageCoverLogo(Boolean(coverPhotos[0]));
-    const html = template({
-      ...data, v: view, coverPhotos, cv, signature_src: signatureSrc, logo_url: logoUrl, language: lang,
-      // The cover shows one photo, full bleed: the appraiser's first choice.
-      coverPhoto: coverPhotos[0], cover_logo_url: coverLogo.url, cover_logo_on_photo: coverLogo.onPhoto, cover_shade_url: coverLogo.shadeUrl, cover_brand_name: coverLogo.name,
-      tt: SALVAGE_PDF_LABELS[lang], currency: view.currency,
-      report_date_text: reportData.report_date ? formatSalvageDate(reportData.report_date, lang) : "",
-      loss_date_text: reportData.date_of_loss ? formatSalvageDate(reportData.date_of_loss, lang) : "",
-    });
-
-    browser = await puppeteer.launch({ args: ["--no-sandbox", "--disable-setuid-sandbox"], timeout: 120000 });
-    const page = await browser.newPage();
-    configurePuppeteerPageTimeouts(page);
-    await page.setJavaScriptEnabled(false);
-    await page.setRequestInterception(true);
-    page.on("request", (request) => {
-      // Every image is embedded; never fetch links or remote resources.
-      void (request.url().startsWith("data:") || request.url() === "about:blank"
-        ? request.continue() : request.abort()).catch(() => undefined);
-    });
-    await page.emulateMediaType("print");
-    await page.setContent(html, { waitUntil: "networkidle0", timeout: PUPPETEER_NAVIGATION_TIMEOUT_MS });
-    // Contents with real page numbers; uploaded PDF pages drawn onto their
-    // reserved pages; then the MCD Appraisals header and footer on every page
-    // after the cover, numbered from the report summary.
-    const labels = SALVAGE_PDF_LABELS[lang];
-    return await renderSalvagePdfWithContents(page, salvagePdfPrintOptions(), {
-      logoUrl,
-      title: view.title,
-      fileLabel: labels.fileNumber,
-      fileNumber: String(reportData.file_number || "-"),
-      confidential: labels.confidential,
-      pageLabel: labels.page,
-      ofLabel: labels.of,
-      coverLabel: labels.cover,
-      contentsLabel: labels.contents,
-      language: lang,
-      brandName: SALVAGE_REPORT_BRAND.name,
-    }, async (bytes, anchorPages) => {
-      if (!pdfSlots.length) return bytes;
-      const pdf = await PDFDocument.load(bytes);
-      for (const slot of pdfSlots) {
-        const start = anchorPages[slot.anchor];
-        if (!start) throw new Error("A reserved appendix page could not be found.");
-        await drawSalvageAppendixPages(pdf, slot.bytes, start);
-      }
-      return pdf.save();
-    });
+    return await runSalvageChromeRender("building the PDF report", (chrome) => renderSalvageAppraisalPdf(chrome, reportData));
   } catch (error) {
-    throw Object.assign(new Error("Failed to generate PDF report."), { cause: error });
-  } finally {
-    await browser?.close().catch(() => undefined);
+    throw Object.assign(new Error(`Failed to generate PDF report: ${salvageRenderFailureReason(error)}`), { cause: error });
   }
+}
+
+async function renderSalvageAppraisalPdf(chrome: SalvageChromeSession, reportData: any): Promise<Buffer> {
+  reportData = presentSalvageSnapshot(normalizeSalvageReportData(reportData));
+  await registerSalvageCoverPartial();
+  const template = handlebars.compile(await fs.readFile(path.resolve(process.cwd(), "src/templates/salvage-appraisal.html"), "utf-8"));
+  const logoUrl = `data:image/png;base64,${(await fs.readFile(path.resolve(process.cwd(), SALVAGE_REPORT_BRAND.logoFile))).toString("base64")}`;
+  const languageCode = String(reportData?.language || "").toLowerCase();
+  const lang: "en" | "fr" | "es" = languageCode === "fr" || languageCode === "es" ? languageCode : "en";
+  const data = JSON.parse(JSON.stringify(reportData));
+  const view: any = buildSalvageAppraisalView(data, lang);
+
+  // Photos, unit by unit: the unit pages show each photo with its damage
+  // loops drawn on; the cover shows unit 1's chosen photos clean (owner,
+  // 2026-11-01). Units are prepared one after another to bound memory.
+  const dataUri = (buffer: Buffer) => `data:image/jpeg;base64,${buffer.toString("base64")}`;
+  const units = salvageReportUnits(data);
+  const coverIndexes = salvageCoverIndexes(units[0]);
+  let coverPhotos: { src: string; index: number }[] = [];
+  for (const [unitIndex, unit] of units.entries()) {
+    const imageUrls: string[] = Array.isArray(unit.imageUrls) ? unit.imageUrls : [];
+    const clean = unitIndex === 0 ? coverIndexes : [];
+    // Two photos to a row, about 85 mm wide: 1200 px still prints them at over
+    // 300 dpi and halves the page Chrome loads (94687: 19.5 MB to 9.7 MB). The
+    // full-bleed cover keeps a clean 1600 px copy.
+    const prepared = await prepareSalvagePhotos(imageUrls, {
+      ...(unit.damage_marks?.length ? { damageMarks: damageMarksByPhoto(unit.damage_marks, imageUrls.length) } : {}),
+      maxDimension: SALVAGE_PDF_PHOTO_MAX, cleanCopyIndexes: clean, cleanCopyMaxDimension: SALVAGE_DOCUMENT_PHOTO_MAX,
+    });
+    const captions: string[] = view.units[unitIndex].photoCaptions || [];
+    view.units[unitIndex].photos = prepared.map((photo, index) => ({ src: dataUri(photo.buffer), index: index + 1, caption: captions[index] || "" }));
+    // Four photos to a page, each page counted "1 / 3" (owner's samples, 2026-12-05).
+    view.units[unitIndex].photoPages = Array.from({ length: Math.ceil(prepared.length / 4) }, (_page, page) => ({
+      number: page + 1, photos: view.units[unitIndex].photos.slice(page * 4, page * 4 + 4),
+    }));
+    if (unitIndex === 0) coverPhotos = clean.map((index) => ({ src: dataUri(prepared[index].cleanBuffer ?? prepared[index].buffer), index: index + 1 }));
+  }
+
+  // The appraiser's profile (set once): signature image and CV PDF. A
+  // signature drawn in the preview signs this report instead (2026-12-05).
+  const profile = data.appraiser_profile && typeof data.appraiser_profile === "object" ? data.appraiser_profile : {};
+  const signatureSrc = await salvageReportSignature(data);
+  const pdfSlots: { anchor: string; bytes: Buffer }[] = [];
+  const cv: { slots: unknown[] } = { slots: [] };
+  if (typeof profile.cvUrl === "string" && profile.cvUrl) {
+    const loaded = await loadSalvageAppendixPdf(profile.cvUrl, "The appraiser's CV");
+    cv.slots = salvageSlots(loaded.pageCount);
+    pdfSlots.push({ anchor: "salvage-appraiser-profile", bytes: loaded.bytes });
+  }
+  // Appendices: a PDF reserves one page per page; a photo prints on its own page.
+  let appendixPages = 0;
+  for (const appendix of view.appendices) {
+    const name = `Appendix ${appendix.letter}`;
+    if (appendix.kind === "image") {
+      appendix.src = await loadSalvageAppendixImage(appendix.url, name);
+      appendix.pageCount = 1;
+    } else {
+      const loaded = await loadSalvageAppendixPdf(appendix.url, name);
+      appendix.pageCount = loaded.pageCount;
+      appendix.slots = salvageSlots(loaded.pageCount);
+      pdfSlots.push({ anchor: appendix.anchor, bytes: loaded.bytes });
+    }
+    appendixPages += appendix.pageCount;
+    if (appendixPages > SALVAGE_APPENDIX_LIMITS.totalPages) {
+      throw new Error(`The appendices exceed ${SALVAGE_APPENDIX_LIMITS.totalPages} pages.`);
+    }
+  }
+
+  const coverLogo = await salvageCoverLogo(Boolean(coverPhotos[0]));
+  const html = template({
+    ...data, v: view, coverPhotos, cv, signature_src: signatureSrc, logo_url: logoUrl, language: lang,
+    // The cover shows one photo, full bleed: the appraiser's first choice.
+    coverPhoto: coverPhotos[0], cover_logo_url: coverLogo.url, cover_logo_on_photo: coverLogo.onPhoto, cover_shade_url: coverLogo.shadeUrl, cover_brand_name: coverLogo.name,
+    tt: SALVAGE_PDF_LABELS[lang], currency: view.currency,
+    report_date_text: reportData.report_date ? formatSalvageDate(reportData.report_date, lang) : "",
+    loss_date_text: reportData.date_of_loss ? formatSalvageDate(reportData.date_of_loss, lang) : "",
+  });
+
+  const page = await chrome.openPage();
+  await page.setJavaScriptEnabled(false);
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    // Every image is embedded; never fetch links or remote resources.
+    void (request.url().startsWith("data:") || request.url() === "about:blank"
+      ? request.continue() : request.abort()).catch(() => undefined);
+  });
+  await page.emulateMediaType("print");
+  await page.setContent(html, { waitUntil: "networkidle0", timeout: PUPPETEER_NAVIGATION_TIMEOUT_MS });
+  // Contents with real page numbers; uploaded PDF pages drawn onto their
+  // reserved pages; then the MCD Appraisals header and footer on every page
+  // after the cover, numbered from the report summary.
+  const labels = SALVAGE_PDF_LABELS[lang];
+  return await renderSalvagePdfWithContents(page, salvagePdfPrintOptions(), {
+    logoUrl,
+    title: view.title,
+    fileLabel: labels.fileNumber,
+    fileNumber: String(reportData.file_number || "-"),
+    confidential: labels.confidential,
+    pageLabel: labels.page,
+    ofLabel: labels.of,
+    coverLabel: labels.cover,
+    contentsLabel: labels.contents,
+    language: lang,
+    brandName: SALVAGE_REPORT_BRAND.name,
+  }, async (bytes, anchorPages) => {
+    if (!pdfSlots.length) return bytes;
+    const pdf = await PDFDocument.load(bytes);
+    for (const slot of pdfSlots) {
+      const start = anchorPages[slot.anchor];
+      if (!start) throw new Error("A reserved appendix page could not be found.");
+      await drawSalvageAppendixPages(pdf, slot.bytes, start);
+    }
+    return pdf.save();
+  });
 }
 
 // Word cannot lay out a full-bleed photo under an overlapping panel. Embed the
@@ -318,52 +322,55 @@ export async function renderSalvageDocxCover(
   reportData: any,
   photos: Awaited<ReturnType<typeof prepareSalvagePhotos>>,
 ): Promise<Buffer> {
-  reportData = presentSalvageSnapshot(normalizeSalvageReportData(reportData));
-  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
   try {
-    await registerSalvageCoverPartial();
-    const languageCode = String(reportData?.language || "").toLowerCase();
-    const lang: "en" | "fr" | "es" = languageCode === "fr" || languageCode === "es" ? languageCode : "en";
-    const data = JSON.parse(JSON.stringify(reportData));
-    const view = buildSalvageAppraisalView(data, lang);
-    const [coverIndex] = salvageCoverIndexes(salvageReportUnits(data)[0] || {});
-    const photo = coverIndex === undefined ? undefined : photos[coverIndex];
-    const coverPhoto = photo
-      ? { src: `data:image/jpeg;base64,${(photo.cleanBuffer ?? photo.buffer).toString("base64")}`, index: coverIndex + 1 }
-      : undefined;
-    const logo = await salvageCoverLogo(Boolean(coverPhoto));
-    const html = handlebars.compile(
-      '<!doctype html><html><head><meta charset="utf-8"><style>@page { size: A4; margin: 0; } html, body { margin: 0; padding: 0; background: #fff; }</style></head><body>{{> salvageCover}}</body></html>'
-    )({ v: view, coverPhoto, cover_logo_url: logo.url, cover_logo_on_photo: logo.onPhoto, cover_shade_url: logo.shadeUrl, cover_brand_name: logo.name });
-
-    browser = await puppeteer.launch({ args: ["--no-sandbox", "--disable-setuid-sandbox"], timeout: 120000 });
-    const page = await browser.newPage();
-    configurePuppeteerPageTimeouts(page);
-    await page.setJavaScriptEnabled(false);
-    await page.setRequestInterception(true);
-    page.on("request", (request) => {
-      // The photo and logo are embedded; never fetch links or remote resources.
-      void (request.url().startsWith("data:") || request.url() === "about:blank"
-        ? request.continue() : request.abort()).catch(() => undefined);
-    });
-    await page.emulateMediaType("print");
-    await page.setViewport({ width: 794, height: 1123, deviceScaleFactor: 2.5 });
-    await page.setContent(html, { waitUntil: "networkidle0", timeout: PUPPETEER_NAVIGATION_TIMEOUT_MS });
-    await page.evaluate(async () => {
-      await document.fonts.ready;
-      await Promise.all(Array.from(document.images).map(async (image) => {
-        await image.decode();
-        if (!image.naturalWidth) throw new Error("Cover image failed to render");
-      }));
-    });
-    const cover = await page.$(".cover");
-    if (!cover) throw new Error("Salvage cover is missing");
-    return Buffer.from(await cover.screenshot({ type: "png", omitBackground: false }));
+    return await runSalvageChromeRender("drawing the Word report cover", (chrome) => renderSalvageCoverPicture(chrome, reportData, photos));
   } catch (error) {
-    throw Object.assign(new Error("Failed to generate Salvage DOCX cover."), { cause: error });
-  } finally {
-    await browser?.close().catch(() => undefined);
+    throw Object.assign(new Error(`Failed to generate Salvage DOCX cover: ${salvageRenderFailureReason(error)}`), { cause: error });
   }
+}
+
+async function renderSalvageCoverPicture(
+  chrome: SalvageChromeSession,
+  reportData: any,
+  photos: Awaited<ReturnType<typeof prepareSalvagePhotos>>,
+): Promise<Buffer> {
+  reportData = presentSalvageSnapshot(normalizeSalvageReportData(reportData));
+  await registerSalvageCoverPartial();
+  const languageCode = String(reportData?.language || "").toLowerCase();
+  const lang: "en" | "fr" | "es" = languageCode === "fr" || languageCode === "es" ? languageCode : "en";
+  const data = JSON.parse(JSON.stringify(reportData));
+  const view = buildSalvageAppraisalView(data, lang);
+  const [coverIndex] = salvageCoverIndexes(salvageReportUnits(data)[0] || {});
+  const photo = coverIndex === undefined ? undefined : photos[coverIndex];
+  const coverPhoto = photo
+    ? { src: `data:image/jpeg;base64,${(photo.cleanBuffer ?? photo.buffer).toString("base64")}`, index: coverIndex + 1 }
+    : undefined;
+  const logo = await salvageCoverLogo(Boolean(coverPhoto));
+  const html = handlebars.compile(
+    '<!doctype html><html><head><meta charset="utf-8"><style>@page { size: A4; margin: 0; } html, body { margin: 0; padding: 0; background: #fff; }</style></head><body>{{> salvageCover}}</body></html>'
+  )({ v: view, coverPhoto, cover_logo_url: logo.url, cover_logo_on_photo: logo.onPhoto, cover_shade_url: logo.shadeUrl, cover_brand_name: logo.name });
+
+  const page = await chrome.openPage();
+  await page.setJavaScriptEnabled(false);
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    // The photo and logo are embedded; never fetch links or remote resources.
+    void (request.url().startsWith("data:") || request.url() === "about:blank"
+      ? request.continue() : request.abort()).catch(() => undefined);
+  });
+  await page.emulateMediaType("print");
+  await page.setViewport({ width: 794, height: 1123, deviceScaleFactor: 2.5 });
+  await page.setContent(html, { waitUntil: "networkidle0", timeout: PUPPETEER_NAVIGATION_TIMEOUT_MS });
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(Array.from(document.images).map(async (image) => {
+      await image.decode();
+      if (!image.naturalWidth) throw new Error("Cover image failed to render");
+    }));
+  });
+  const cover = await page.$(".cover");
+  if (!cover) throw new Error("Salvage cover is missing");
+  return Buffer.from(await cover.screenshot({ type: "png", omitBackground: false }));
 }
 
 const SALVAGE_PDF_LABELS = {

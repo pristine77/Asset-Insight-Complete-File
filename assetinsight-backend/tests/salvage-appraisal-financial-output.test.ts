@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const output = vi.hoisted(() => ({ html: "" }));
 vi.mock("puppeteer", () => ({ default: { launch: vi.fn(async () => ({
-  close: async () => undefined,
+  close: async () => undefined, on: () => undefined,
   newPage: async () => ({
     setDefaultTimeout: () => undefined, setDefaultNavigationTimeout: () => undefined,
     setJavaScriptEnabled: async () => undefined, setRequestInterception: async () => undefined,

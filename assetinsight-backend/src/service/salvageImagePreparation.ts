@@ -14,10 +14,17 @@ import { drawDamageLoops, salvageDamageCropBox, type SalvageDamageMark } from ".
  * The report cover shows clean photos (owner, 2026-11-01: "clean photos on
  * the cover"): for the indexes in cleanCopyIndexes, a marked photo also
  * returns cleanBuffer, the same copy without its loops, from the same download.
+ * With cleanCopyMaxDimension, every photo in cleanCopyIndexes returns a clean
+ * copy at that size, marked or not (the PDF's photo pages use smaller copies
+ * than its full-bleed cover).
  */
 export type SalvagePreparedPhoto = { buffer: Buffer; width: number; height: number; damageCrops?: Buffer[]; cleanBuffer?: Buffer };
 export const SALVAGE_MAX_PHOTOS = 50;
 export const SALVAGE_AI_BATCH_SIZE = 10;
+/** Longest side of a document copy (Word report, PDF cover). */
+export const SALVAGE_DOCUMENT_PHOTO_MAX = 1600;
+/** Longest side of a PDF photo-page copy: two to a row, about 85 mm wide. */
+export const SALVAGE_PDF_PHOTO_MAX = 1200;
 
 /** Ephemeral AI/document copies only; stored originals and URL order are unchanged. */
 export async function prepareSalvagePhotos(imageUrls: string[], options: {
@@ -28,7 +35,14 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
   damageCloseUps?: boolean;
   /** Photos that also need a copy without loops (the report cover). */
   cleanCopyIndexes?: number[];
+  /** Longest side of each copy; SALVAGE_DOCUMENT_PHOTO_MAX when not given. */
+  maxDimension?: number;
+  /** Make every clean copy at this size instead of reusing the photo's own copy. */
+  cleanCopyMaxDimension?: number;
 } = {}): Promise<SalvagePreparedPhoto[]> {
+  const copy = (input: Buffer, size: number) => sharp(input, { limitInputPixels: 40_000_000 })
+    .rotate().resize({ width: size, height: size, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 82 }).toBuffer({ resolveWithObject: true });
   if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error("Salvage supports at most 50 photos; no photos were discarded.");
   let encodedBytes = 64 * 1024;
   return mapWithConcurrency(imageUrls, 4, async (url, index) => {
@@ -38,13 +52,14 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
         maxBodyLength: 30 * 1024 * 1024, maxRedirects: 3,
       });
       const normalized = await normalizeHeicToJpegBuffer(Buffer.from(response.data as ArrayBuffer), { maxInputPixels: 40_000_000 });
-      const result = await sharp(normalized, { limitInputPixels: 40_000_000 })
-        .rotate().resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
-        .jpeg({ quality: 82 }).toBuffer({ resolveWithObject: true });
+      const result = await copy(normalized, options.maxDimension ?? SALVAGE_DOCUMENT_PHOTO_MAX);
       const mark = options.damageMarks?.[index];
       const buffer = mark?.loops.length ? await drawDamageLoops(result.data, result.info.width, result.info.height, mark.loops) : result.data;
       encodedBytes += Math.ceil(buffer.length / 3) * 4;
-      const cleanBuffer = buffer !== result.data && options.cleanCopyIndexes?.includes(index) ? result.data : undefined;
+      const wantsClean = options.cleanCopyIndexes?.includes(index) === true;
+      const cleanBuffer = !wantsClean ? undefined
+        : options.cleanCopyMaxDimension ? (await copy(normalized, options.cleanCopyMaxDimension)).data
+        : buffer !== result.data ? result.data : undefined;
       if (cleanBuffer) encodedBytes += Math.ceil(cleanBuffer.length / 3) * 4;
       let damageCrops: Buffer[] | undefined;
       if (options.damageCloseUps && mark?.regions.length) {

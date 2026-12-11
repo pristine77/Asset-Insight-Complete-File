@@ -10,7 +10,7 @@ const browser = vi.hoisted(() => ({
   scripts: vi.fn(), intercept: vi.fn(), on: vi.fn(), media: vi.fn(),
   viewport: vi.fn(), evaluate: vi.fn(), select: vi.fn(), screenshot: vi.fn(),
 }));
-vi.mock("puppeteer", () => ({ default: { launch: vi.fn(async () => ({ close: browser.close,
+vi.mock("puppeteer", () => ({ default: { launch: vi.fn(async () => ({ close: browser.close, on: () => undefined,
   newPage: async () => ({
     setContent: browser.content, pdf: browser.pdf, setDefaultTimeout: browser.timeout,
     setDefaultNavigationTimeout: browser.timeout, setJavaScriptEnabled: browser.scripts,
