@@ -186,6 +186,17 @@ const unprovable = /\b(?:roadworthy|roadworthiness|structurally safe|safe to dri
 const manualOnly = new Set(["Ownership Type", "Sold Under Garage Keepers Act", "Operational Video Available", "Running Condition", "Registration History", "Not Test Driven", "Untested"]);
 const labelReadFields = new Set(["year", "make", "model", "trim", "vin", "serialNumber", "odometer", "odometerUnit", "powertrain", "engineMake", "engineModel", "engineDisplacement", "engineCylinders", "fuelType", "transmission", "driveType"]);
 const comparison = (value: string) => value.normalize("NFKC").toLocaleLowerCase("en-CA").replace(/\s+/g, " ").trim();
+/**
+ * The VIN decoder lists alternatives ("Sedan/Saloon", "FWD/Front-Wheel Drive",
+ * "Sport Utility Vehicle (SUV)/Multi-Purpose Vehicle (MPV)"). A photo reading of
+ * any one of them, or of a bracketed short form, agrees with the decode.
+ */
+function agreesWithDecode(photo: string, decoded: string): boolean {
+  const reading = comparison(photo);
+  if (reading === comparison(decoded)) return true;
+  return decoded.split("/").map(comparison).some((option) => option === reading
+    || option.replace(/\s*\([^)]*\)\s*/g, " ").trim() === reading || (option.match(/\(([^)]+)\)/)?.[1] ?? "") === reading);
+}
 function evidenceContainsValue(key: string, value: string, evidence: string): boolean {
   if (key === "vin") return evidence.toUpperCase().replace(/\s/g, "").includes(value);
   if (["year", "odometer", "engineCylinders"].includes(key)) {
@@ -254,7 +265,7 @@ export function buildSalvageVehicleDetails(options: BuildSalvageVehicleDetailsOp
       : has(supplied, schema.key) ? { value: supplied[schema.key], source: "supplied" as const } : null;
     if (values.length > 1 || manualOverride && values.some(value => comparison(value) !== comparison(manualOverride.value || ""))) warnings.add(`${schema.label}: photo evidence conflicts with another reading or the supplied correction; review is required.`);
     const fromVin = has(decoded, schema.key) ? decoded[schema.key] : null;
-    if (fromVin && values.length === 1 && !manualOverride && comparison(values[0]) !== comparison(fromVin)) warnings.add(`${schema.label}: the photo reading differs from the VIN decode (${fromVin}); review is required.`);
+    if (fromVin && values.length === 1 && !manualOverride && !agreesWithDecode(values[0], fromVin)) warnings.add(`${schema.label}: the photo reading differs from the VIN decode (${fromVin}); review is required.`);
     if (!manualOverride && !values.length && fromVin) return { ...schema, value: fromVin, status: "decoded", evidence, manualOverride };
     const status = manualOverride ? "manual" : values.length > 1 ? "conflict" : values.length === 1 ? "observed" : "unknown";
     return { ...schema, value: manualOverride ? manualOverride.value : values.length === 1 ? values[0] : null, status, evidence, manualOverride };

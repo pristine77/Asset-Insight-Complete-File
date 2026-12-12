@@ -64,6 +64,16 @@ describe("VIN decode", () => {
     expect(details.fields.find((item) => item.key === "model")).toMatchObject({ value: "Charger", status: "observed" });
     expect(details.warnings).toContain("Model: the photo reading differs from the VIN decode (Avenger); review is required.");
   });
+  it("accepts a photo reading of any alternative the decoder lists (report 11111: Sedan vs Sedan/Saloon)", () => {
+    const fact = (field: string, value: string) => ({ field, value, evidence: `Visible: ${value}`, source: "observed" });
+    const read = (facts: unknown[], values: Record<string, string> = decode.values) => buildSalvageVehicleDetails({ photoIds: ["photo-001"], overrides: { vin: VIN },
+      photoFindings: [{ photoId: "photo-001", status: "analyzed", observations: [], uncertainties: [], facts }], decoded: { ...decode, values } }).warnings;
+    expect(read([fact("bodyType", "Sedan"), fact("driveType", "FWD")]).filter((warning) => warning.includes("VIN decode"))).toEqual([]);
+    const suv = { ...decode.values, bodyType: "Sport Utility Vehicle (SUV)/Multi-Purpose Vehicle (MPV)" };
+    expect(read([fact("bodyType", "SUV")], suv).filter((warning) => warning.includes("VIN decode"))).toEqual([]);
+    expect(read([fact("bodyType", "Sport Utility Vehicle")], suv).filter((warning) => warning.includes("VIN decode"))).toEqual([]);
+    expect(read([fact("bodyType", "Coupe")])).toContain("Body Type: the photo reading differs from the VIN decode (Sedan/Saloon); review is required.");
+  });
 });
 
 describe("Full report at a stated confidence", () => {

@@ -519,6 +519,37 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(assessment.netRecovery.deductions.fees).toMatchObject({ amount: 300 });
   });
 
+  it("keeps the evidence of saved lines on Research again, so their totals stay (report 11111)", async () => {
+    withEstimates();
+    const savedRef = { id: "ref-photo-saved0000000001", kind: "photo", url: null, title: "Visible repair concern: Replace the buckled hood.", publisher: null,
+      accessedAt: "2026-12-12T15:20:00.000Z", excerpt: "Hood is buckled.", photoIds: ["photo-001"] };
+    const unused = { ...savedRef, id: "ref-photo-unused000000001", title: "Visible repair concern: something removed since." };
+    const inputs = { ...snapshot.assessment_inputs, model: "Avenger", year: 2009, repairItems: [{ description: "Replace the buckled hood.", quantity: 1, unitPrice: null,
+      referenceIds: [savedRef.id], appraiserReason: "Software estimate from photo 1; check before relying on it.", estimate: "software" }],
+      labourItems: [], charges: [], sellerCosts: { fees: null, transport: null, storage: null, disposal: null }, overrides: { preLoss: null, asIs: null }, suppliedComparables: [], suppliedReferences: [] };
+    const result = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: inputs, assessment: { schemaVersion: 2, references: [savedRef, unused] } }, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    const assessment = result.assessment as any;
+    expect(assessment.references.map((reference: any) => reference.id)).toContain(savedRef.id);
+    expect(assessment.references.map((reference: any) => reference.id)).not.toContain(unused.id);
+    expect(assessment.repairs.parts[0]).toMatchObject({ unitPrice: 450, total: 450 });
+    // Plus the labour line drafted from the photo in this run: 4 h at the estimated CAD 125.
+    expect(assessment.repairs).toMatchObject({ partsTotal: 450, labourTotal: 500, status: "complete", total: 950 });
+  });
+
+  it("drafts the report text when the quality check returns nothing usable", async () => {
+    withEstimates();
+    const original = mocks.create.getMockImplementation()!;
+    mocks.create.mockImplementation(async (params: any) => params.text.format.name === "salvage_quality_review"
+      ? response({}, { status: "incomplete", output_text: "{\"summ" }) : original(params));
+    const result = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...snapshot.assessment_inputs, model: "Avenger", year: 2009 } }, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    const assessment = result.assessment as any;
+    expect(mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_quality_review")![0].max_output_tokens).toBe(12000);
+    expect(mocks.create.mock.calls.some(([params]) => params.text.format.name === "salvage_report_drafts")).toBe(true);
+    expect(assessment.limitations.map((item: any) => item.message)).toContain("The independent quality check did not return a usable answer; the appraiser should review the conclusions. No facts were invented.");
+    expect(assessment.limitations.map((item: any) => item.message).join(" ")).not.toContain("quality-review response");
+    expect(assessment.research.status).toBe("complete");
+  });
+
   it("finishes the report when the estimate answer is unusable", async () => {
     withEstimates({ nonsense: true });
     const result = await runEnterpriseSalvageAssessment({ snapshot, imageUrls: ["a"], onCheckpoint: vi.fn() });

@@ -268,6 +268,7 @@ function researchDrafts(checkpoint: SalvageResearchCheckpoint, findings: Salvage
 }
 
 const VIN_DECODE_REFERENCE = "ref-vin-decode";
+const QUALITY_REVIEW_UNUSABLE = /^The quality-review response was incomplete or invalid/;
 /** The decode is listed in the report's reference register like any other source. */
 function vinDecodeReference(decode: SalvageVinDecode): Json {
   const labels: Record<string, string> = { year: "Model year", make: "Make", model: "Model", trim: "Trim", bodyType: "Body", driveType: "Drive",
@@ -371,6 +372,17 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
   await execution.save();
   let inputs = supplied;
   let stopped = false;
+  // Research again reuses the saved repair lines and costs. Keep the evidence they
+  // cite from the previous run (the photo notes of software-drafted lines, verified
+  // part pages), or every such line would lose its total (report 11111, 2026-12-12).
+  const previous = options.snapshot.assessment as Json | undefined;
+  if (canonical && Array.isArray(previous?.references)) {
+    const cited = new Set([...supplied.repairItems, ...supplied.labourItems, ...supplied.charges,
+      ...Object.values(supplied.sellerCosts), ...Object.values(supplied.overrides)].flatMap((line) => line?.referenceIds || []));
+    for (const reference of previous.references as Json[]) {
+      if (reference && typeof reference === "object" && cited.has(reference.id) && !references.some((item) => item.id === reference.id)) references.push(reference);
+    }
+  }
   // Set once the photos are read (the VIN is often on a door-label photo) and
   // once the evidence is in; a resumed run reads both back from the checkpoint.
   let vinDecode: SalvageVinDecode | null = null;
@@ -433,9 +445,13 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
         const ids = strings(suggestion?.photoIds, 10).filter((id) => findings.some((finding) => finding.photoId === id));
         if (!description || !ids.length || drafted.has(normalizedText(description))) continue;
         drafted.add(normalizedText(description));
-        const refId = `ref-photo-${hash([description, ids]).slice(0, 16)}`;
-        references.push({ id: refId, kind: "photo", url: null, title: `Visible repair concern: ${description}`,
-          publisher: null, accessedAt: checkpoint.startedAt, excerpt: findings.filter((finding) => ids.includes(finding.photoId)).flatMap((finding) => finding.observations).join(" "), photoIds: ids });
+        const title = `Visible repair concern: ${description}`;
+        const excerpt = findings.filter((finding) => ids.includes(finding.photoId)).flatMap((finding) => finding.observations).join(" ");
+        // An identical note carried over from the previous run is reused, not duplicated
+        // (a duplicate would be merged into it, leaving this line citing a dropped id).
+        const same = references.find((reference) => reference.kind === "photo" && reference.title === title && reference.excerpt === excerpt);
+        const refId: string = same?.id ?? `ref-photo-${hash([description, ids]).slice(0, 16)}`;
+        if (!same) references.push({ id: refId, kind: "photo", url: null, title, publisher: null, accessedAt: checkpoint.startedAt, excerpt, photoIds: ids });
         const reason = `Software estimate from photo${ids.length > 1 ? "s" : ""} ${ids.map((id) => Number(id.slice(6))).join(", ")}; check before relying on it.`;
         if (draftParts && suggestion?.needsPart !== false) {
           inputs.repairItems.push({ description, quantity: draftQuantity(suggestion?.quantity), unitPrice: null, referenceIds: [refId], appraiserReason: reason, estimate: "software" });
@@ -572,10 +588,20 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
     await progress("Calculating supported values and checking evidence", 87);
     const preliminary = buildSalvageAssessment({ inputs, photoFindings: findings, candidates, references, warnings, generatedAt: checkpoint.startedAt, vinDecode, softwareEstimates });
     // The checker can flag shortcomings but cannot alter calculated amounts or introduce evidence.
-    const checked = await execution.json("quality-review", { instructions: BASE_INSTRUCTIONS,
-      input: JSON.stringify({ task: "Independently inspect this assessment for unsupported conclusions, inconsistent identity, mixed pricebases, inappropriate geography, hidden damage and Canadian safety/brand assumptions. Return issues grounded only in the supplied structured evidence and IDs. Do not propose substitute prices or invented facts.",
-        subject: publicSubject(inputs, findings, vinDecode), findings, candidates: preliminary.candidates, valuations: preliminary.valuations, repairs: preliminary.repairs, netRecovery: preliminary.netRecovery }),
-      reasoning: { effort: "high" }, max_output_tokens: 3500, text: format("salvage_quality_review", QUALITY_SCHEMA) });
+    // High-effort reasoning counts against max_output_tokens; 3500 ran out on most
+    // runs. An unusable answer from the checker is noted and the run goes on to draft
+    // the report text; a call or time limit still stops the run.
+    let checked: { data: Json };
+    try {
+      checked = await execution.json("quality-review", { instructions: BASE_INSTRUCTIONS,
+        input: JSON.stringify({ task: "Independently inspect this assessment for unsupported conclusions, inconsistent identity, mixed pricebases, inappropriate geography, hidden damage and Canadian safety/brand assumptions. Return issues grounded only in the supplied structured evidence and IDs. Do not propose substitute prices or invented facts.",
+          subject: publicSubject(inputs, findings, vinDecode), findings, candidates: preliminary.candidates, valuations: preliminary.valuations, repairs: preliminary.repairs, netRecovery: preliminary.netRecovery }),
+        reasoning: { effort: "high" }, max_output_tokens: 12000, text: format("salvage_quality_review", QUALITY_SCHEMA) });
+    } catch (error) {
+      if (!(error instanceof SalvageResearchLimitError) || !QUALITY_REVIEW_UNUSABLE.test(error.message)) throw error;
+      warnings.push("The independent quality check did not return a usable answer; the appraiser should review the conclusions. No facts were invented.");
+      checked = { data: { summary: null, issues: [] } };
+    }
     checkpoint.stages.qualityReview = { ...researchNoteAttribution, summary: unverifiedResearchNote(checked.data.summary),
       issues: (Array.isArray(checked.data.issues) ? checked.data.issues : []).filter((issue) => issue && typeof issue === "object").map((issue) => ({
         ...unverifiedResearchNote(issue.message), candidateIds: strings(issue.candidateIds, 20).filter((id) => preliminary.candidates.some((candidate) => candidate.id === id)),
