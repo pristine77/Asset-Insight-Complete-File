@@ -370,16 +370,11 @@ class CameraViewActivity : BaseActivity() {
 
     private fun setupEdgeToEdge() {
         val isPortrait = binding.root.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
         if (isPortrait) {
             WindowCompat.setDecorFitsSystemWindows(window, false)
             // Leaving the immersive landscape camera restores the existing portrait bars.
             WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            drawBehindSystemBars(Color.TRANSPARENT)
 
             ViewCompat.setOnApplyWindowInsetsListener(binding.main) { _, insets ->
                 val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -403,8 +398,7 @@ class CameraViewActivity : BaseActivity() {
             // visible inset on some Samsung devices, so we also use the stable inset
             // and a conservative fallback sized for a standard navigation rail.
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.statusBarColor = android.graphics.Color.BLACK
-            window.navigationBarColor = android.graphics.Color.BLACK
+            drawBehindSystemBars(Color.BLACK)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
             }
