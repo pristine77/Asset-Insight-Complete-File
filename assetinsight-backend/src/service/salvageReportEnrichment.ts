@@ -60,6 +60,8 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   const status = (value: unknown) => ({
     supported: l("Supported", "Étayé", "Sustentado"), provisional: l("Provisional asking-market indication", "Indication provisoire du marché demandé", "Indicación provisional del mercado de oferta"),
     insufficient_evidence: l("Insufficient evidence", "Preuves insuffisantes", "Evidencia insuficiente"), appraiser_override: l("Appraiser override", "Valeur de l’évaluateur", "Valor del tasador"),
+    limited_evidence: l("Fewer than three comparables — low confidence", "Moins de trois comparables — confiance faible", "Menos de tres comparables — confianza baja"),
+    software_estimate: l("Software estimate — low confidence", "Estimation du logiciel — confiance faible", "Estimación del software — confianza baja"),
     complete: l("Complete", "Complet", "Completo"), incomplete: l("Incomplete", "Incomplet", "Incompleto"),
     verified: l("Source content checked", "Contenu de la source vérifié", "Contenido de la fuente comprobado"),
     unverified: l("Unverified", "Non vérifié", "Sin verificar"), appraiser_supplied: l("Appraiser supplied", "Fourni par l’évaluateur", "Aportado por el tasador"),
@@ -68,6 +70,8 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
     pre_loss: l("Pre-loss", "Avant sinistre", "Antes del siniestro"), as_is: l("As-is salvage", "Récupération en l’état", "Salvamento en su estado"),
     unknown,
   } as Record<string, string>)[text(value)] || shown(value);
+  const softwareEstimate = l("Includes software estimates", "Comprend des estimations du logiciel", "Incluye estimaciones del software");
+  const confidenceLevel = (level: string) => ({ High: l("High", "Élevé", "Alto"), Medium: l("Medium", "Moyen", "Medio"), Low: l("Low", "Faible", "Bajo") } as Record<string, string>)[level] || level;
   const sections: SalvageEnrichmentSection[] = [];
   const section = (id: string, title: string, paragraphs: string[] = [], tables: SalvageEnrichmentTable[] = []) => {
     sections.push({ id, title, paragraphs: paragraphs.filter(Boolean), tables: tables.filter(t => t.rows.length) });
@@ -83,11 +87,13 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   const repair = l("Repair estimate", "Estimation des réparations", "Estimación de reparación");
   const net = l("Net auction recovery", "Produit net des enchères", "Recuperación neta de subasta");
   if (a) section("executive-summary", l("Executive Assessment Summary", "Sommaire de l’évaluation", "Resumen ejecutivo de la valoración"), [
-    l("Market values, repair costs and net recovery are separate conclusions. Unknown costs remain unavailable. Repair costs are not automatically subtracted from the as-is value.", "Les valeurs marchandes, les coûts de réparation et le produit net sont des conclusions distinctes. Les coûts inconnus restent indisponibles. Les réparations ne sont pas automatiquement soustraites de la valeur en l’état.", "Los valores de mercado, los costos de reparación y la recuperación neta son conclusiones distintas. Los costos desconocidos no están disponibles. Las reparaciones no se restan automáticamente del valor en su estado."),
+    l("Market values, repair costs and net recovery are separate conclusions. Figures the evidence did not settle are software estimates, marked as such and reflected in the confidence level. Repair costs are not automatically subtracted from the as-is value.", "Les valeurs marchandes, les coûts de réparation et le produit net sont des conclusions distinctes. Les montants que les preuves n’établissent pas sont des estimations du logiciel, indiquées comme telles et reflétées dans le niveau de confiance. Les réparations ne sont pas automatiquement soustraites de la valeur en l’état.", "Los valores de mercado, los costos de reparación y la recuperación neta son conclusiones distintas. Las cifras que la evidencia no estableció son estimaciones del software, señaladas como tales y reflejadas en el nivel de confianza. Las reparaciones no se restan automáticamente del valor en su estado."),
   ], [{ headers: [field, value, l("Basis and status", "Base et état", "Base y estado")], rows: [
     [preLoss, amount(a.valuations.preLoss.amount), status(a.valuations.preLoss.status)],
     [asIs, amount(a.valuations.asIs.amount), status(a.valuations.asIs.status)],
-    [repair, amount(a.repairs.total), status(a.repairs.status)], [net, amount(a.netRecovery.total), status(a.netRecovery.status)],
+    [repair, amount(a.repairs.total), `${status(a.repairs.status)}${a.repairs.labour.some(p => p.rateEstimated) || [...a.repairs.parts, ...a.repairs.labour].some(p => p.estimate === "software") ? `\n${softwareEstimate}` : ""}`],
+    [net, amount(a.netRecovery.total), `${status(a.netRecovery.status)}${Object.values(a.netRecovery.deductions).some(c => c?.estimate === "software") ? `\n${softwareEstimate}` : ""}`],
+    ...(a.confidence ? [[l("Confidence level", "Niveau de confiance", "Nivel de confianza"), confidenceLevel(a.confidence.level), a.confidence.reasons.map(systemMessage).join("\n")]] : []),
   ] }]);
   section("assignment-scope", l("Assignment Scope and Valuation Premise", "Portée du mandat et principe d’évaluation", "Alcance del encargo y premisa de valoración"), [
     l("Submitted photographs and recorded information support this assessment. Photographs do not establish mechanical condition, legal title, structural safety or battery health. Claim and repair authorization remain separate professional decisions.", "Les photographies soumises et les renseignements consignés appuient cette évaluation. Les photographies n’établissent pas l’état mécanique, le titre légal, la sécurité structurelle ni l’état de la batterie. L’autorisation de réclamation et de réparation demeure une décision professionnelle distincte.", "Las fotografías aportadas y la información registrada respaldan esta valoración. Las fotografías no establecen el estado mecánico, la titularidad legal, la seguridad estructural ni el estado de la batería. La autorización de reclamaciones y reparaciones sigue siendo una decisión profesional independiente."),
@@ -109,12 +115,14 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   ])]);
   if (a?.vehicleDetails) section("vehicle-specifications", l("Vehicle Specifications and Photo Evidence", "Caractéristiques du véhicule et preuves photographiques", "Especificaciones del vehículo y evidencia fotográfica"), [], [{
     headers: [field, value, l("Origin", "Origine", "Origen"), evidence], rows: a.vehicleDetails.fields.map(f => [f.label, shown(f.value),
-      f.status === "manual" ? l("Appraiser supplied", "Fourni par l’évaluateur", "Aportado por el tasador") : f.status === "observed" ? l("Observed in photos", "Observé sur les photos", "Observado en fotos") : f.status === "conflict" ? l("Conflicting evidence", "Preuves contradictoires", "Evidencia contradictoria") : l("Cannot find from image", "Introuvable dans l’image", "No se encuentra en la imagen"),
+      f.status === "manual" ? l("Appraiser supplied", "Fourni par l’évaluateur", "Aportado por el tasador") : f.status === "decoded" ? l("Decoded from the VIN (NHTSA vPIC)", "Décodé à partir du NIV (NHTSA vPIC)", "Decodificado del VIN (NHTSA vPIC)") : f.status === "observed" ? l("Observed in photos", "Observé sur les photos", "Observado en fotos") : f.status === "conflict" ? l("Conflicting evidence", "Preuves contradictoires", "Evidencia contradictoria") : l("Cannot find from image", "Introuvable dans l’image", "No se encuentra en la imagen"),
       f.evidence.map(e => `${e.photoId}: ${e.evidence}${e.rejectionReason ? ` (${systemMessage(e.rejectionReason)})` : ""}`).join("\n") || unknown]),
   }]);
   const refs = a?.references || [];
   const knownRefs = new Map(refs.map(r => [r.id, r]));
-  const support = (item: any) => [array(item.referenceIds).map(id => knownRefs.has(id) ? `[${id}]` : `${id} (${l("missing reference", "référence manquante", "referencia ausente")})`).join(", "), text(item.appraiserReason) ? `${l("Appraiser rationale", "Justification de l’évaluateur", "Justificación del tasador")}: ${item.appraiserReason}` : ""].filter(Boolean).join("\n") || unknown;
+  // Software-estimated lines say so instead of presenting the note as the appraiser's.
+  const support = (item: any) => [array(item.referenceIds).map(id => knownRefs.has(id) ? `[${id}]` : `${id} (${l("missing reference", "référence manquante", "referencia ausente")})`).join(", "), text(item.appraiserReason) ? (item.estimate === "software" && /^software (?:price )?estimate/i.test(text(item.appraiserReason)) ? text(item.appraiserReason)
+    : `${item.estimate === "software" ? l("Software estimate", "Estimation du logiciel", "Estimación del software") : l("Appraiser rationale", "Justification de l’évaluateur", "Justificación del tasador")}: ${item.appraiserReason}`) : ""].filter(Boolean).join("\n") || unknown;
   const provenanceRows: string[][] = [
     [l("Estimate status (appraiser)", "État de l’estimation (évaluateur)", "Estado de estimación (tasador)"), shown(context.repair_estimate_status)],
     [l("Estimate date", "Date de l’estimation", "Fecha de estimación"), shown(context.repair_estimate_date)],
@@ -124,7 +132,7 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   if (a) {
     costTables.push({ headers: [l("Item or task", "Article ou tâche", "Artículo o tarea"), l("Calculation", "Calcul", "Cálculo"), value, evidence], rows: [
       ...a.repairs.parts.map(p => [p.description, `${shown(p.quantity)} × ${amount(p.unitPrice)}`, amount(p.total), support(p)]),
-      ...a.repairs.labour.map(p => [p.description, `${shown(p.hours)} h × ${amount(p.rate)}/h`, amount(p.total), support(p)]),
+      ...a.repairs.labour.map(p => [p.description, `${shown(p.hours)} h × ${amount(p.rate)}/h${p.rateEstimated ? ` (${l("software-estimated rate", "taux estimé par le logiciel", "tarifa estimada por el software")})` : ""}`, amount(p.total), support(p)]),
       ...a.repairs.charges.map(p => [p.description, l("Separate charge", "Frais distincts", "Cargo independiente"), amount(p.amount), support(p)]),
     ] });
     costTables.push(pairs([
@@ -160,7 +168,7 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
     for (const [key, label] of [["preLoss", preLoss], ["asIs", asIs]] as const) {
       const conclusion = a.valuations[key];
       calcRows.push([label, amount(conclusion.amount)], [l("Method and basis", "Méthode et base", "Método y base"), `${localizedSalvageMethod(conclusion, data.language)}\n${status(conclusion.priceBasis)}\n${conclusion.comparableIds.join(", ") || unknown}`],
-        [l("Observed range (not a confidence interval)", "Étendue observée (pas un intervalle de confiance)", "Rango observado (no es un intervalo de confianza)"), `${amount(conclusion.low)} – ${amount(conclusion.high)}`],
+        [conclusion.status === "software_estimate" ? l("Estimated range", "Fourchette estimée", "Rango estimado") : l("Observed range (not a confidence interval)", "Étendue observée (pas un intervalle de confiance)", "Rango observado (no es un intervalo de confianza)"), `${amount(conclusion.low)} – ${amount(conclusion.high)}`],
         [l("Conclusion references", "Références de la conclusion", "Referencias de la conclusión"), conclusion.referenceIds.map(id => `[${id}]`).join(", ") || unknown]);
     }
     calcRows.push([l("Gross salvage proceeds", "Produit brut de récupération", "Ingresos brutos de salvamento"), amount(a.netRecovery.gross)]);

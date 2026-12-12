@@ -20,7 +20,8 @@ export interface SalvageVehiclePhotoEvidence {
 }
 export interface SalvageVehicleField extends SalvageVehicleFieldSchema {
   value: string | null;
-  status: "observed" | "unknown" | "conflict" | "manual";
+  /** "decoded": filled from the subject's VIN (salvageVinDecode.ts) where nothing was typed or read. */
+  status: "observed" | "unknown" | "conflict" | "manual" | "decoded";
   evidence: SalvageVehiclePhotoEvidence[];
   manualOverride: { value: string | null; source: "manual" | "supplied" } | null;
 }
@@ -36,6 +37,11 @@ export interface BuildSalvageVehicleDetailsOptions {
   overrides?: unknown;
   /** Actual owner-supplied legacy facts only, never decoder or previous AI output. */
   legacySupplied?: unknown;
+  /**
+   * The VIN decoder's answer. It fills a field only when nothing was typed and no
+   * photo reading was accepted, and only while the report's VIN is the decoded one.
+   */
+  decoded?: { vin: string; values: Record<string, string> } | null;
 }
 
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -213,7 +219,7 @@ function rejectionReason(key: string, value: string | null, evidence: string, fa
   return null;
 }
 
-/** Pure reconciliation; no provider, decoder, storage, database or network access. */
+/** Pure reconciliation; no provider, storage, database or network access (a decode is passed in). */
 export function buildSalvageVehicleDetails(options: BuildSalvageVehicleDetailsOptions): SalvageVehicleDetails {
   const warnings = new Set<string>();
   const allowedPhotos = new Set(options.photoIds.filter(validPhotoId).slice(0, 50));
@@ -240,15 +246,28 @@ export function buildSalvageVehicleDetails(options: BuildSalvageVehicleDetailsOp
       observations.set(key, existing);
     }
   }
+  let decoded: Record<string, string> = {};
   const buildField = (schema: SalvageVehicleFieldSchema): SalvageVehicleField => {
     const evidence = observations.get(schema.key) || [];
     const values = [...new Map(evidence.filter(item => item.accepted && item.value !== null).map(item => [comparison(item.value!), item.value!])).values()];
     const manualOverride = has(overrides, schema.key) ? { value: overrides[schema.key], source: "manual" as const }
       : has(supplied, schema.key) ? { value: supplied[schema.key], source: "supplied" as const } : null;
     if (values.length > 1 || manualOverride && values.some(value => comparison(value) !== comparison(manualOverride.value || ""))) warnings.add(`${schema.label}: photo evidence conflicts with another reading or the supplied correction; review is required.`);
+    const fromVin = has(decoded, schema.key) ? decoded[schema.key] : null;
+    if (fromVin && values.length === 1 && !manualOverride && comparison(values[0]) !== comparison(fromVin)) warnings.add(`${schema.label}: the photo reading differs from the VIN decode (${fromVin}); review is required.`);
+    if (!manualOverride && !values.length && fromVin) return { ...schema, value: fromVin, status: "decoded", evidence, manualOverride };
     const status = manualOverride ? "manual" : values.length > 1 ? "conflict" : values.length === 1 ? "observed" : "unknown";
     return { ...schema, value: manualOverride ? manualOverride.value : values.length === 1 ? values[0] : null, status, evidence, manualOverride };
   };
+  // The decode applies only to the VIN the report now carries (typed or read).
+  const vinSchema = standards.find(item => item.key === "vin")!;
+  const subjectVin = buildField({ ...vinSchema, options: [] }).value;
+  if (options.decoded && subjectVin && comparison(subjectVin) === comparison(options.decoded.vin)) {
+    decoded = Object.fromEntries(Object.entries(options.decoded.values).flatMap(([key, raw]) => {
+      const field = standardKeys.has(key) ? key : null, value = field ? normalizeValue(field, raw) : null;
+      return field && value !== null && field !== "vin" ? [[field, value]] : [];
+    }));
+  }
   const categoryField = buildField({ ...standards[0], options: [...standards[0].options] });
   const category = canonicalCategory(categoryField.value);
   const fields = getSalvageVehicleFieldSchema(category).map(buildField);

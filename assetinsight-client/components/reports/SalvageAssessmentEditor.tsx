@@ -49,6 +49,12 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     sellerCosts: { ...assessment.inputs.sellerCosts, ...inputs.sellerCosts },
     overrides: { ...assessment.inputs.overrides, ...inputs.overrides } };
   const vehicleDetails = assessment.vehicleDetails?.schemaVersion === 1 ? assessment.vehicleDetails : null;
+  // The research's estimates stand in for blank fields until a value is entered (2026-12-12).
+  const estimatedRate = assessment.softwareEstimates?.labourRate?.amount ?? null;
+  const estimatedSeller = (key: keyof SalvageAssessmentInputs["sellerCosts"]) => {
+    const guess = assessment.softwareEstimates?.sellerCosts[key];
+    return guess ? `Software estimate: ${formatAssessmentMoney(guess.amount)}` : null;
+  };
   const previousSuppliedRefs = new Set(assessment.inputs.suppliedReferences.map((reference) => reference.id));
   const references = [...new Map([...assessment.references.filter((reference) => !previousSuppliedRefs.has(reference.id)), ...draft.suppliedReferences].map((reference) => [reference.id, reference])).values()];
   const availablePhotos = photos ? photos.slice(0, 50).map((_, index) => `photo-${String(index + 1).padStart(3, "0")}`) : assessment.photoFindings.map((photo) => photo.photoId);
@@ -132,7 +138,10 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
         <dt>Repair estimate</dt><dd><output data-testid="saved-repair-value">{formatAssessmentMoney(assessment.repairs.total)}</output> · {assessment.repairs.status}</dd>
         <dt>As-is salvage value</dt><dd><output data-testid="saved-as-is-value">{formatAssessmentMoney(assessment.valuations.asIs.amount)}</output> · {assessment.valuations.asIs.status.replaceAll("_", " ")}</dd>
         <dt>Net auction recovery</dt><dd><output data-testid="saved-net-value">{formatAssessmentMoney(assessment.netRecovery.total)}</output> · {assessment.netRecovery.status}</dd>
+        {assessment.confidence ? <><dt>Confidence level</dt><dd><output data-testid="saved-confidence">{assessment.confidence.level}</output></dd></> : null}
       </dl>
+      {assessment.confidence && assessment.confidence.level !== "High" ? <ul className={`${styles.muted} mt-2 list-disc pl-5`} aria-label="Why the confidence is not high">
+        {assessment.confidence.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
       {assessment.stale ? <p role="status" className={`${styles.notice} mt-3`}>Research is stale because material subject details changed. Research again before relying on previous evidence.</p> : null}
     </section>
     {vehicleDetails ? <SalvageVehicleDetails details={vehicleDetails}
@@ -173,11 +182,13 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     <section className={styles.section}><div className={styles.sectionHeading}><h2>Supported labour</h2><button type="button" className="app-button" disabled={disabled || draft.labourItems.length >= 300}
       onClick={() => update("labourItems", [...draft.labourItems, { description: "", hours: null, rate: null, referenceIds: [], appraiserReason: null }])}>Add labour task</button></div>
       <div className={`${styles.fields} mb-3`}>
-        {field("Labour rate (CAD/hour)", draft.labourRate, (value) => update("labourRate", value as number | null), { type: "number", hint: "Used for labour lines without their own rate." })}
+        {field("Labour rate (CAD/hour)", draft.labourRate, (value) => update("labourRate", value as number | null), { type: "number",
+          placeholder: estimatedRate === null ? undefined : String(estimatedRate),
+          hint: estimatedRate === null ? "Used for labour lines without their own rate." : `Used for labour lines without their own rate. Left blank, the software's estimate (CAD ${estimatedRate}/hour) is used and marked in the report.` })}
       </div>
       {!draft.labourItems.length ? <p className={styles.muted}>Labour scope is unknown; photos cannot establish required labour hours or rates.</p> : <div className={styles.rows}>{draft.labourItems.map((item, index) => {
         const updateLabour = (patch: Partial<typeof item>, takeOver = false) => update("labourItems", draft.labourItems.map((row, position) => position === index ? { ...(takeOver ? checkedSoftwareLine(row) : row), ...patch } : row));
-        const labourRate = (item.rate === null || item.rate === undefined) && typeof draft.labourRate === "number" ? String(draft.labourRate) : undefined;
+        const labourRate = item.rate === null || item.rate === undefined ? typeof draft.labourRate === "number" ? String(draft.labourRate) : estimatedRate === null ? undefined : String(estimatedRate) : undefined;
         return <div key={index} className={styles.row}>{lineHead(`Labour ${index + 1}`, `labour ${index + 1}`, item, () => updateLabour({}, true))}<div className={styles.fields}>
           {field(`Labour ${index + 1} task`, item.description, (value) => updateLabour({ description: text(value) }, true))}
           {field(`Labour ${index + 1} hours`, item.hours, (value) => updateLabour({ hours: value as number | null }, true), { type: "number" })}
@@ -189,15 +200,16 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     </section>
     <section className={styles.section}><div className={styles.sectionHeading}><h2>Other repair charges</h2><button className="app-button" type="button" disabled={disabled || draft.charges.length >= 50}
       onClick={() => update("charges", [...draft.charges, cost("")])}>Add repair charge</button></div>
-      <p className={`${styles.muted} mb-3`}>Separate taxes and other charges. A missing category is unknown, not zero.</p>
+      <p className={`${styles.muted} mb-3`}>Separate taxes and other charges. Leave this empty when there are none.</p>
       <div className={styles.rows}>{draft.charges.map((item, index) => <div key={index} className={styles.row}>
         {costFields(`Charge ${index + 1}`, item, (value) => update("charges", draft.charges.map((row, position) => position === index ? value : row)))}
         {remove(`repair charge ${index + 1}`, () => update("charges", draft.charges.filter((_, position) => position !== index)))}
       </div>)}</div>
     </section>
-    <section className={styles.section}><h2>Seller-side recovery deductions</h2><p className={`${styles.muted} mb-3`}>These are seller costs, not buyer fees. Every category must be established, including explicit zero when not applicable.</p>
+    <section className={styles.section}><h2>Seller-side recovery deductions</h2><p className={`${styles.muted} mb-3`}>These are seller costs, not buyer fees. A category left blank uses the software's estimate, marked in the report; enter an amount (or 0) to replace it.</p>
       <div className={styles.rows}>{(["fees", "transport", "storage", "disposal"] as const).map((key) => <details className={styles.row} key={key}>
-        <summary className="cursor-pointer font-semibold">{key[0].toUpperCase() + key.slice(1)} · {draft.sellerCosts[key]?.amount === null || !draft.sellerCosts[key] ? "Not established" : "Entered; save to validate"}</summary>
+        <summary className="cursor-pointer font-semibold">{key[0].toUpperCase() + key.slice(1)} · {draft.sellerCosts[key]?.amount === null || !draft.sellerCosts[key]
+          ? estimatedSeller(key) ?? "Not established" : "Entered; save to validate"}</summary>
         <div className="mt-3">{costFields(`Seller ${key}`, draft.sellerCosts[key] || cost(key), (value) => update("sellerCosts", { ...draft.sellerCosts, [key]: value }))}</div>
         {draft.sellerCosts[key] ? remove(`seller ${key} entry`, () => update("sellerCosts", { ...draft.sellerCosts, [key]: null })) : null}
       </details>)}</div>

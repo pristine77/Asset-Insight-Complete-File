@@ -63,7 +63,9 @@ describe("Salvage equipment measured in hours", () => {
     const report = assess(tractor, [listing(1), listing(2), listing(3, { odometer: 9000 })]);
     expect(exclusionsOf(report)[2]).toContain("Hours difference exceeds conservative automatic-selection policy (greater of 2,000 hours or 30% of subject hours); a supported hours adjustment or appraiser rationale is required");
     expect(report.limitations.map((item) => item.code)).toContain("HOURS_SELECTION_POLICY");
-    expect(report.valuations.asIs.amount).toBeNull();
+    // The two within the policy still give a value, at Low confidence (owner, 2026-12-12).
+    expect(report.valuations.asIs.status).toBe("limited_evidence");
+    expect(report.valuations.asIs.comparableIds).toHaveLength(2);
     // 1,999 hours apart is within the policy.
     expect(exclusionsOf(assess(tractor, [listing(4, { odometer: 7999 })]))[0]).toEqual([]);
   });

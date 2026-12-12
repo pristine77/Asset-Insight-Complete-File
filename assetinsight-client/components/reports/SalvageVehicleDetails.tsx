@@ -33,6 +33,7 @@ export default function SalvageVehicleDetails({ details, overrides = {}, disable
     const options = [...new Set([...selectOptions, ...(value && !selectOptions.includes(value) ? [value] : [])])];
     const status = manual(field) ? value ? "User entered" : "Cleared by user"
       : field.status === "conflict" ? "Conflicting image evidence — review required"
+        : field.status === "decoded" && value ? "From the VIN (NHTSA decoder)"
         : !value || field.status === "unknown" ? "Cannot find from image" : "Read from image";
     const change = (raw: string) => {
       if (!disabled) onChange({ ...overrides, [field.key]: raw === "" ? null : raw });

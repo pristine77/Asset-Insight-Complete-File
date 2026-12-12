@@ -4,8 +4,9 @@ import type { ResponseCreateParamsNonStreaming } from "openai/resources/response
 
 export const SALVAGE_DEFAULT_MODEL = "gpt-6-astra";
 export const SALVAGE_DEADLINE_MS = 15 * 60 * 1000;
-// Twelve research calls plus one to draft the report's comments and estimate notes (2026-12-05).
-const MAX_CALLS = 13;
+// Twelve research calls, one to draft the report's comments and estimate notes (2026-12-05)
+// and one to estimate the figures the evidence left blank (2026-12-12).
+const MAX_CALLS = 14;
 type SalvageResponseRequest = Omit<ResponseCreateParamsNonStreaming, "model"> & { max_tool_calls?: number };
 
 // Operational receipts prevent duplicate work after a timeout or worker restart.

@@ -90,11 +90,14 @@ describe("evidence-backed valuation", () => {
     expect(validateSalvageAssessment(report)).toEqual({ valid: true, errors: [] });
   });
 
-  it("does not combine two sold and one asking price into a conclusion", () => {
+  it("does not combine two sold and one asking price; two sold give a Low-confidence value", () => {
     const items = [comparable(1), comparable(2), comparable(3, 14000, "as_is", "asking")];
     const report = assessment(0, { candidates: items.map((item) => item.data), references: items.map((item) => item.ref) });
-    expect(report.valuations.asIs.amount).toBeNull();
+    // Owner 2026-12-12: fewer than three comparables still give a value, marked Low confidence.
+    expect(report.valuations.asIs).toMatchObject({ status: "limited_evidence", priceBasis: "sold" });
     expect(report.valuations.asIs.comparableIds).toHaveLength(2);
+    expect(report.limitations.map((item) => item.code)).toContain("AS_IS_LIMITED_COMPARABLES");
+    expect(report.confidence?.level).toBe("Low");
   });
 
   it("labels asking-only median provisional and keeps pre-loss/as-is groups separate", () => {
@@ -214,7 +217,8 @@ describe("evidence-backed valuation", () => {
     const report = assessment(0, { candidates: items.map((item) => item.data), references: items.map((item) => item.ref) });
     expect(report.candidates.filter((item) => item.eligible)).toHaveLength(1);
     expect(new Set(report.candidates.map((item) => item.id)).size).toBe(4);
-    expect(report.valuations.asIs.amount).toBeNull();
+    // One vehicle, not four: a single-comparable value at Low confidence.
+    expect(report.valuations.asIs).toMatchObject({ status: "limited_evidence", amount: report.candidates.find((item) => item.eligible)!.adjustedPrice });
   });
 
   it("caps investigation at20 and retains at most6 per valuation basket", () => {

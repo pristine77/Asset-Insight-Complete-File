@@ -149,16 +149,19 @@ function VehicleField({
   const hasOverride = Object.prototype.hasOwnProperty.call(overrides, field.key);
   const manual = hasOverride || field.status === 'manual';
   const observed = !manual && field.status === 'observed';
-  const value = hasOverride ? overrides[field.key] : manual || observed ? field.value : null;
+  const decoded = !manual && field.status === 'decoded';
+  const value = hasOverride ? overrides[field.key] : manual || observed || decoded ? field.value : null;
   const source = manual
     ? value
       ? 'User-entered · not photo-verified'
       : 'Cleared by user'
     : observed
       ? 'Read from uploaded image'
-      : field.status === 'conflict'
-        ? 'Conflicting image readings · review needed'
-        : 'Cannot find from image';
+      : decoded && value
+        ? 'From the VIN (NHTSA decoder)'
+        : field.status === 'conflict'
+          ? 'Conflicting image readings · review needed'
+          : 'Cannot find from image';
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{field.label}</Text>

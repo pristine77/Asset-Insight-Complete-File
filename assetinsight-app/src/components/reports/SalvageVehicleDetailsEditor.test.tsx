@@ -204,3 +204,23 @@ it('selects only supplied vehicle categories and odometer units, and explicitly 
   await fireEvent.press(screen.getByLabelText('Odometer unit: Cannot find from image'));
   expect(changed).toHaveBeenLastCalledWith({ category: 'Utility Vehicles', odometerUnit: null });
 });
+
+it('labels a value filled from the VIN (2026-12-12)', async () => {
+  await render(
+    <SalvageVehicleDetailsEditor
+      details={{
+        ...details,
+        fields: [
+          ...details.fields,
+          { ...fieldMeta, key: 'model', label: 'Model', value: 'Avenger', status: 'decoded', evidence: [] },
+        ],
+      }}
+      overrides={{}}
+      disabled={false}
+      photos={[]}
+      onChange={jest.fn()}
+    />
+  );
+  expect(screen.getByLabelText('Vehicle Model').props.value).toBe('Avenger');
+  expect(screen.getByText('From the VIN (NHTSA decoder)')).toBeTruthy();
+});

@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { buildSalvageVehicleDetails, normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides, type SalvageVehicleDetails, type SalvageVehicleOverrides } from "./salvageVehicleDetails.js";
+import { normalizeSalvageVinDecode, type SalvageVinDecode } from "./salvageVinDecode.js";
+export type { SalvageVinDecode } from "./salvageVinDecode.js";
 
 /** Server-owned, auditable assessment. Legacy snapshots without this object stay legacy. */
 export const SALVAGE_ASSESSMENT_VERSION = 2 as const;
@@ -84,6 +86,8 @@ export interface SalvageCostInput {
   amount: number | null;
   referenceIds: string[];
   appraiserReason: string | null;
+  /** Set only on a calculated seller cost that came from the software estimate. */
+  estimate?: SalvageLineEstimate;
 }
 /**
  * "software": the line's quantity or hours are the software's estimate from the
@@ -141,13 +145,39 @@ export interface SalvageAssessmentInputs {
   suppliedReferences: SalvageReference[];
   overrides: { preLoss: SalvageCostInput | null; asIs: SalvageCostInput | null };
 }
+/*
+  A Salvage report always comes out full (owner, 2026-12-12: "when stuff like
+  this is missing it should still be able to do a full report with a low
+  confidence level"). Missing evidence lowers the confidence and is labelled; it
+  no longer leaves a value or cost "Unavailable":
+  - limited_evidence: one or two eligible comparables (three give supported or
+    provisional), Low confidence;
+  - software_estimate: no comparable qualified, so the software's estimated
+    range is used, Low confidence;
+  - insufficient_evidence: not even an estimate was produced (the research
+    stopped early, or a report researched before this change).
+  Blank labour rates and seller costs use the software's estimates the same way;
+  anything the appraiser enters wins.
+*/
+export type SalvageConfidenceLevel = "High" | "Medium" | "Low";
+export interface SalvageConfidence { level: SalvageConfidenceLevel; reasons: string[] }
+export interface SalvageEstimatedAmount { amount: number; rationale: string }
+export interface SalvageEstimatedValue { amount: number; low: number; high: number; rationale: string }
+export interface SalvageSoftwareEstimates {
+  generatedAt: string;
+  preLoss: SalvageEstimatedValue | null;
+  asIs: SalvageEstimatedValue | null;
+  labourRate: SalvageEstimatedAmount | null;
+  sellerCosts: { fees: SalvageEstimatedAmount | null; transport: SalvageEstimatedAmount | null;
+    storage: SalvageEstimatedAmount | null; disposal: SalvageEstimatedAmount | null };
+}
 export interface SalvageValueConclusion {
   amount: number | null;
   low: number | null;
   high: number | null;
   currency: "CAD";
   priceBasis: "sold" | "asking" | null;
-  status: "supported" | "provisional" | "insufficient_evidence" | "appraiser_override";
+  status: "supported" | "provisional" | "limited_evidence" | "software_estimate" | "insufficient_evidence" | "appraiser_override";
   comparableIds: string[];
   method: string;
   referenceIds: string[];
@@ -174,7 +204,8 @@ export interface SalvageAssessmentV2 {
   valuations: { preLoss: SalvageValueConclusion; asIs: SalvageValueConclusion };
   repairs: {
     parts: (SalvageRepairItem & { total: number | null })[];
-    labour: (SalvageLabourItem & { total: number | null })[];
+    /** rateEstimated: the line used the software's labour rate (no rate was entered). */
+    labour: (SalvageLabourItem & { total: number | null; rateEstimated?: boolean })[];
     charges: SalvageCostInput[];
     partsTotal: number | null; labourTotal: number | null; chargesTotal: number | null;
     knownSubtotal: number; total: number | null; status: "complete" | "incomplete";
@@ -183,6 +214,10 @@ export interface SalvageAssessmentV2 {
     knownDeductions: number; total: number | null; status: "complete" | "incomplete"; formula: string };
   limitations: SalvageLimitation[];
   research: Record<string, unknown>;
+  /** Absent on reports researched before 2026-12-12. */
+  confidence?: SalvageConfidence;
+  softwareEstimates?: SalvageSoftwareEstimates;
+  vinDecode?: SalvageVinDecode;
 }
 export interface BuildSalvageAssessmentOptions {
   inputs: unknown;
@@ -193,6 +228,8 @@ export interface BuildSalvageAssessmentOptions {
   generatedAt?: string;
   research?: Record<string, unknown>;
   vehiclePhotoExtraction?: boolean;
+  softwareEstimates?: unknown;
+  vinDecode?: unknown;
 }
 
 type ObjectRecord = Record<string, unknown>;
@@ -293,6 +330,28 @@ function cost(value: unknown): SalvageCostInput | null {
   const item = object(value);
   return { description: string(item.description ?? item.name) || "Unspecified cost", amount: positive(item.amount),
     referenceIds: strings(item.referenceIds), appraiserReason: string(item.appraiserReason, 6000) };
+}
+const MAX_ESTIMATE = 50_000_000;
+/** A seller cost may be estimated at zero (no disposal); a labour rate may not. */
+function estimatedAmount(value: unknown, allowZero = false): SalvageEstimatedAmount | null {
+  const item = object(value), amount = positive(item.amount), rationale = string(item.rationale, 600);
+  return amount !== null && (allowZero || amount > 0) && amount < MAX_ESTIMATE && rationale ? { amount: round(amount), rationale } : null;
+}
+function estimatedValue(value: unknown): SalvageEstimatedValue | null {
+  const item = object(value), amount = positive(item.amount), rationale = string(item.rationale, 600);
+  if (amount === null || amount <= 0 || amount >= MAX_ESTIMATE || !rationale) return null;
+  const low = positive(item.low), high = positive(item.high);
+  const lo = low !== null && low > 0 && low <= amount ? low : amount, hi = high !== null && high >= amount && high < MAX_ESTIMATE ? high : amount;
+  return { amount: round(amount), low: round(lo), high: round(hi), rationale };
+}
+/** Saved estimates are re-checked on every rebuild; they never come from preview inputs. */
+export function normalizeSalvageSoftwareEstimates(value: unknown): SalvageSoftwareEstimates | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = object(value), sellers = object(raw.sellerCosts);
+  const estimates: SalvageSoftwareEstimates = { generatedAt: date(raw.generatedAt) ? String(raw.generatedAt) : new Date(0).toISOString(),
+    preLoss: estimatedValue(raw.preLoss), asIs: estimatedValue(raw.asIs), labourRate: estimatedAmount(raw.labourRate),
+    sellerCosts: { fees: estimatedAmount(sellers.fees, true), transport: estimatedAmount(sellers.transport, true), storage: estimatedAmount(sellers.storage, true), disposal: estimatedAmount(sellers.disposal, true) } };
+  return estimates.preLoss || estimates.asIs || estimates.labourRate || Object.values(estimates.sellerCosts).some(Boolean) ? estimates : null;
 }
 const estimate = (item: ObjectRecord): { estimate?: SalvageLineEstimate } => item.estimate === "software" ? { estimate: "software" } : {};
 function repair(value: unknown): SalvageRepairItem {
@@ -482,25 +541,35 @@ function labelledNumber(excerpt: string, value: number, labels: string): boolean
 function sumNullable(values: (number | null)[]): number | null {
   return values.length > 0 && values.every((value) => value !== null) ? round(values.reduce<number>((sum, value) => sum + (value || 0), 0)) : null;
 }
-function calculateRepairs(inputs: SalvageAssessmentInputs, refs: Map<string, SalvageReference>): SalvageAssessmentV2["repairs"] {
+function calculateRepairs(inputs: SalvageAssessmentInputs, refs: Map<string, SalvageReference>, estimates: SalvageSoftwareEstimates | null = null): SalvageAssessmentV2["repairs"] {
   const parts = inputs.repairItems.map((item) => ({ ...item, total: item.quantity !== null && item.unitPrice !== null
     && item.referenceIds.every((id) => refs.has(id))
     && (reasoned(item.appraiserReason) || referenceProof(item.referenceIds, refs, (excerpt) => cadAmounts(excerpt).includes(item.unitPrice!)
       && normalizedText(excerpt).includes(normalizedText(item.description)) && labelledNumber(excerpt, item.quantity!, "quantity|qty|units|pieces|quantité"))) ? round(item.quantity * item.unitPrice) : null }));
-  // A line without its own rate uses the appraiser's labour rate for the report.
-  const labour = inputs.labourItems.map((line) => ({ ...line, rate: line.rate ?? inputs.labourRate })).map((item) => ({ ...item, total: item.hours !== null && item.rate !== null
+  // A line without its own rate uses the appraiser's labour rate for the report,
+  // and with neither, the software's estimated rate (marked on the line).
+  const estimatedRate = estimates?.labourRate?.amount ?? null;
+  const labour = inputs.labourItems.map((line) => {
+    const entered = line.rate ?? inputs.labourRate;
+    return { ...line, rate: entered ?? estimatedRate, ...(entered === null && estimatedRate !== null ? { rateEstimated: true } : {}) };
+  }).map((item) => ({ ...item, total: item.hours !== null && item.rate !== null
     && item.referenceIds.every((id) => refs.has(id))
     && (reasoned(item.appraiserReason) || referenceProof(item.referenceIds, refs, (excerpt) => cadAmounts(excerpt).includes(item.rate!)
       && /per hour|\/hr|hourly|l heure|heure/i.test(excerpt) && normalizedText(excerpt).includes(normalizedText(item.description))
       && labelledNumber(excerpt, item.hours!, "hours|hrs|heures"))) ? round(item.hours * item.rate) : null }));
   const charges = inputs.charges.map((item) => ({ ...item, amount: amountSupported(item.referenceIds, item.appraiserReason, refs, item.amount, item.description) ? item.amount : null }));
-  const partsTotal = sumNullable(parts.map((item) => item.total)), labourTotal = sumNullable(labour.map((item) => item.total)), chargesTotal = sumNullable(charges.map((item) => item.amount));
-  const total = sumNullable([partsTotal, labourTotal, chargesTotal]);
+  // A category with no lines adds nothing (owner, 2026-12-12: an estimate with
+  // parts and labour but no "other charges" is complete). With no lines at all
+  // there is no repair estimate.
+  const anyLines = parts.length > 0 || labour.length > 0 || charges.length > 0;
+  const subtotal = (values: (number | null)[]) => values.length ? sumNullable(values) : anyLines ? 0 : null;
+  const partsTotal = subtotal(parts.map((item) => item.total)), labourTotal = subtotal(labour.map((item) => item.total)), chargesTotal = subtotal(charges.map((item) => item.amount));
+  const total = anyLines ? sumNullable([partsTotal, labourTotal, chargesTotal]) : null;
   return { parts, labour, charges, partsTotal, labourTotal, chargesTotal,
     knownSubtotal: round([...parts.map((item) => item.total), ...labour.map((item) => item.total), ...charges.map((item) => item.amount)].reduce<number>((sum, value) => sum + (value || 0), 0)),
     total, status: total === null ? "incomplete" : "complete" };
 }
-function calculateValue(candidates: SalvageComparableEvidence[], basket: SalvageBasket, override: SalvageCostInput | null, refs: Map<string, SalvageReference>): SalvageValueConclusion {
+function calculateValue(candidates: SalvageComparableEvidence[], basket: SalvageBasket, override: SalvageCostInput | null, refs: Map<string, SalvageReference>, estimate: SalvageEstimatedValue | null = null): SalvageValueConclusion {
   const eligible = candidates.filter((item) => item.basket === basket && item.eligible);
   const sold = eligible.filter((item) => item.priceBasis === "sold"), asking = eligible.filter((item) => item.priceBasis === "asking");
   const selection = (sold.length >= 3 ? sold : asking.length >= 3 ? asking : sold.length >= asking.length ? sold : asking).slice(0, 6);
@@ -510,9 +579,14 @@ function calculateValue(candidates: SalvageComparableEvidence[], basket: Salvage
   if (override && override.amount !== null && amountSupported(override.referenceIds, override.appraiserReason, refs, override.amount, override.description)) {
     return { ...base, amount: round(override.amount), status: "appraiser_override", method: `Appraiser override: ${override.appraiserReason || override.description}`, referenceIds: [...new Set([...base.referenceIds, ...override.referenceIds])] };
   }
-  if (selection.length < 3) return base;
+  if (!selection.length) {
+    return estimate ? { ...base, amount: estimate.amount, low: estimate.low, high: estimate.high, priceBasis: null, status: "software_estimate",
+      method: `Software estimate (low confidence): ${estimate.rationale}`, comparableIds: [], referenceIds: [] } : base;
+  }
   const prices = selection.map((item) => item.adjustedPrice as number).sort((a, b) => a - b);
   const middle = Math.floor(prices.length / 2), median = prices.length % 2 ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2;
+  if (selection.length < 3) return { ...base, amount: round(median), low: prices[0], high: prices[prices.length - 1], status: "limited_evidence",
+    method: `Low confidence: ${base.priceBasis === "asking" ? "asking-price" : "sold-price"} median of ${prices.length} eligible comparable${prices.length === 1 ? "" : "s"}; three or more support a firmer value. Range is the observed minimum–maximum, not a confidence interval.` };
   return { ...base, amount: round(median), low: prices[0], high: prices[prices.length - 1],
     status: base.priceBasis === "asking" ? "provisional" : "supported", method: `${base.priceBasis === "asking" ? "Provisional asking-market" : "Verified-sale"} median of ${prices.length} eligible distinct vehicles. Range is the observed minimum–maximum, not a confidence interval.` };
 }
@@ -575,7 +649,9 @@ function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageA
     exclusions.push(input.odometerUnit === "hr" ? "Missing critical specification, hours or condition" : "Missing critical vehicle specification, mileage or condition");
   }
   if (!candidate.country || !candidate.location) exclusions.push("Missing market location");
-  if (input.year === null || !input.make || !input.model || !input.province || !input.market || !input.effectiveDate) exclusions.push("Subject identity, Canadian market or valuation date incomplete");
+  // An unknown subject year lowers the confidence instead of excluding every
+  // comparable (owner, 2026-12-12): make and model still have to match.
+  if (!input.make || !input.model || !input.province || !input.market || !input.effectiveDate) exclusions.push("Subject identity, Canadian market or valuation date incomplete");
   if (input.make && candidate.make && normalizedText(input.make) !== normalizedText(candidate.make)) exclusions.push("Different make requires professional selection outside automatic valuation");
   if (input.model && candidate.model && normalizedText(input.model) !== normalizedText(candidate.model)) exclusions.push("Different model requires professional selection outside automatic valuation");
   // Owner 2026-12-11: "if asset is 2022, comparable should look for 2022 to
@@ -664,8 +740,10 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   let inputs = normalizeSalvageAssessmentInputs(options.inputs);
   const photoFindings = normalizePhotos(options.photoFindings || []);
   const availablePhotos = new Set(photoFindings.map((photo) => photo.photoId));
+  const vinDecode = normalizeSalvageVinDecode(options.vinDecode);
+  const estimates = normalizeSalvageSoftwareEstimates(options.softwareEstimates);
   const vehicleDetails = options.vehiclePhotoExtraction ? buildSalvageVehicleDetails({ photoFindings,
-    photoIds: [...availablePhotos], overrides: inputs.vehicleOverrides }) : undefined;
+    photoIds: [...availablePhotos], overrides: inputs.vehicleOverrides, decoded: vinDecode }) : undefined;
   if (vehicleDetails) inputs = applySalvageVehicleDetails(inputs, vehicleDetails);
   const normalizedReferences = referenceSet([...(options.references || []), ...inputs.suppliedReferences]);
   const aliases = normalizedReferences.aliases;
@@ -703,10 +781,19 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   // Distinct row IDs are required even for rejected duplicate candidates.
   const rowIds = new Set<string>();
   for (const item of candidates) { if (rowIds.has(item.id)) item.id = stableId("comp", `${item.id}|${rowIds.size}`); rowIds.add(item.id); }
-  const valuations = { preLoss: calculateValue(candidates, "pre_loss", inputs.overrides.preLoss, refs), asIs: calculateValue(candidates, "as_is", inputs.overrides.asIs, refs) };
+  const valuations = { preLoss: calculateValue(candidates, "pre_loss", inputs.overrides.preLoss, refs, estimates?.preLoss),
+    asIs: calculateValue(candidates, "as_is", inputs.overrides.asIs, refs, estimates?.asIs) };
   const comparables = candidates.filter((item) => item.selected);
-  const repairs = calculateRepairs(inputs, refs);
-  const deductions = Object.fromEntries(Object.entries(inputs.sellerCosts).map(([key, value]) => [key, value && { ...value, amount: amountSupported(value.referenceIds, value.appraiserReason, refs, value.amount, value.description) ? value.amount : null }])) as SalvageAssessmentInputs["sellerCosts"];
+  const repairs = calculateRepairs(inputs, refs, estimates);
+  const sellerLabels: Record<string, string> = { fees: "Seller fees", transport: "Transport", storage: "Storage", disposal: "Disposal" };
+  // A seller cost nobody entered uses the software's estimate; an entered one,
+  // even an unsupported one, stays the appraiser's.
+  const deductions = Object.fromEntries(Object.entries(inputs.sellerCosts).map(([key, value]) => {
+    const guess = estimates?.sellerCosts[key as keyof SalvageSoftwareEstimates["sellerCosts"]];
+    if ((!value || value.amount === null) && guess) return [key, { description: value?.description || sellerLabels[key], amount: guess.amount,
+      referenceIds: [], appraiserReason: `Software estimate: ${guess.rationale}`, estimate: "software" as const }];
+    return [key, value && { ...value, amount: amountSupported(value.referenceIds, value.appraiserReason, refs, value.amount, value.description) ? value.amount : null }];
+  })) as SalvageAssessmentInputs["sellerCosts"];
   const costs = Object.values(deductions).map((item) => item?.amount ?? null);
   const allCosts = sumNullable(costs), gross = valuations.asIs.amount;
   const net = gross !== null && allCosts !== null ? round(gross - allCosts) : null;
@@ -730,9 +817,14 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   for (const [key, value] of Object.entries(valuations)) {
     const prefix = key === "preLoss" ? "PRE_LOSS" : "AS_IS";
     if (value.status === "insufficient_evidence") add(`${prefix}_INSUFFICIENT_COMPARABLES`, "At least three eligible distinct comparables with a common price basis are unavailable; no automatic value is concluded.", "critical");
+    if (value.status === "limited_evidence") add(`${prefix}_LIMITED_COMPARABLES`, "This value rests on fewer than three eligible comparables and is marked Low confidence; verify it before relying on it.");
+    if (value.status === "software_estimate") add(`${prefix}_SOFTWARE_ESTIMATE`, "No comparable qualified, so this value is a software estimate marked Low confidence; verify it before relying on it.");
     if (value.status === "provisional") add(`${prefix}_ASKING_ONLY`, "This value reflects advertised asking prices, not verified completed sales.");
     if (value.status === "appraiser_override") add(`${prefix}_APPRAISER_OVERRIDE`, "The conclusion includes a separately documented appraiser override.");
   }
+  if (repairs.labour.some((line) => line.rateEstimated)) add("LABOUR_RATE_SOFTWARE_ESTIMATE", "No labour rate was entered, so labour uses the software's estimated rate; confirm the shop rate.");
+  if (Object.values(deductions).some((item) => item?.estimate === "software")) add("SELLER_COSTS_SOFTWARE_ESTIMATE", "Seller costs nobody entered use the software's estimates; confirm fees, transport, storage and disposal.");
+  if (inputs.year === null && inputs.make && inputs.model) add("SUBJECT_YEAR_UNKNOWN", "The subject's model year is unknown, so comparables were not matched by year.");
   if (repairs.total === null) add("REPAIR_ESTIMATE_INCOMPLETE", "Parts, labour or other charges lack complete supported inputs. Known subtotal is not a complete repair estimate.");
   if (net === null) add("NET_RECOVERY_INCOMPLETE", "Gross recovery or documented seller-side fees, transport, storage and disposal costs are incomplete; no definitive net recovery is available.");
   if (comparables.some((item) => item.ageDays !== null && item.ageDays > 90)) add("EXPANDED_EVIDENCE_DATES", "Selected evidence includes listings older than 90 days; no automatic time adjustment was invented.");
@@ -757,10 +849,38 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   for (const warning of vehicleDetails?.warnings || []) add(stableId("PHOTO_VEHICLE", warning), warning);
   add("ASSESSMENT_SCOPE", "Evidence-dated valuation support only; not a structural/mechanical inspection, roadworthiness or title certification, EV battery safety determination, or insurer settlement decision.", "warning", false);
   const generatedAt = options.generatedAt && Number.isFinite(new Date(options.generatedAt).getTime()) ? new Date(options.generatedAt).toISOString() : new Date().toISOString();
+  const netRecovery: SalvageAssessmentV2["netRecovery"] = { gross, deductions, knownDeductions: round(costs.reduce<number>((sum, value) => sum + (value || 0), 0)), total: net, status: net === null ? "incomplete" : "complete", formula: "Gross as-is proceeds − seller fees − transport − storage − disposal" };
   return { schemaVersion: 2, generatedAt, inputs, researchedInputs: structuredClone(inputs), stale: false,
-    photoFindings, ...(vehicleDetails ? { vehicleDetails } : {}), candidates, comparables, references, valuations, repairs,
-    netRecovery: { gross, deductions, knownDeductions: round(costs.reduce<number>((sum, value) => sum + (value || 0), 0)), total: net, status: net === null ? "incomplete" : "complete", formula: "Gross as-is proceeds − seller fees − transport − storage − disposal" },
-    limitations: [...new Map(limitations.map((item) => [item.code, item])).values()], research: { ...options.research } };
+    photoFindings, ...(vehicleDetails ? { vehicleDetails } : {}), candidates, comparables, references, valuations, repairs, netRecovery,
+    limitations: [...new Map(limitations.map((item) => [item.code, item])).values()], research: { ...options.research },
+    confidence: salvageConfidence(inputs, valuations, repairs, netRecovery),
+    ...(estimates ? { softwareEstimates: estimates } : {}), ...(vinDecode ? { vinDecode } : {}) };
+}
+
+const CONFIDENCE_RANK: Record<SalvageConfidenceLevel, number> = { Low: 0, Medium: 1, High: 2 };
+function lowered(confidence: SalvageConfidence, level: SalvageConfidenceLevel, reason: string): SalvageConfidence {
+  return { level: CONFIDENCE_RANK[level] < CONFIDENCE_RANK[confidence.level] ? level : confidence.level, reasons: [...new Set([...confidence.reasons, reason])] };
+}
+/** How far the report's figures rest on evidence rather than estimates. Descriptive, not a statistical measure. */
+function salvageConfidence(inputs: SalvageAssessmentInputs, valuations: SalvageAssessmentV2["valuations"],
+  repairs: SalvageAssessmentV2["repairs"], netRecovery: SalvageAssessmentV2["netRecovery"]): SalvageConfidence {
+  let confidence: SalvageConfidence = { level: "High", reasons: [] };
+  for (const [key, value] of Object.entries(valuations)) {
+    const label = key === "preLoss" ? "The pre-loss value" : "The as-is salvage value";
+    const count = value.comparableIds.length;
+    if (value.status === "provisional") confidence = lowered(confidence, "Medium", `${label} rests on asking prices, not completed sales.`);
+    if (value.status === "limited_evidence") confidence = lowered(confidence, "Low", `${label} rests on ${count} comparable${count === 1 ? "" : "s"}; three or more support a firmer value.`);
+    if (value.status === "software_estimate") confidence = lowered(confidence, "Low", `${label} is a software estimate; no comparable sale or listing qualified.`);
+    if (value.status === "insufficient_evidence") confidence = lowered(confidence, "Low", `${label} could not be established.`);
+  }
+  if (!inputs.year || !inputs.make || !inputs.model) confidence = lowered(confidence, "Low", "Year, make or model is not established.");
+  if (inputs.odometer === null || !inputs.odometerUnit) confidence = lowered(confidence, "Medium", "Mileage or hours are not established.");
+  if (repairs.status !== "complete") confidence = lowered(confidence, "Low", "The repair estimate is incomplete.");
+  else if (repairs.labour.some((line) => line.rateEstimated)) confidence = lowered(confidence, "Medium", "Labour uses the software's estimated rate.");
+  if ([...repairs.parts, ...repairs.labour].some((line) => line.estimate === "software")) confidence = lowered(confidence, "Medium", "Repair lines are software estimates from the photos.");
+  if (netRecovery.status !== "complete") confidence = lowered(confidence, "Low", "Net recovery is incomplete.");
+  else if (Object.values(netRecovery.deductions).some((item) => item?.estimate === "software")) confidence = lowered(confidence, "Medium", "Seller costs are software estimates.");
+  return confidence.reasons.length ? confidence : { level: "High", reasons: ["Values rest on three or more verified sales, and every cost is entered or sourced."] };
 }
 
 function subjectFingerprint(input: SalvageAssessmentInputs): string {
@@ -780,10 +900,14 @@ export function refreshSalvageAssessment(existing: SalvageAssessmentV2, rawInput
     vehiclePhotoExtraction: existing.vehicleDetails?.schemaVersion === 1,
     candidates: existing.candidates.filter((item) => !suppliedIds.has(item.id)), references: existing.references.filter((item) => !suppliedRefIds.has(item.id)),
     warnings: existing.limitations.filter((item) => item.code.startsWith("RESEARCH_") || item.code.startsWith("BUDGET_") || item.code.startsWith("PROVIDER_")),
-    generatedAt: existing.generatedAt, research: structuredClone(existing.research) });
+    generatedAt: existing.generatedAt, research: structuredClone(existing.research),
+    softwareEstimates: existing.softwareEstimates, vinDecode: existing.vinDecode });
   refreshed.researchedInputs = structuredClone(existing.researchedInputs);
   refreshed.stale = subjectFingerprint(refreshed.inputs) !== subjectFingerprint(existing.researchedInputs);
-  if (refreshed.stale) refreshed.limitations.push({ code: "RESEARCH_STALE", message: "Material subject details changed after research. Research again before relying on the previous evidence selection.", severity: "critical", acknowledgementRequired: true });
+  if (refreshed.stale) {
+    refreshed.limitations.push({ code: "RESEARCH_STALE", message: "Material subject details changed after research. Research again before relying on the previous evidence selection.", severity: "critical", acknowledgementRequired: true });
+    if (refreshed.confidence) refreshed.confidence = lowered(refreshed.confidence, "Low", "Vehicle details changed after the research; research again.");
+  }
   return refreshed;
 }
 
@@ -817,20 +941,23 @@ export function projectSalvageAssessmentLegacyFields(assessment: SalvageAssessme
   const labourItems = repairs.labour.map((item) => ({ task: item.description, hours: item.hours, rate_per_hour: item.rate,
     line_total: item.total, referenceIds: [...item.referenceIds], appraiserReason: item.appraiserReason, ...(item.estimate ? { estimate: item.estimate } : {}) }));
   const display = (value: number | null, currency = "CAD") => value === null ? "Unavailable" : `${currency} ${value.toFixed(2)}`;
+  // The labour rate the lines used: the appraiser's, else the software's estimate.
+  const labourRate = inputs.labourRate ?? (repairs.labour.some((line) => line.rateEstimated) ? assessment.softwareEstimates?.labourRate?.amount ?? null : null);
   return {
     currency: "CAD", year: inputs.year === null ? "" : String(inputs.year), make: inputs.make || "", item_model: inputs.model || "", vin: inputs.vin || "",
     item_condition: inputs.condition || "", damage_description: inputs.damageDescription || "",
     reported_loss_type: inputs.lossType || "", actual_cash_value: valuations.preLoss.amount,
     // Reserve and replacement cost are different concepts, not aliases for ACV or salvage.
     replacement_cost: null, recommended_reserve: null,
-    valuation: { fairMarketValue: display(valuations.asIs.amount), summary: valuations.asIs.method, confidence_level: "Not scored",
+    valuation: { fairMarketValue: display(valuations.asIs.amount), summary: valuations.asIs.method, confidence_level: assessment.confidence?.level || "Not scored",
+      confidence_reasons: assessment.confidence?.reasons || [],
       pre_loss_market_value: valuations.preLoss.amount, as_is_salvage_value: valuations.asIs.amount,
       net_auction_recovery: assessment.netRecovery.total, currency: "CAD", price_basis: valuations.asIs.priceBasis,
       status: valuations.asIs.status, limitations: assessment.limitations.map((item) => item.message) },
-    repair_items: repairItems, labour_breakdown: labourItems, labour_rate_default: null,
+    repair_items: repairItems, labour_breakdown: labourItems, labour_rate_default: labourRate,
     parts_subtotal: repairs.partsTotal, labour_total: repairs.labourTotal,
     repair_estimate: { parts: repairs.partsTotal, parts_subtotal: repairs.partsTotal, parts_itemized: true,
-      labour: repairs.labourTotal, labour_total: repairs.labourTotal, labour_itemized: true, labour_rate_default: null,
+      labour: repairs.labourTotal, labour_total: repairs.labourTotal, labour_itemized: true, labour_rate_default: labourRate,
       parts_items: repairItems, labour_breakdown: labourItems, charges: structuredClone(repairs.charges),
       charges_total: repairs.chargesTotal, known_subtotal: repairs.knownSubtotal, total: repairs.total,
       shop_supplies: null, miscellaneous: null, taxes: null, less_betterment: null, status: repairs.status },
@@ -843,6 +970,6 @@ export function projectSalvageAssessmentLegacyFields(assessment: SalvageAssessme
         original_price: item.price, original_currency: item.currency, adjusted_cad: item.adjustedPrice,
         reference_ids: item.referenceIds.join(", "), verification: item.verification },
     })),
-    estimate_warning: "Estimates require appraiser verification. Unknown costs are unavailable, not zero; supported line totals and explicit charges are shown in the Canadian assessment.",
+    estimate_warning: "Estimates require appraiser verification. Figures nobody entered are software estimates, marked as such and reflected in the confidence level; supported line totals and explicit charges are shown in the Canadian assessment.",
   };
 }

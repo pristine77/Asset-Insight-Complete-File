@@ -288,6 +288,7 @@
               <span class="choice{{#if (eq valueBasis "replacement")}} on{{/if}}"><span class="box{{#if (eq valueBasis "replacement")}} on{{/if}}"></span>{{../v.labels.replacement}}</span>
             </div>
             <div class="callout plain"><span>{{../v.labels.ourOpinion}}</span><span class="amt">{{#if (eq valueAmount null)}}{{valueNote}}{{else}}{{currencyFormat valueAmount}}{{/if}}</span></div>
+            {{#if valueEstimateNote}}<p class="muted" style="margin-top:3px">{{valueEstimateNote}}</p>{{/if}}
             {{#if otherValue}}<p class="other-value"><span>{{otherValue.label}}</span><span>{{currencyFormat otherValue.amount}}</span></p>{{/if}}
             {{#if references}}<p class="muted" style="margin-top:5px"><strong>{{../v.labels.references}}:</strong> {{references}}</p>{{/if}}
           </div>
@@ -296,6 +297,7 @@
       <div style="margin-top:8px">
         <div class="callout"><span>{{../v.labels.reserve}} <span class="muted" style="font-weight:400">({{../v.labels.lessDeductible}})</span></span><span class="amt">{{#if (eq reserve null)}}{{reserveText}}{{else}}{{currencyFormat reserve}}{{/if}}</span></div>
         <div class="callout plain"><span>{{../v.labels.salvage}}</span><span class="amt">{{#if (eq salvage null)}}{{salvageText}}{{else}}{{currencyFormat salvage}}{{/if}}</span></div>
+        {{#if salvageEstimateNote}}<p class="muted" style="margin-top:3px">{{salvageEstimateNote}}</p>{{/if}}
       </div>
 
       {{#if itemized}}

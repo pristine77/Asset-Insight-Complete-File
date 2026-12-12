@@ -91,7 +91,7 @@ describe("drafted repair lines in the report", () => {
     expect(unit.itemized?.lines.map((line) => [line.description, line.estimate])).toEqual([
       ["Front bumper *", true], ["Replace front bumper *", true], ["Paint", false], ["Other charges", false],
     ]);
-    expect(unit.itemized?.estimateNote).toMatch(/^\* Quantity or hours estimated by the software/);
+    expect(unit.itemized?.estimateNote).toMatch(/^\* Quantity, hours, price or labour rate estimated by the software/);
     // Parts 240 + labour 330 + shop supplies 33 = 603; tax 13% = 78.39.
     expect(Object.fromEntries(unit.repairLines.map((line) => [line.label, line.amount]))).toMatchObject({
       Parts: 240, Labour: 330, "Shop Supplies (10% of labour)": 33, "Taxes (13%)": 78.39, TOTAL: 681.39,

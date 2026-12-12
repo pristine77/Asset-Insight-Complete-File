@@ -116,11 +116,14 @@ export interface UnitView {
   valueBasis: "acv" | "replacement";
   valueAmount: number | null;
   valueNote: string;
+  /** "Software estimate — low confidence…" when the printed value is the research's estimate (2026-12-12). */
+  valueEstimateNote: string;
   references: string;
   reserve: number | null;
   reserveText: string;
   salvage: number | null;
   salvageText: string;
+  salvageEstimateNote: string;
   market: SalvageMarketView;
   /** True when the market research ran for this unit (Comparable 1 and the calculations print). */
   researched: boolean;
@@ -186,6 +189,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     marketAnalysis: "Market Analysis", photographs: "Photographs", definitions: "Definitions", limitations: "Limiting Conditions",
     certification: "Appraiser's Certification", cv: "Appraiser Profile", appendices: "Appendices", appendix: "Appendix",
     pages: "pages", page: "page", signed: "Signed", date: "Date", notEstablished: "Not established", preparedFor: "Prepared for",
+    softwareEstimateNote: "Software estimate — low confidence; verify before relying on it.", limitedEvidenceNote: "Based on fewer than three comparables — low confidence.",
     preparedBy: "Prepared by", claim: "Claim", file: "Our file", reportDate: "Report date", lossDate: "Date of loss", units_count: "units",
     seeAppendix: "See Appendix", photo: "Photo", noPhotos: "No photographs supplied", vehicle: "Vehicle",
     coverEyebrow: "Salvage Valuation", claimNo: "Claim No.", location: "Location", appraiserLabel: "Appraiser",
@@ -201,7 +205,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     acvMethod: "Each component's replacement cost is multiplied by (1 minus its annual depreciation rate) raised to the power of the unit's age in years.",
     valuationBasis: "Valuation basis", rateSupport: "Depreciation rate support", inspectionPhotographs: "Inspection Photographs",
     comparableSales: "Comparable Sales", askingPrice: "Asking Price",
-    estimateNote: "* Quantity or hours estimated by the software from the photos; not yet confirmed by the appraiser.",
+    estimateNote: "* Quantity, hours, price or labour rate estimated by the software; not yet confirmed by the appraiser.",
     shopSuppliesOfLabour: "of labour",
   },
   fr: {
@@ -214,6 +218,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     marketAnalysis: "Analyse du marché", photographs: "Photographies", definitions: "Définitions", limitations: "Conditions limitatives",
     certification: "Attestation de l'évaluateur", cv: "Profil de l'évaluateur", appendices: "Annexes", appendix: "Annexe",
     pages: "pages", page: "page", signed: "Signé", date: "Date", notEstablished: "Non établi", preparedFor: "Préparé pour",
+    softwareEstimateNote: "Estimation du logiciel — confiance faible; à vérifier avant de s'y fier.", limitedEvidenceNote: "Fondé sur moins de trois comparables — confiance faible.",
     preparedBy: "Préparé par", claim: "Sinistre", file: "Notre dossier", reportDate: "Date du rapport", lossDate: "Date du sinistre", units_count: "unités",
     seeAppendix: "Voir l'annexe", photo: "Photo", noPhotos: "Aucune photographie fournie", vehicle: "Véhicule",
     coverEyebrow: "Évaluation de récupération", claimNo: "N° de sinistre", location: "Emplacement", appraiserLabel: "Évaluateur",
@@ -229,7 +234,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     acvMethod: "Le coût de remplacement de chaque composant est multiplié par (1 moins son taux d'amortissement annuel) élevé à la puissance de l'âge de l'unité en années.",
     valuationBasis: "Base d'évaluation", rateSupport: "Justification des taux d'amortissement", inspectionPhotographs: "Photographies d'inspection",
     comparableSales: "Ventes comparables", askingPrice: "Prix demandé",
-    estimateNote: "* Quantité ou heures estimées par le logiciel à partir des photos; pas encore confirmées par l'évaluateur.",
+    estimateNote: "* Quantité, heures, prix ou taux de main-d'œuvre estimés par le logiciel; pas encore confirmés par l'évaluateur.",
     shopSuppliesOfLabour: "de la main-d'œuvre",
   },
   es: {
@@ -242,6 +247,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     marketAnalysis: "Análisis de mercado", photographs: "Fotografías", definitions: "Definiciones", limitations: "Condiciones limitantes",
     certification: "Certificación del tasador", cv: "Perfil del tasador", appendices: "Anexos", appendix: "Anexo",
     pages: "páginas", page: "página", signed: "Firmado", date: "Fecha", notEstablished: "No establecido", preparedFor: "Preparado para",
+    softwareEstimateNote: "Estimación del software — confianza baja; verifíquela antes de confiar en ella.", limitedEvidenceNote: "Basado en menos de tres comparables — confianza baja.",
     preparedBy: "Preparado por", claim: "Reclamación", file: "Nuestro expediente", reportDate: "Fecha del informe", lossDate: "Fecha de la pérdida", units_count: "unidades",
     seeAppendix: "Ver el anexo", photo: "Foto", noPhotos: "No se aportaron fotografías", vehicle: "Vehículo",
     coverEyebrow: "Valoración de salvamento", claimNo: "N.º de reclamación", location: "Ubicación", appraiserLabel: "Tasador",
@@ -257,7 +263,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     acvMethod: "El costo de reposición de cada componente se multiplica por (1 menos su tasa de depreciación anual) elevado a la antigüedad de la unidad en años.",
     valuationBasis: "Base de valoración", rateSupport: "Justificación de las tasas de depreciación", inspectionPhotographs: "Fotografías de inspección",
     comparableSales: "Ventas comparables", askingPrice: "Precio solicitado",
-    estimateNote: "* Cantidad u horas estimadas por el software a partir de las fotos; aún no confirmadas por el tasador.",
+    estimateNote: "* Cantidad, horas, precio o tarifa de mano de obra estimados por el software; aún no confirmados por el tasador.",
     shopSuppliesOfLabour: "de la mano de obra",
   },
 };
@@ -349,7 +355,8 @@ export function buildSalvageAcvWorksheet(raw: unknown): AcvWorksheetView | null 
  * rate to each part. Null when the unit has no lines.
  */
 function buildItemized(unit: Json, researched: boolean, repairs: Json, bettermentRate: number | null, L: Record<string, string>): ItemizedView | null {
-  const estimated = (line: any) => line?.estimate === "software";
+  // A line whose labour rate is the software's estimate is marked too (2026-12-12).
+  const estimated = (line: any) => line?.estimate === "software" || line?.rateEstimated === true;
   const parts = (researched
     ? list(repairs.parts).map((p: any) => ({ description: text(p.description), partNumber: first(p.partNumber, p.part_number, p.sku), quantity: money(p.quantity), price: money(p.unitPrice), total: money(p.total), estimate: estimated(p) }))
     : list(unit.repair_items).map((p: any) => {
@@ -493,6 +500,11 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   const valueAmount = valueBasis === "replacement" ? replacementAmount : acvAmount;
   const otherAmount = valueBasis === "replacement" ? acvAmount : replacementAmount;
   const valueNote = valueAmount === null ? L.notEstablished : "";
+  // A value taken from the research (nothing typed) says when it is an estimate.
+  const estimateNote = (status: unknown) => status === "software_estimate" ? L.softwareEstimateNote : status === "limited_evidence" ? L.limitedEvidenceNote : "";
+  const researchedStatus = (key: "preLoss" | "asIs") => object(object(assessment.valuations)[key]).status;
+  const valueEstimateNote = valueBasis === "acv" && valueAmount !== null && valueAmount === preLoss && explicitAmount("actual_cash_value", null) === null
+    ? estimateNote(researchedStatus("preLoss")) : "";
   const sources = [...new Set(market.comparables.map((c) => c.source).filter(Boolean))];
   const references = first(unit.replacement_cost_references,
     sources.length ? `Comparable market evidence: ${sources.join(", ")} (see the market analysis for this unit).` : "");
@@ -502,6 +514,7 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   // it was never entered.
   const reserve = money(unit.appraiser_reserve) ?? entered(unit.recommended_reserve);
   const salvage = money(unit.salvage_value) ?? money(object(object(assessment.valuations).asIs).amount);
+  const salvageEstimateNote = salvage !== null && money(unit.salvage_value) === null ? estimateNote(researchedStatus("asIs")) : "";
   const unitLabel = first(unit.unit_label, text(unit.item_type) ? `${unit.item_type}` : "");
 
   return {
@@ -510,9 +523,9 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
     heading: `${L.unit} ${index + 1}${unitLabel ? ` — ${unitLabel}` : ""}`,
     // The vehicle name prints under the label only when it adds something.
     label: unitLabel, name: name.toLowerCase().replace(/\s+/g, " ") === unitLabel.toLowerCase().replace(/\s+/g, " ") ? "" : name, status, detailsRows, inspectionRows, damageRows, repairable, repairLines, repairNote,
-    valueBasis, valueAmount, valueNote, references,
+    valueBasis, valueAmount, valueNote, valueEstimateNote, references,
     reserve, reserveText: reserve === null ? L.notEstablished : "",
-    salvage, salvageText: salvage === null ? first(unit.salvage_value, "N/A") : "",
+    salvage, salvageText: salvage === null ? first(unit.salvage_value, "N/A") : "", salvageEstimateNote,
     market, researched, photoCount,
     otherValue: otherAmount !== null && otherAmount > 0 ? { label: valueBasis === "replacement" ? L.acv : L.replacement, amount: otherAmount } : null,
     itemized,

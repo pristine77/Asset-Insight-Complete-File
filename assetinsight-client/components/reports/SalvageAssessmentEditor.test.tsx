@@ -131,6 +131,23 @@ describe("canonical Canadian salvage review editor", () => {
     expect(screen.queryByText("Software estimate – check")).not.toBeInTheDocument();
   });
 
+  it("shows the confidence, its reasons and the software's estimates for blank fields (2026-12-12)", () => {
+    const saved = assessment();
+    saved.valuations.asIs = { ...conclusion, amount: 900, priceBasis: null, status: "software_estimate", method: "Software estimate (low confidence): Similar sedans." };
+    saved.confidence = { level: "Low", reasons: ["The as-is salvage value is a software estimate; no comparable sale or listing qualified."] };
+    saved.softwareEstimates = { generatedAt: "2026-12-12T00:00:00.000Z", preLoss: null, asIs: { amount: 900, low: 600, high: 1200, rationale: "Similar sedans." },
+      labourRate: { amount: 125, rationale: "Typical rate." }, sellerCosts: { fees: { amount: 150, rationale: "Seller fee." }, transport: null, storage: null, disposal: null } };
+    saved.inputs.labourItems = [{ description: "Fit hood", hours: 4, rate: null, referenceIds: [], appraiserReason: null }];
+    setup(saved);
+    expect(screen.getByTestId("saved-confidence")).toHaveTextContent("Low");
+    expect(screen.getByLabelText("Why the confidence is not high")).toHaveTextContent("software estimate");
+    expect(screen.getByText(/software estimate$/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Labour rate (CAD/hour)")).toHaveAttribute("placeholder", "125");
+    expect(screen.getByLabelText("Labour 1 hourly rate (CAD)")).toHaveAttribute("placeholder", "125");
+    expect(screen.getByText(/Fees · Software estimate: \$150\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/Transport · Not established/)).toBeInTheDocument();
+  });
+
   it("sets the report's labour rate for labour lines without their own rate", () => {
     const saved = assessment();
     saved.inputs.labourItems = [softwareLabour(), { description: "Fit grille", hours: 1, rate: 110, referenceIds: [], appraiserReason: "Shop quote." }];

@@ -444,6 +444,8 @@ export default function SalvageAssessmentEditor({
     sellerCosts: { ...assessment.inputs.sellerCosts, ...inputs.sellerCosts },
     overrides: { ...assessment.inputs.overrides, ...inputs.overrides },
   };
+  // The research's labour-rate estimate stands in until a rate is entered (2026-12-12).
+  const estimatedRate = assessment.softwareEstimates?.labourRate?.amount ?? null;
   const references = [
     ...new Map(
       [...assessment.references, ...data.suppliedReferences].map((reference) => [
@@ -509,9 +511,20 @@ export default function SalvageAssessmentEditor({
             <Text style={styles.muted}>{String(status).replace(/_/g, ' ')}</Text>
           </View>
         ))}
+        {assessment.confidence ? (
+          <View style={styles.result} accessibilityLabel={`Confidence level: ${assessment.confidence.level}`}>
+            <Text style={styles.label}>Confidence level</Text>
+            <Text style={styles.value}>{assessment.confidence.level}</Text>
+            {assessment.confidence.level !== 'High'
+              ? assessment.confidence.reasons.map((reason) => (
+                  <Text key={reason} style={styles.muted}>{`• ${reason}`}</Text>
+                ))
+              : null}
+          </View>
+        ) : null}
         <Text style={styles.muted}>
-          Saved results update after saving. Blank amounts are unknown, not zero. Calculations and
-          source verification are performed by the backend.
+          Saved results update after saving. Figures nobody entered are software estimates, marked in
+          the report. Calculations and source verification are performed by the backend.
         </Text>
         {assessment.stale ? (
           <Text style={styles.warning}>
@@ -738,7 +751,11 @@ export default function SalvageAssessmentEditor({
           styles={styles}
           onChange={(value) => set('labourRate', value as number | null)}
         />
-        <Text style={styles.muted}>Used for labour lines without their own rate.</Text>
+        <Text style={styles.muted}>
+          {estimatedRate === null
+            ? 'Used for labour lines without their own rate.'
+            : `Used for labour lines without their own rate. Left blank, the software's estimate (CAD ${estimatedRate}/hour) is used and marked in the report.`}
+        </Text>
         {data.labourItems.map((row, index) => (
           <Section
             key={index}
@@ -766,9 +783,13 @@ export default function SalvageAssessmentEditor({
                 number={key === 'hours' || key === 'rate'}
                 multiline={key === 'appraiserReason'}
                 placeholder={
-                  key === 'rate' && typeof data.labourRate === 'number'
-                    ? `${data.labourRate} (labour rate)`
-                    : undefined
+                  key !== 'rate'
+                    ? undefined
+                    : typeof data.labourRate === 'number'
+                      ? `${data.labourRate} (labour rate)`
+                      : estimatedRate !== null
+                        ? `${estimatedRate} (software estimate)`
+                        : undefined
                 }
                 disabled={disabled}
                 styles={styles}
@@ -865,11 +886,19 @@ export default function SalvageAssessmentEditor({
 
       <Section title="Seller deductions and net recovery inputs" styles={styles}>
         <Text style={styles.muted}>
-          Seller-side costs only. Unknown deductions prevent a definitive net recovery. Do not
-          substitute buyer fees.
+          Seller-side costs only; do not substitute buyer fees. A cost left blank uses the
+          software&apos;s estimate, marked in the report; enter an amount (or 0) to replace it.
         </Text>
         {(['fees', 'transport', 'storage', 'disposal'] as const).map((key) => (
-          <Section key={key} title={`Seller ${key}`} styles={styles}>
+          <Section
+            key={key}
+            title={`Seller ${key}${
+              (!data.sellerCosts[key] || data.sellerCosts[key]?.amount === null) &&
+              assessment.softwareEstimates?.sellerCosts[key]
+                ? ` · software estimate ${formatAssessmentMoney(assessment.softwareEstimates.sellerCosts[key]!.amount)}`
+                : ''
+            }`}
+            styles={styles}>
             <CostFields
               label={`Seller ${key}`}
               value={data.sellerCosts[key]}

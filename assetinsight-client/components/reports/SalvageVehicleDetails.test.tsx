@@ -18,6 +18,13 @@ function fixture(): VehicleDetails {
 }
 
 describe("Salvage image-only vehicle detail review", () => {
+  it("labels a value filled from the VIN (2026-12-12)", () => {
+    const details = fixture();
+    details.fields.push({ key: "model", label: "Model", value: "Avenger", status: "decoded", evidence: [] });
+    render(<SalvageVehicleDetails details={details} disabled={false} onChange={vi.fn()} />);
+    expect(screen.getByLabelText("Model")).toHaveValue("Avenger");
+    expect(screen.getByText("From the VIN (NHTSA decoder)")).toBeInTheDocument();
+  });
   it("uses catalogue categories and unknown-first checkbox controls without assuming false", () => {
     const changed = vi.fn(), details = fixture();
     details.fields.push({ key: "category", label: "Vehicle category", value: null, status: "unknown", evidence: [], type: "select", options: ["Light Duty Pickup Truck", "Utility Vehicle"] });

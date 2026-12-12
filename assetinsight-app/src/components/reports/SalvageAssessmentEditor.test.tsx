@@ -448,3 +448,58 @@ it('records usage in hours for equipment with an hour meter', async () => {
   await fireEvent.press(screen.getByLabelText('Odometer unit: hr'));
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ odometerUnit: 'hr' }));
 });
+
+it('shows the confidence, its reasons and the software estimates for blank fields (2026-12-12)', async () => {
+  const estimated: SalvageAssessmentV2 = {
+    ...assessment,
+    stale: false,
+    inputs: {
+      ...inputs,
+      labourItems: [
+        { description: 'Fit hood', hours: 4, rate: null, referenceIds: [], appraiserReason: null },
+      ],
+    },
+    valuations: {
+      preLoss: conclusion(20000),
+      asIs: { ...conclusion(900), status: 'software_estimate' },
+    },
+    confidence: {
+      level: 'Low',
+      reasons: [
+        'The as-is salvage value is a software estimate; no comparable sale or listing qualified.',
+      ],
+    },
+    softwareEstimates: {
+      generatedAt: '2026-12-12T00:00:00.000Z',
+      preLoss: null,
+      asIs: { amount: 900, low: 600, high: 1200, rationale: 'Similar sedans.' },
+      labourRate: { amount: 125, rationale: 'Typical rate.' },
+      sellerCosts: {
+        fees: { amount: 150, rationale: 'Seller fee.' },
+        transport: null,
+        storage: null,
+        disposal: null,
+      },
+    },
+  };
+  await render(
+    <SalvageAssessmentEditor
+      assessment={estimated}
+      inputs={estimated.inputs}
+      photos={[]}
+      disabled={false}
+      onChange={jest.fn()}
+    />
+  );
+  expect(screen.getByLabelText('Confidence level: Low')).toBeTruthy();
+  expect(screen.getByText(/• The as-is salvage value is a software estimate/)).toBeTruthy();
+  expect(screen.getByText('software estimate')).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('Repair labour (1)'));
+  expect(screen.getByText(/the software's estimate \(CAD 125\/hour\)/)).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('Labour 1: Fit hood'));
+  expect(screen.getByLabelText('Labour 1 hourly rate (CAD)').props.placeholder).toBe(
+    '125 (software estimate)'
+  );
+  await fireEvent.press(screen.getByLabelText('Seller deductions and net recovery inputs'));
+  expect(screen.getByText(/Seller fees · software estimate/)).toBeTruthy();
+});

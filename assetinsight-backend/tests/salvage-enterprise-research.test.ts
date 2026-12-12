@@ -1,12 +1,16 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn(), prepare: vi.fn(), fetch: vi.fn(), fx: vi.fn() }));
+const mocks = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn(), prepare: vi.fn(), fetch: vi.fn(), fx: vi.fn(), vin: vi.fn() }));
 vi.mock("../src/utils/openaiClient.js", () => ({ default: { models: { retrieve: mocks.retrieve }, responses: { create: mocks.create } } }));
 vi.mock("../src/service/salvageImagePreparation.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/service/salvageImagePreparation.js")>(), prepareSalvagePhotos: mocks.prepare,
 }));
 vi.mock("../src/service/salvageEvidenceFetch.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/service/salvageEvidenceFetch.js")>(), fetchSalvageEvidence: mocks.fetch, fetchSalvageExchangeRate: mocks.fx,
+}));
+// The public VIN decoder is never called from tests.
+vi.mock("../src/service/salvageVinDecode.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/service/salvageVinDecode.js")>(), decodeSalvageVin: mocks.vin,
 }));
 import { runEnterpriseSalvageAssessment, verifySalvageCandidate } from "../src/service/salvageResearchPipeline.js";
 import { clearSalvageModelAccessCache, ensureSalvageModelAccess, newSalvageResearchCheckpoint, SalvageModelAccessError, SalvageResearchLimitError, salvageModel, SalvageResearchExecution } from "../src/service/salvageResearchExecution.js";
@@ -21,7 +25,7 @@ beforeEach(() => {
   vi.clearAllMocks(); vi.unstubAllEnvs();
   clearSalvageModelAccessCache(); mocks.retrieve.mockImplementation(async (model: string) => ({ id: model }));
   mocks.prepare.mockImplementation(async (urls: string[]) => urls.map(() => ({ buffer: Buffer.from("fixture"), width: 1, height: 1 })));
-  mocks.fetch.mockRejectedValue(new Error("No source fixture")); mocks.fx.mockResolvedValue(null);
+  mocks.fetch.mockRejectedValue(new Error("No source fixture")); mocks.fx.mockResolvedValue(null); mocks.vin.mockResolvedValue(null);
   mocks.create.mockImplementation(async (params: any) => {
     const name = params.text.format.name;
     if (name === "salvage_photo_observations") {
@@ -118,7 +122,7 @@ describe("Salvage execution and recovery", () => {
     checkpoint.deadlineAt = new Date(Date.now() + 60_000).toISOString();
     await expect(execution.json("large", { ...request, input: "x".repeat(180_001) })).rejects.toThrow("request size");
     await expect(execution.json("photos", request, { imageCount: 11 })).rejects.toThrow("ten photos");
-    checkpoint.calls = Array.from({ length: 13 }, (_, i) => ({ id: String(i), stage: String(i), status: "rejected" }));
+    checkpoint.calls = Array.from({ length: 14 }, (_, i) => ({ id: String(i), stage: String(i), status: "rejected" }));
     await expect(execution.json("next", request)).rejects.toThrow("call limit");
     expect(mocks.create).not.toHaveBeenCalled();
   });
@@ -197,11 +201,16 @@ describe("Enterprise Salvage orchestration", () => {
     await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...subject, vin: "2CNALDEC1B6123456" },
       appraiser_email: "private@example.com", client_address: "123 Secret Road", claim_number: "SECRET-CLAIM" }, imageUrls: [], onCheckpoint: vi.fn() });
     const searches = mocks.create.mock.calls.filter(([params]) => params.tools?.length);
-    expect(searches).toHaveLength(2);
+    // Two market searches plus the estimate of the figures still blank (2026-12-12).
+    expect(searches.map(([params]) => params.text.format.name)).toEqual(["salvage_market_candidates", "salvage_market_candidates", "salvage_software_estimates"]);
     const payload = JSON.stringify(searches);
     for (const privateValue of ["private@example.com", "123 Secret Road", "SECRET-CLAIM", "2CNALDEC1B6123456"]) expect(payload).not.toContain(privateValue);
-    expect(searches.every(([params]) => params.max_tool_calls === 4 && params.text.format.strict && params.tool_choice === "required")).toBe(true);
+    const markets = searches.filter(([params]) => params.text.format.name === "salvage_market_candidates");
+    expect(markets.every(([params]) => params.max_tool_calls === 4 && params.text.format.strict && params.tool_choice === "required")).toBe(true);
+    expect(searches[2]![0]).toMatchObject({ max_tool_calls: 3, tool_choice: "auto", text: { format: { strict: true } } });
     expect(payload).toContain("Verify identity");
+    // Only the public VIN decoder receives the VIN.
+    expect(mocks.vin).toHaveBeenCalledWith("2CNALDEC1B6123456", expect.any(Number));
   });
   it("drafts photo-linked repair lines as software estimates and keeps verified parts prices", async () => {
     const original = mocks.create.getMockImplementation()!;
@@ -433,5 +442,87 @@ describe("bounded marked-photo requests", () => {
     expect(photoRequests()).toHaveLength(5);
     expect(result.assessment.photoFindings.map((photo: any) => photo.photoId)).toEqual(urls.map((_, index) => `photo-${String(index + 1).padStart(3, "0")}`));
     expect(checkpoint.calls.filter((call: any) => /^photos-/.test(call.stage)).map((call: any) => call.stage)).toEqual(["photos-0", "photos-2", "photos-4", "photos-6", "photos-8"]);
+  });
+});
+
+describe("Full report when details are missing (owner, 2026-12-12)", () => {
+  const VIN = "1B3LC56B49N537773";
+  const decoded = { vin: VIN, source: "NHTSA vPIC", decodedAt: "2026-12-12T15:22:00.000Z", url: `https://vpic.nhtsa.dot.gov/decoder/Decoder?VIN=${VIN}`,
+    values: { year: "2009", make: "Dodge", model: "Avenger", trim: "SXT" } };
+  const estimates = { preLoss: { amount: 4200, low: 3500, high: 5000, rationale: "Typical Saskatchewan asking prices." },
+    asIs: { amount: 900, low: 600, high: 1200, rationale: "Similar damaged sedans at salvage auctions." },
+    labourRate: { amount: 125, rationale: "Typical Saskatchewan collision shop rate." },
+    parts: [{ description: "Replace the buckled hood.", unitPrice: 450, rationale: "Aftermarket hood price." }],
+    sellerCosts: { fees: { amount: 150, rationale: "Seller fee." }, transport: { amount: 200, rationale: "Tow." }, storage: { amount: 60, rationale: "Storage." }, disposal: { amount: 0, rationale: "None." } } };
+  const withEstimates = (data: unknown = estimates) => {
+    const original = mocks.create.getMockImplementation()!;
+    mocks.create.mockImplementation(async (params: any) => {
+      if (params.text.format.name === "salvage_photo_observations") return response({ photos: [{ photoId: "photo-001", caption: "Front damage", observations: ["Hood is buckled."], facts: [], uncertainties: [] }],
+        repairSuggestions: [{ description: "Replace the buckled hood.", photoIds: ["photo-001"], needsPart: true, quantity: 1, labourTask: "Fit and align the hood.", labourHours: 4 }] });
+      if (params.text.format.name === "salvage_software_estimates") return response(data, { output: [{ type: "web_search_call", action: { type: "search", sources: [{ url: "https://public.example.com/prices" }] } }] });
+      return original(params);
+    });
+  };
+  const snapshot = { assessment_inputs: { vin: VIN, make: "Dodge", province: "SK", market: "Prince Albert", effectiveDate: "2026-12-12", lossType: "Collision" } };
+
+  it("fills year, model and trim from the VIN and searches comparables with them", async () => {
+    mocks.vin.mockResolvedValue(decoded);
+    withEstimates();
+    const result = await runEnterpriseSalvageAssessment({ snapshot, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    const assessment = result.assessment as any;
+    expect(assessment.inputs).toMatchObject({ year: 2009, make: "Dodge", model: "Avenger", trim: "SXT" });
+    expect(assessment.vinDecode).toMatchObject({ vin: VIN, source: "NHTSA vPIC" });
+    expect(assessment.vehicleDetails.fields.find((field: any) => field.key === "model")).toMatchObject({ value: "Avenger", status: "decoded" });
+    expect(assessment.references.find((reference: any) => reference.id === "ref-vin-decode")).toMatchObject({ url: decoded.url, excerpt: expect.stringContaining("Model: Avenger") });
+    const markets = mocks.create.mock.calls.filter(([params]) => params.text.format.name === "salvage_market_candidates");
+    expect(markets).toHaveLength(2);
+    expect(JSON.parse(markets[0]![0].input).subject).toMatchObject({ year: 2009, model: "Avenger" });
+    expect(assessment.limitations.map((item: any) => item.code)).not.toContain("SUBJECT_IDENTITY_INCOMPLETE");
+  });
+
+  it("comes out full at Low confidence when no comparable qualifies", async () => {
+    withEstimates();
+    const result = await runEnterpriseSalvageAssessment({ snapshot, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    const assessment = result.assessment as any;
+    expect(assessment.valuations.preLoss).toMatchObject({ amount: 4200, status: "software_estimate" });
+    expect(assessment.valuations.asIs).toMatchObject({ amount: 900, status: "software_estimate" });
+    expect(assessment.inputs.repairItems[0]).toMatchObject({ unitPrice: 450, estimate: "software", appraiserReason: expect.stringContaining("Unit price is a software estimate: Aftermarket hood price.") });
+    expect(assessment.repairs).toMatchObject({ total: 950, status: "complete" });
+    expect(assessment.netRecovery).toMatchObject({ total: 490, status: "complete" });
+    expect(assessment.confidence.level).toBe("Low");
+    expect((result.valuation as any).confidence_level).toBe("Low");
+    // No model and no decode: no market search, so both values are estimates.
+    expect(mocks.create.mock.calls.some(([params]) => params.text.format.name === "salvage_market_candidates")).toBe(false);
+    expect(assessment.limitations.map((item: any) => item.message)).toContain("Make and model are needed for market matching; automated comparable searches were not run.");
+    const request = JSON.parse(mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_software_estimates")![0].input);
+    expect(request.needed).toMatchObject({ preLoss: true, asIs: true, labourRate: true, parts: ["Replace the buckled hood."], sellerCosts: ["fees", "transport", "storage", "disposal"] });
+  });
+
+  it("searches on make and model when the year is unknown", async () => {
+    withEstimates();
+    await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...snapshot.assessment_inputs, model: "Avenger" } }, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    const markets = mocks.create.mock.calls.filter(([params]) => params.text.format.name === "salvage_market_candidates");
+    expect(markets).toHaveLength(2);
+    expect(JSON.parse(markets[0]![0].input).task).toContain("The subject's model year is unknown");
+  });
+
+  it("asks only for what is blank and ignores anything else it returns", async () => {
+    withEstimates();
+    const documented = (amount: number) => ({ description: "Documented", amount, referenceIds: [], appraiserReason: "Auction house invoice, December 2026." });
+    const result = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...snapshot.assessment_inputs, labourRate: 140,
+      sellerCosts: { fees: documented(300), transport: documented(100), storage: documented(0), disposal: documented(0) } } }, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    const request = JSON.parse(mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_software_estimates")![0].input);
+    expect(request.needed).toMatchObject({ labourRate: false, sellerCosts: [] });
+    const assessment = result.assessment as any;
+    expect(assessment.softwareEstimates.labourRate).toBeNull();
+    expect(assessment.repairs.labour[0]).toMatchObject({ rate: 140, total: 560 });
+    expect(assessment.netRecovery.deductions.fees).toMatchObject({ amount: 300 });
+  });
+
+  it("finishes the report when the estimate answer is unusable", async () => {
+    withEstimates({ nonsense: true });
+    const result = await runEnterpriseSalvageAssessment({ snapshot, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    expect((result.assessment as any).valuations.asIs.status).toBe("insufficient_evidence");
+    expect((result.assessment as any).research.status).toBe("complete");
   });
 });

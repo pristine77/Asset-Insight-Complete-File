@@ -56,6 +56,21 @@ const translations: Readonly<Record<string, Translation>> = {
   "Some uploaded photos were not successfully analyzed; review the photo status list.": { fr: "Certaines photos téléversées n’ont pas pu être analysées; consultez la liste des états des photos.", es: "Algunas fotos cargadas no se analizaron correctamente; revise la lista de estados de las fotos." },
   "Evidence-dated valuation support only; not a structural/mechanical inspection, roadworthiness or title certification, EV battery safety determination, or insurer settlement decision.": { fr: "Appui à l’évaluation fondé uniquement sur des preuves datées; il ne s’agit ni d’une inspection structurelle/mécanique, ni d’une certification d’aptitude à la circulation ou de titre, ni d’une détermination de sécurité de batterie de véhicule électrique, ni d’une décision d’indemnisation de l’assureur.", es: "Solo apoyo a la valoración basado en evidencia fechada; no constituye inspección estructural/mecánica, certificación de aptitud para circular o de titularidad, determinación de seguridad de batería de vehículo eléctrico ni decisión de indemnización de la aseguradora." },
   "Material subject details changed after research. Research again before relying on the previous evidence selection.": { fr: "Des détails importants du sujet ont changé après la recherche. Relancez la recherche avant de vous appuyer sur la sélection de preuves précédente.", es: "Los datos esenciales del sujeto cambiaron después de la investigación. Investigue de nuevo antes de basarse en la selección de evidencia anterior." },
+  // Full report at a stated confidence (owner, 2026-12-12).
+  "This value rests on fewer than three eligible comparables and is marked Low confidence; verify it before relying on it.": { fr: "Cette valeur repose sur moins de trois comparables admissibles et porte un niveau de confiance faible; vérifiez-la avant de vous y fier.", es: "Este valor se basa en menos de tres comparables elegibles y tiene un nivel de confianza bajo; verifíquelo antes de confiar en él." },
+  "No comparable qualified, so this value is a software estimate marked Low confidence; verify it before relying on it.": { fr: "Aucun comparable n’est admissible : cette valeur est une estimation du logiciel, de confiance faible; vérifiez-la avant de vous y fier.", es: "Ningún comparable resultó elegible: este valor es una estimación del software, con confianza baja; verifíquelo antes de confiar en él." },
+  "No labour rate was entered, so labour uses the software's estimated rate; confirm the shop rate.": { fr: "Aucun taux de main-d’œuvre n’a été saisi : la main-d’œuvre utilise le taux estimé par le logiciel; confirmez le taux de l’atelier.", es: "No se ingresó una tarifa de mano de obra: la mano de obra usa la tarifa estimada por el software; confirme la tarifa del taller." },
+  "Seller costs nobody entered use the software's estimates; confirm fees, transport, storage and disposal.": { fr: "Les frais du vendeur non saisis utilisent les estimations du logiciel; confirmez les frais, le transport, l’entreposage et l’élimination.", es: "Los costos del vendedor no ingresados usan las estimaciones del software; confirme comisiones, transporte, almacenamiento y eliminación." },
+  "The subject's model year is unknown, so comparables were not matched by year.": { fr: "L’année-modèle du sujet est inconnue : les comparables n’ont pas été appariés selon l’année.", es: "Se desconoce el año del modelo del sujeto: los comparables no se emparejaron por año." },
+  "Year, make or model is not established.": { fr: "L’année, la marque ou le modèle n’est pas établi.", es: "No se ha establecido el año, la marca o el modelo." },
+  "Mileage or hours are not established.": { fr: "Le kilométrage ou les heures ne sont pas établis.", es: "No se ha establecido el kilometraje ni las horas." },
+  "The repair estimate is incomplete.": { fr: "L’estimation des réparations est incomplète.", es: "La estimación de reparación está incompleta." },
+  "Labour uses the software's estimated rate.": { fr: "La main-d’œuvre utilise le taux estimé par le logiciel.", es: "La mano de obra usa la tarifa estimada por el software." },
+  "Repair lines are software estimates from the photos.": { fr: "Les lignes de réparation sont des estimations du logiciel à partir des photos.", es: "Las líneas de reparación son estimaciones del software a partir de las fotos." },
+  "Net recovery is incomplete.": { fr: "Le produit net est incomplet.", es: "La recuperación neta está incompleta." },
+  "Seller costs are software estimates.": { fr: "Les frais du vendeur sont des estimations du logiciel.", es: "Los costos del vendedor son estimaciones del software." },
+  "Values rest on three or more verified sales, and every cost is entered or sourced.": { fr: "Les valeurs reposent sur au moins trois ventes vérifiées, et chaque coût est saisi ou appuyé par une source.", es: "Los valores se basan en tres o más ventas verificadas y cada costo está ingresado o respaldado por una fuente." },
+  "Vehicle details changed after the research; research again.": { fr: "Les détails du véhicule ont changé après la recherche; relancez la recherche.", es: "Los detalles del vehículo cambiaron después de la investigación; investigue de nuevo." },
   "At least three eligible distinct vehicles of the same price basis are required. Observed range is not a statistical confidence interval.": { fr: "Au moins trois véhicules distincts admissibles avec la même base de prix sont requis. L’étendue observée n’est pas un intervalle de confiance statistique.", es: "Se requieren al menos tres vehículos distintos elegibles con la misma base de precio. El rango observado no es un intervalo de confianza estadístico." },
 };
 
@@ -80,6 +95,16 @@ export function localizedSalvageSystemMessage(message: unknown, language: unknow
   if (conflict) return language === "fr"
     ? `La donnée issue des photos (${fields[conflict[1]].fr}) contredit une autre photo ou les renseignements fournis. Les renseignements fournis restent prioritaires; une vérification par l’évaluateur est requise.`
     : `El dato obtenido de las fotos (${fields[conflict[1]].es}) contradice otra foto o la información aportada. La información aportada sigue siendo prioritaria; se requiere verificación del tasador.`;
+  const value = /^The (pre-loss|as-is salvage) value (rests on asking prices, not completed sales|rests on (\d+) comparables?; three or more support a firmer value|is a software estimate; no comparable sale or listing qualified|could not be established)\.$/.exec(message);
+  if (value) {
+    const label = value[1] === "pre-loss" ? (language === "fr" ? "La valeur avant sinistre" : "El valor previo al siniestro") : (language === "fr" ? "La valeur de récupération en l’état" : "El valor de salvamento en su estado");
+    const count = value[3];
+    const rest = value[2].startsWith("rests on asking") ? (language === "fr" ? "repose sur des prix demandés, et non sur des ventes conclues" : "se basa en precios solicitados, no en ventas realizadas")
+      : count ? (language === "fr" ? `repose sur ${count} comparable${count === "1" ? "" : "s"}; trois ou plus appuient une valeur plus ferme` : `se basa en ${count} comparable${count === "1" ? "" : "s"}; tres o más respaldan un valor más firme`)
+      : value[2].startsWith("is a software") ? (language === "fr" ? "est une estimation du logiciel; aucune vente ni annonce comparable n’était admissible" : "es una estimación del software; ninguna venta ni anuncio comparable resultó elegible")
+      : (language === "fr" ? "n’a pas pu être établie" : "no pudo establecerse");
+    return `${label} ${rest}.`;
+  }
   return message;
 }
 
@@ -91,6 +116,16 @@ export function localizedSalvageMethod(conclusion: ConclusionMethod, language: u
   // Preserve every byte of the appraiser's rationale; only its system prefix changes.
   if (conclusion.status === "appraiser_override" && method.startsWith("Appraiser override: ")) {
     return `${language === "fr" ? "Valeur de l’évaluateur" : "Valor del tasador"}: ${method.slice("Appraiser override: ".length)}`;
+  }
+  if (conclusion.status === "software_estimate" && method.startsWith("Software estimate (low confidence): ")) {
+    return `${language === "fr" ? "Estimation du logiciel (confiance faible)" : "Estimación del software (confianza baja)"}: ${method.slice("Software estimate (low confidence): ".length)}`;
+  }
+  const limited = /^Low confidence: (sold-price|asking-price) median of (\d+) eligible comparables?; three or more support a firmer value\. Range is the observed minimum–maximum, not a confidence interval\.$/.exec(method);
+  if (limited && conclusion.status === "limited_evidence") {
+    const sold = limited[1] === "sold-price", n = limited[2];
+    return language === "fr"
+      ? `Confiance faible : médiane ${sold ? "des prix de vente" : "des prix demandés"} de ${n} comparable${n === "1" ? "" : "s"} admissible${n === "1" ? "" : "s"}; trois ou plus appuient une valeur plus ferme. L’étendue est le minimum–maximum observé, et non un intervalle de confiance.`
+      : `Confianza baja: mediana ${sold ? "de precios de venta" : "de precios solicitados"} de ${n} comparable${n === "1" ? "" : "s"} elegible${n === "1" ? "" : "s"}; tres o más respaldan un valor más firme. El rango es el mínimo–máximo observado, no un intervalo de confianza.`;
   }
   const median = /^(Verified-sale|Provisional asking-market) median of (\d+) eligible distinct vehicles\. Range is the observed minimum–maximum, not a confidence interval\.$/.exec(method);
   if (median) {

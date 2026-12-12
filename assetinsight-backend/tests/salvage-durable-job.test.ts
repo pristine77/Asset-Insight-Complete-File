@@ -179,7 +179,8 @@ describe("durable Salvage preview orchestration", () => {
     await runSalvagePreviewJob(job(report), context());
     const parent = await load(report._id);
     expect(parent.preview_data).toMatchObject({ currency: "CAD", actual_cash_value: 10000, replacement_cost: null, recommended_reserve: null,
-      valuation: { fairMarketValue: "CAD 1500.00", net_auction_recovery: null }, repair_items: [{ line_total: 100 }], repair_estimate: { total: null } });
+      // A parts-only estimate is complete (empty labour/charges add nothing, 2026-12-12); unknown seller costs stay null.
+      valuation: { fairMarketValue: "CAD 1500.00", net_auction_recovery: null }, repair_items: [{ line_total: 100 }], repair_estimate: { total: 100 } });
     expect(parent).toMatchObject({ revision: 3, actual_cash_value: 10000, recommended_reserve: null });
   });
   it("does not silently succeed when a retained local original is empty", async () => {
