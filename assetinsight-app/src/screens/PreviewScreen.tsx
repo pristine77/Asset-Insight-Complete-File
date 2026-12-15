@@ -708,6 +708,8 @@ const PreviewScreen = ({
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true,
+        // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
+        orderedSelection: true,
         selectionLimit: 0,
         quality: 1,
         exif: false,
@@ -760,6 +762,8 @@ const PreviewScreen = ({
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Videos,
         allowsMultipleSelection: true,
+        // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
+        orderedSelection: true,
         selectionLimit: PREVIEW_LOT_VIDEO_MAX_FILES,
         quality: 1,
       });

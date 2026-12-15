@@ -95,6 +95,37 @@ describe('reviewed spec authority', () => {
     expect(edited.condition_report_specs_deleted).toEqual([]);
   });
 
+  it('offers the category fields a saved lot no longer shows, to pick instead of type (826110, 2026-12-15)', () => {
+    const onAdd = vi.fn();
+    render(<AuctioneerSpecsEditor {...baseProps} lot={{ categories: 'Equipment', condition_report_specs_reviewed: true,
+      condition_report_specs: { 'Overall Length': '12 ft' } }} specsByCategory={categories} onAdd={onAdd} />);
+    // Overall Width and Height plus the four always-offered fields (Serial Number, Has Key, ...).
+    expect(screen.getByText('6 more Equipment fields can be added')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add field' }));
+    expect(screen.getByText('Pick one of the Equipment fields not on this lot (6), or type a new name above.')).toBeInTheDocument();
+    const offered = screen.getByRole('group', { name: 'Fields not on this lot' });
+    expect(offered).toHaveTextContent('Overall Width');
+    expect(offered).toHaveTextContent('Overall Height');
+    expect(offered).not.toHaveTextContent('Overall Length');
+    fireEvent.change(screen.getByLabelText('Field name'), { target: { value: 'hei' } });
+    expect(screen.getByRole('group', { name: 'Fields not on this lot' }).textContent).toBe('Overall Height');
+    fireEvent.change(screen.getByLabelText('Field name'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Overall Width' }));
+    expect(screen.getByLabelText('Field name')).toHaveValue('Overall Width');
+    expect(screen.getByRole('button', { name: 'Overall Width' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(screen.getByLabelText('Field value'), { target: { value: '9 ft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onAdd).toHaveBeenCalledWith(0, 'Overall Width', '9 ft');
+  });
+
+  it('offers nothing extra while every category field is still shown', () => {
+    render(<AuctioneerSpecsEditor {...baseProps} lot={{ categories: 'Equipment', condition_report_specs: { 'Overall Length': '12 ft' } }} specsByCategory={categories} />);
+    expect(screen.queryByText(/can be added$/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add field' }));
+    expect(screen.queryByRole('group', { name: 'Fields not on this lot' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Pick one of the/)).not.toBeInTheDocument();
+  });
+
   it('keeps explicitly distinct registry dimension fields and working dimensions separate', () => {
     render(<AuctioneerSpecsEditor {...baseProps} lot={{ categories: 'Equipment', condition_report_specs_reviewed: true,
       condition_report_specs: { Length: '10 ft', 'Overall Length': '12 ft', 'Working Width': '8 ft' } }}

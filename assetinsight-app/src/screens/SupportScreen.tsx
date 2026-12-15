@@ -347,6 +347,8 @@ async function pickSupportMedia(
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images', 'videos'],
     allowsMultipleSelection: true,
+    // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
+    orderedSelection: true,
     selectionLimit: limit - existingCount,
     quality: 0.85,
   });

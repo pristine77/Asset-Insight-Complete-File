@@ -274,7 +274,7 @@ it.each(['Asset', 'LotListing'] as const)('opens the %s Android photo picker wit
     await waitFor(() => expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledTimes(1));
     expect(ImagePicker.requestMediaLibraryPermissionsAsync).not.toHaveBeenCalled();
     expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({
-      allowsMultipleSelection: true, quality: 1,
+      allowsMultipleSelection: true, orderedSelection: true, quality: 1,
     }));
     expect(saved).toEqual(retained);
     expect(api.post).not.toHaveBeenCalled();

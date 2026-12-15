@@ -127,7 +127,8 @@ it.each(['single_lot', 'per_item', 'per_photo'] as const)('adds multiple gallery
   picker.mockResolvedValueOnce(selection('gallery-a.jpg', 'gallery-b.jpg'));
   await render(<Harness initial={[original]} onCreateLot={create} />);
   await fireEvent.press(screen.getByLabelText('Upload arrival photos'));
-  expect(picker).toHaveBeenCalledWith({ mediaTypes: 'Images', allowsMultipleSelection: true, selectionLimit: 58, quality: 1 });
+  // orderedSelection keeps gallery photos in tap order (Lot Listing 826110, 2026-12-15).
+  expect(picker).toHaveBeenCalledWith({ mediaTypes: 'Images', allowsMultipleSelection: true, orderedSelection: true, selectionLimit: 58, quality: 1 });
   expect(create).not.toHaveBeenCalled();
   expect(savedFiles()).toHaveLength(1);
   expect(savedFiles()[0]).toMatchObject({ id: original.id, mode, coverIndex: 0, extraFiles: original.extraFiles });

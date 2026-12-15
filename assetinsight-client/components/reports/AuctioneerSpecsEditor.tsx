@@ -174,6 +174,13 @@ export default function AuctioneerSpecsEditor({
       (!reviewed || Object.keys(specRecord).some(key => previewSpecFieldKey(key, fields) === previewSpecFieldKey(field, fields)))),
     ...extraFields,
   ];
+  // After a save only the saved fields show, so the category's blank fields drop out
+  // of view (Lot Listing 826110, 2026-12-15). Add field offers them to pick from.
+  const shownKeys = new Set(visibleFields.map((field) => previewSpecFieldKey(field, fields)));
+  const missingFields = categorySpec
+    ? orderedFields.filter((field) => !shownKeys.has(previewSpecFieldKey(field, fields)))
+    : [];
+  const valueInputRef = React.useRef<HTMLTextAreaElement | null>(null);
   const accentClasses =
     accent === "purple"
       ? "border-[var(--app-border)] bg-[var(--app-panel-alt)] text-[var(--app-text)]"
@@ -332,13 +339,14 @@ export default function AuctioneerSpecsEditor({
                   x
                 </button>
               </div>
-              <div className="min-h-0 flex-1 px-5 py-4">
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
                 {expandedEditor.isNew && (
                   <div className="mb-3">
-                    <label className="mb-1 block text-xs font-bold uppercase tracking-wide text-[var(--app-text-muted)]">
+                    <label htmlFor="auctioneer-spec-new-field-name" className="mb-1 block text-xs font-bold uppercase tracking-wide text-[var(--app-text-muted)]">
                       Field name
                     </label>
                     <input
+                      id="auctioneer-spec-new-field-name"
                       value={expandedEditor.draftFieldName || ""}
                       onChange={(event) =>
                         setExpandedEditor((prev) =>
@@ -349,9 +357,39 @@ export default function AuctioneerSpecsEditor({
                       placeholder="Example: Engine Hours"
                       autoFocus
                     />
+                    {missingFields.length > 0 ? (() => {
+                      const query = normalizeKey(expandedEditor.draftFieldName);
+                      const matches = missingFields.filter((field) => !query || normalizeKey(field).includes(query));
+                      return <div className="mt-2">
+                        <p className="mb-1 text-[11px] font-medium text-[var(--app-text-muted)]">
+                          {`Pick one of the ${categorySpec?.childCategory} fields not on this lot (${missingFields.length}), or type a new name above.`}
+                        </p>
+                        {matches.length ? (
+                          <div role="group" aria-label="Fields not on this lot" className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+                            {matches.map((field) => {
+                              const picked = normalizeKey(field) === normalizeKey(expandedEditor.draftFieldName);
+                              return <button key={field} type="button" aria-pressed={picked}
+                                onClick={() => {
+                                  setExpandedEditor((prev) => prev ? { ...prev, draftFieldName: field, error: undefined, notice: undefined } : prev);
+                                  valueInputRef.current?.focus();
+                                }}
+                                className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${picked
+                                  ? "border-transparent bg-blue-600 text-white"
+                                  : "border-[var(--app-border)] bg-[var(--app-panel-alt)] text-[var(--app-text)] hover:border-[var(--app-control-border)]"}`}>
+                                {field}
+                              </button>;
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-[var(--app-text-muted)]">No category field matches; it will be added as a new field.</p>
+                        )}
+                      </div>;
+                    })() : null}
                   </div>
                 )}
                 <textarea
+                  ref={valueInputRef}
+                  aria-label={expandedEditor.isNew ? "Field value" : undefined}
                   value={expandedEditor.value}
                   onChange={(event) =>
                     setExpandedEditor((prev) =>
@@ -443,6 +481,11 @@ export default function AuctioneerSpecsEditor({
           >
             + Add field
           </button>
+          {missingFields.length > 0 ? (
+            <span className="ml-2 text-[11px] text-[var(--app-text-muted)]">
+              {`${missingFields.length} more ${categorySpec?.childCategory} field${missingFields.length === 1 ? "" : "s"} can be added`}
+            </span>
+          ) : null}
         </div>
 
         {!damageEligible ? (

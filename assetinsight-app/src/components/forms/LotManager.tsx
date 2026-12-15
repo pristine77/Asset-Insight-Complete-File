@@ -486,6 +486,8 @@ const LotManager = ({
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true,
+        // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
+        orderedSelection: true,
         selectionLimit: remaining,
         quality: 1,
       });

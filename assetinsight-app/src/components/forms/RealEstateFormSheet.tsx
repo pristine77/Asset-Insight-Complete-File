@@ -153,6 +153,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true,
+        // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
+        orderedSelection: true,
         quality: 0.8,
         selectionLimit: remaining,
       });
@@ -203,6 +205,8 @@ const RealEstateFormSheet: React.FC<RealEstateFormSheetProps> = ({ visible, onCl
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true,
+        // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
+        orderedSelection: true,
         quality: 0.8,
         selectionLimit: remaining,
       });
