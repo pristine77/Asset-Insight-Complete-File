@@ -1,0 +1,59 @@
+import type React from 'react';
+import { Alert } from 'react-native';
+import type { MixedLot } from '../camera/types';
+import { getPhotoUploadUri } from '../../utils/photoFileUtils';
+
+/*
+ * An Incoming upload keeps one submission for its work item, and the server
+ * compares every retry with the photo and video list the upload started with
+ * (reportUploadSession.controller.ts, SUBMISSION_MANIFEST_CHANGED). Ordinary
+ * reports can replace a changed upload; Incoming work cannot. So once an
+ * Incoming upload has started, removing, adding, moving or editing a photo or
+ * video left it unable to finish: on 2026-12-15 an appraiser removed a
+ * walkthrough video that would not send, and every Resume was then refused.
+ * While such an upload is unfinished, the form refuses those edits and says why.
+ */
+
+/** Every file the upload sends, in order, as the server's manifest sees it. */
+export function uploadMediaSignature(lots: MixedLot[]): string {
+  const entries: string[] = [];
+  lots.forEach((lot, lotIndex) => {
+    lot.files.forEach((file, index) => entries.push([lotIndex, 'main', index, getPhotoUploadUri(file), file.name, file.type].join('|')));
+    (lot.extraFiles || []).forEach((file, index) => entries.push([lotIndex, 'extra', index, getPhotoUploadUri(file), file.name, file.type].join('|')));
+    if (lot.videoFile) entries.push([lotIndex, 'video', 0, lot.videoFile.uri, lot.videoFile.name, lot.videoFile.type].join('|'));
+  });
+  return JSON.stringify(entries);
+}
+
+export const STARTED_UPLOAD_MEDIA_TITLE = 'Upload already started';
+export const STARTED_UPLOAD_MEDIA_MESSAGE =
+  'This Incoming upload has already started, and it can only finish with the same photos and video. ' +
+  'Tap Resume upload to finish it. If a photo or video keeps failing, keep this draft and contact support; ' +
+  'do not remove it.';
+
+export function alertStartedUploadMedia() {
+  Alert.alert(STARTED_UPLOAD_MEDIA_TITLE, STARTED_UPLOAD_MEDIA_MESSAGE);
+}
+
+/**
+ * Wraps the lots setter given to the lot editor. While isLocked() is true, an
+ * edit that changes the uploaded photos or video is refused with an alert;
+ * lot numbers, titles, covers and other details still change as before.
+ */
+export function guardStartedUploadMedia(
+  setLots: React.Dispatch<React.SetStateAction<MixedLot[]>>,
+  getLots: () => MixedLot[],
+  isLocked: () => boolean,
+): React.Dispatch<React.SetStateAction<MixedLot[]>> {
+  return (update) => {
+    if (isLocked()) {
+      const current = getLots();
+      const next = typeof update === 'function' ? update(current) : update;
+      if (uploadMediaSignature(next) !== uploadMediaSignature(current)) {
+        alertStartedUploadMedia();
+        return;
+      }
+    }
+    setLots(update);
+  };
+}

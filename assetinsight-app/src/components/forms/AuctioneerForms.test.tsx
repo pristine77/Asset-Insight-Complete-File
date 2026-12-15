@@ -1218,6 +1218,27 @@ describe.each(['asset', 'lotListing'] as const)('%s incoming create-and-continue
     expect(screen.getByTestId('camera-locked').props.accessibilityLabel).toBe('Lot 157');
   });
 
+  it.each(['ready', 'uploading', 'paused'] as const)('keeps the photos of an unfinished Incoming upload (%s)', async state => {
+    const { upload } = await mount(state);
+    const before = screen.getByTestId('mock-restored-lots').props.children;
+    await fireEvent.press(screen.getByRole('button', { name: 'Add fresh test photo' }));
+    expect(Alert.alert).toHaveBeenCalledWith('Upload already started', expect.stringContaining('Tap Resume upload to finish it'));
+    expect(screen.getByTestId('mock-restored-lots').props.children).toBe(before);
+    jest.mocked(Alert.alert).mockClear();
+    await fireEvent.press(screen.getByRole('button', { name: 'Open mock lot camera' }));
+    expect(Alert.alert).toHaveBeenCalledWith('Upload already started', expect.any(String));
+    expect(screen.queryByTestId('camera-locked')).toBeNull();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('explains that a changed Incoming upload needs support', async () => {
+    const { upload } = await mount('paused');
+    jest.mocked(upload).mockRejectedValueOnce({ response: { status: 409, data: { code: 'SUBMISSION_MANIFEST_CHANGED', data: { accepted: false, canSupersede: false } } } });
+    await fireEvent.press(screen.getByRole('button', { name: 'Resume upload' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Upload needs checking',
+      expect.stringContaining('The photos or video changed after this upload started'), [{ text: 'Keep Draft', style: 'cancel' }]));
+  });
+
   it('never starts separate work for an unavailable accepted Incoming report', async () => {
     const { upload, closed } = await mount();
     jest.mocked(upload).mockRejectedValueOnce({ response: { status: 409, data: { code: 'UPLOAD_SESSION_REPORT_UNAVAILABLE', data: { accepted: true, reportAvailable: false, canCreateSeparate: true } } } });

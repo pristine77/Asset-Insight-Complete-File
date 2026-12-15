@@ -18,7 +18,7 @@ export function isUploadManifestConflict(error: any): boolean {
 }
 
 /** Recovery is an explicit action, never an automatic identity change/retry. */
-export function showUploadManifestRecovery(error: any, actions: { replace?: () => void; startSeparate?: () => void } = {}): boolean {
+export function showUploadManifestRecovery(error: any, actions: { replace?: () => void; startSeparate?: () => void; incoming?: boolean } = {}): boolean {
   if (!isUploadManifestConflict(error)) return false;
   const code = error.response.data.code;
   const receipt = error.response.data.data;
@@ -38,11 +38,16 @@ export function showUploadManifestRecovery(error: any, actions: { replace?: () =
   // A reserved report ID is not proof of acceptance, and missing legacy fields
   // are not permission to rotate identities. The server rechecks on replacement.
   const replace = code === 'SUBMISSION_MANIFEST_CHANGED' && receipt?.accepted === false && receipt?.canSupersede === true ? actions.replace : undefined;
+  // Incoming work keeps one submission, so a changed photo or video list can
+  // only be cleared on the server (startedUploadMedia.ts now prevents it).
+  const incomingChanged = !replace && actions.incoming === true && code === 'SUBMISSION_MANIFEST_CHANGED';
   Alert.alert(
     replace ? 'Upload needs updating' : 'Upload needs checking',
     replace
       ? 'The photos or lot grouping differ from the earlier upload. Upload the current version? Your draft and originals are kept. The server will replace only an unfinished upload; an already-accepted report will not be replaced or duplicated.'
-      : 'The earlier upload cannot safely be replaced yet. Keep this draft and its originals. Try Resume upload to check the same submission, or contact support if this continues. Incoming work must keep its assigned upload.',
+      : incomingChanged
+        ? 'The photos or video changed after this upload started, and Incoming work must keep its assigned upload, so the changed version cannot be sent. Keep this draft and its originals, and contact support to reset the upload.'
+        : 'The earlier upload cannot safely be replaced yet. Keep this draft and its originals. Try Resume upload to check the same submission, or contact support if this continues. Incoming work must keep its assigned upload.',
     [
       keepDraft,
       ...(replace ? [{ text: 'Upload updated version', onPress: replace }] : []),

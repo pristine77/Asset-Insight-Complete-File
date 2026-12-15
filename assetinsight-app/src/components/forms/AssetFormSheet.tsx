@@ -84,6 +84,7 @@ import { acceptAuctioneerLots, appraisalLotPresentation, auctioneerSeedLots, auc
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
 import ProposalListPanel, { useProposalList } from './ProposalListPanel';
 import { proposalLotPresentation, proposalLotsWithoutMedia, proposalLotsWithoutMediaPrompt } from './proposalListPolicy';
+import { alertStartedUploadMedia, guardStartedUploadMedia } from './startedUploadMedia';
 
 const MAX_ASSET_LOT_PHOTOS = 200;
 
@@ -240,6 +241,18 @@ const AssetFormSheet = ({
   const [localSavedAt, setLocalSavedAt] = useState<string>();
   const [localSaveError, setLocalSaveError] = useState<string>();
   const [uploadPaused, setUploadPaused] = useState(false);
+  // An unfinished Incoming upload must finish with the photos and video it
+  // started with; the lot editor and camera refuse changes until then
+  // (startedUploadMedia.ts).
+  const startedUploadMediaLocked = Boolean(auctioneer) && (uploadPaused || submitting);
+  const startedUploadMediaLockedRef = useRef(startedUploadMediaLocked);
+  startedUploadMediaLockedRef.current = startedUploadMediaLocked;
+  const lotsRef = useRef(lots);
+  lotsRef.current = lots;
+  const editLots = useMemo(
+    () => guardStartedUploadMedia(setLots, () => lotsRef.current, () => startedUploadMediaLockedRef.current),
+    [setLots]
+  );
   // Set by an explicit switch from Offline to Online and sent with the next save:
   // the only save allowed to clear this draft's Offline mark, so its photos back up.
   const switchToOnlineRef = useRef<object | null>(null);
@@ -1612,7 +1625,7 @@ const AssetFormSheet = ({
         startSeparate: () => {
           if (canAct()) void handleSubmit({ newSubmissionFromId: conflictedSubmissionId });
         },
-      } : undefined)) return;
+      } : auctioneer ? { incoming: true } : undefined)) return;
       // The app stopped this upload by itself: wait for a steady connection and
       // continue while this report stays open. A Pause the person tapped stays.
       if (!pauseRequestedRef.current && autoResume.scheduleAfterFailure(e, {
@@ -1712,6 +1725,7 @@ const AssetFormSheet = ({
   const openingCameraRef = useRef(false);
   const openCameraForLot = async (lotIdx: number) => {
     if (openingCameraRef.current || cameraOpen) return;
+    if (startedUploadMediaLockedRef.current) { alertStartedUploadMedia(); return; }
     if (!requireContractNumberForDraft()) return;
     const owner = OfflineCaptureStore.getOwnerId();
     const scope = recoveryScopeRef.current;
@@ -2424,11 +2438,12 @@ const AssetFormSheet = ({
           sourceDetails={sourceLots?.details}
           listedItemLots={proposalLots?.listed}
           lots={lots}
-          setLots={setLots}
+          setLots={editLots}
           activeLotIdx={activeLotIdx}
           setActiveLotIdx={setActiveLotIdx}
           onOpenCamera={openCameraForLot}
           onCreateLot={createLot}
+          photoPickerDisabled={startedUploadMediaLocked}
         />
         </ScrollView>
 
