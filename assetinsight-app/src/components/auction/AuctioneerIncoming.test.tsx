@@ -48,6 +48,7 @@ jest.mock('../forms/AssetFormSheet', () => {
         <Text>Boundary session {boundarySession}</Text>
         <Text>Asset form {props.auctioneer.workItemId}</Text>
         <Text>Imported {props.auctioneer.contract.contractNo}</Text>
+        <Text>Saved draft {props.draftIdToLoad || 'none'}</Text>
         <TouchableOpacity
           accessibilityRole="button"
           accessibilityLabel="Accepted next form"
@@ -78,6 +79,7 @@ jest.mock('../forms/LotListingFormSheet', () => {
     props.visible ? (
       <View>
         <Text>Lot form {props.auctioneer?.workItemId || (props.arrivalRequest ? `arrival ${props.arrivalRequest.requestId}` : 'legacy')}</Text>
+        <Text>Lot saved draft {props.draftIdToLoad || 'none'}</Text>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="Confirm arrival send" onPress={props.onSuccess}><Text>Confirm send</Text></TouchableOpacity>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="Cancel arrival capture" onPress={props.onClose}><Text>Cancel capture</Text></TouchableOpacity>
       </View>
@@ -354,6 +356,88 @@ describe('own work as the server sends it, without claimedByMe', () => {
     await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
     expect(await screen.findByText('This work is not available to open.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Open contract/ })).toBeNull();
+  });
+});
+
+/*
+ * Continue capture on a claimed contract reopens this phone's saved draft for
+ * that assignment (2026-12-16: it opened an empty form, and the 78-lot capture
+ * could only be found in Drafts).
+ */
+describe('Continue capture on a claimed contract', () => {
+  const claimed: AuctioneerIncomingItem = {
+    ...available, status: 'claimed', claimedByMe: true, workItemId: 'work-1', selectedReportType: 'asset',
+  };
+  const draft = (id: string, photos: number, updatedAt: string, extra: Record<string, unknown> = {}) => ({
+    id, type: 'asset', title: 'Imported customer', contractNo: '93530', submissionState: 'local',
+    createdAt: updatedAt, updatedAt, activeLotIdx: 0,
+    formData: { auctioneerWorkItemId: 'work-1', clientSubmissionId: 'submission-1', contractNo: '93530' },
+    lots: [{ id: 'lot', mainImages: Array.from({ length: photos }, (_, i) => `photo-${i}`), extraImages: [], videoFiles: [], coverIndex: 0 }],
+    ...extra,
+  });
+  let spies: jest.SpyInstance[];
+  beforeEach(() => {
+    spies = [
+      jest.spyOn(OfflineCaptureStore, 'getOwnerId').mockReturnValue('owner'),
+      jest.spyOn(OfflineCaptureStore, 'listContinuations').mockResolvedValue([]),
+    ];
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([claimed]);
+  });
+  afterEach(() => spies.forEach((spy) => spy.mockRestore()));
+
+  it('reopens the saved capture, not a newer empty form', async () => {
+    const list = jest.spyOn(OfflineCaptureStore, 'listDrafts').mockResolvedValue([
+      draft('empty-reopen', 0, '2026-12-16T13:48:07Z'),
+      draft('capture', 1284, '2026-12-15T21:09:51Z'),
+    ] as any);
+    spies.push(list);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Open contract 93530' }));
+    expect(await screen.findByText('Saved draft capture')).toBeTruthy();
+    expect(screen.getByText('Asset form work-1')).toBeTruthy();
+    expect(list).toHaveBeenCalledWith('asset');
+    expect(auctioneerService.getSetup).toHaveBeenCalledWith('work-1');
+    expect(auctioneerService.claim).not.toHaveBeenCalled();
+  });
+
+  it('reopens a saved Lot Listing capture in the Lot Listing form', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([{ ...claimed, selectedReportType: 'lotListing' }]);
+    jest.mocked(auctioneerService.getSetup).mockResolvedValue({ ...setup, reportType: 'lotListing' });
+    spies.push(jest.spyOn(OfflineCaptureStore, 'listDrafts').mockResolvedValue([
+      draft('lot-capture', 40, '2026-12-15T21:09:51Z', { type: 'lotListing' }),
+    ] as any));
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Open contract 93530' }));
+    expect(await screen.findByText('Lot saved draft lot-capture')).toBeTruthy();
+  });
+
+  it('starts an empty form when this phone has no draft for the assignment', async () => {
+    spies.push(jest.spyOn(OfflineCaptureStore, 'listDrafts').mockResolvedValue([
+      draft('other-work', 12, '2026-12-16T10:00:00Z', {
+        formData: { auctioneerWorkItemId: 'work-9', clientSubmissionId: 'submission-9', contractNo: '93530' },
+      }),
+    ] as any));
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Open contract 93530' }));
+    expect(await screen.findByText('Asset form work-1')).toBeTruthy();
+    expect(screen.getByText('Saved draft none')).toBeTruthy();
+  });
+
+  it('opens a Continue request’s next lot before any other saved draft', async () => {
+    spies.push(
+      jest.spyOn(OfflineCaptureStore, 'listContinuations').mockResolvedValue([
+        { id: 'continue-1', setup: { workItemId: 'work-1' }, successorDraftId: 'next-lot', successorCaptureId: 'next-capture' },
+      ] as any),
+      jest.spyOn(OfflineCaptureStore, 'getDraft').mockResolvedValue({
+        id: 'next-lot', captureId: 'next-capture', formData: { auctioneerWorkItemId: 'work-1' },
+      } as any)
+    );
+    const list = jest.spyOn(OfflineCaptureStore, 'listDrafts').mockResolvedValue([draft('capture', 1284, '2026-12-15T21:09:51Z')] as any);
+    spies.push(list);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Open contract 93530' }));
+    expect(await screen.findByText('Saved draft next-lot')).toBeTruthy();
+    expect(list).not.toHaveBeenCalled();
   });
 });
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import UploadContinuationPanel from '../UploadContinuationPanel';
 import durableContinuationService from '../../services/durableContinuationService';
 import OfflineCaptureStore from '../../services/offlineCaptureStore';
+import { findSavedIncomingDraft } from '../../services/savedIncomingDraft';
 import { getAuthOperationEpoch } from '../../services/authSessionOperation';
 import { auctioneerErrorMessage, auctioneerReopenErrorMessage, auctioneerReopenReason } from '../../services/auctioneerErrors';
 import {
@@ -243,8 +244,11 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
               'This work is no longer available for a new capture. Refresh Incoming to check its report.'
             );
           }
+          // A Continue request's next lot first, else this phone's own saved
+          // draft for the assignment; an empty form only when there is neither.
           const savedDraft = owner
-            ? await durableContinuationService.successorDraft(next.workItemId)
+            ? (await durableContinuationService.successorDraft(next.workItemId)) ??
+              (await findSavedIncomingDraft(next, reportType))
             : undefined;
           if (!isCurrent()) return;
           setDraftId(savedDraft);
