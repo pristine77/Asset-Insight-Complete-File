@@ -15,6 +15,12 @@ jest.mock('../../context/AuthContext', () => {
 jest.mock('../../services/salvageService', () => ({ __esModule: true, default: { create: jest.fn(), getProgress: jest.fn() } }));
 jest.mock('expo-localization', () => ({ getLocales: jest.fn(() => [{ languageTag: 'en-US', regionCode: 'US' }]) }));
 jest.mock('expo-image-picker', () => ({ MediaTypeOptions: { Images: 'Images' }, launchImageLibraryAsync: jest.fn() }));
+// Picked photos are shrunk to about 200 KB before they are sent (owner, 2026-12-16).
+jest.mock('expo-image-manipulator', () => ({
+  SaveFormat: { JPEG: 'jpeg' },
+  manipulateAsync: jest.fn(async (uri: string) => ({ uri: `${uri}.small.jpg`, width: 100, height: 100 })),
+}));
+jest.mock('expo-file-system/legacy', () => ({ getInfoAsync: jest.fn(async () => ({ exists: true, size: 150 * 1024 })) }));
 // A press on an open picker chooses Oct 20, 2099.
 jest.mock('@react-native-community/datetimepicker', () => {
   const { createElement } = jest.requireActual('react');
@@ -32,17 +38,17 @@ const fillForm = async () => {
   const fields = { 'Enter file number': 'FILE42', 'Enter claim number': 'CLAIM42', 'Enter policy number': 'POLICY42', 'Enter insured name': 'Insured person', 'Enter adjuster name': 'Adjuster', Phone: '555-0100', 'Enter company name': 'Appraisal', 'Enter company address': 'Test address', 'Enter detailed comments about the salvage...': 'Inspect front damage.' };
   for (const [placeholder, value] of Object.entries(fields)) await fireEvent.changeText(screen.getByPlaceholderText(placeholder), value);
   jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///test.jpg', width: 100, height: 100 }] });
-  await fireEvent.press(screen.getByText('Add Images (0/50)'));
+  await fireEvent.press(screen.getByText('Add Images (0/200)'));
 };
 
-it('retains all 50 selected photos and does not reopen an unlimited picker when full', async () => {
-  jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue({ canceled: false, assets: Array.from({ length: 50 }, (_, index) => ({ uri: `file:///photo-${index}.jpg`, fileName: `photo-${index}.jpg`, mimeType: 'image/jpeg', width: 100, height: 100 })) });
+it('retains all 200 selected photos and does not reopen an unlimited picker when full', async () => {
+  jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue({ canceled: false, assets: Array.from({ length: 200 }, (_, index) => ({ uri: `file:///photo-${index}.jpg`, fileName: `photo-${index}.jpg`, mimeType: 'image/jpeg', width: 100, height: 100 })) });
   await render(<SalvageFormSheet visible onClose={jest.fn()} />);
-  await fireEvent.press(screen.getByText('Add Images (0/50)'));
-  expect(screen.getByText('Add Images (50/50)')).toBeTruthy();
-  await fireEvent.press(screen.getByText('Add Images (50/50)'));
+  await fireEvent.press(screen.getByText('Add Images (0/200)'));
+  expect(await screen.findByText('Add Images (200/200)')).toBeTruthy();
+  await fireEvent.press(screen.getByText('Add Images (200/200)'));
   expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledTimes(1);
-  expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({ selectionLimit: 50 }));
+  expect(ImagePicker.launchImageLibraryAsync).toHaveBeenCalledWith(expect.objectContaining({ selectionLimit: 200, quality: 1, orderedSelection: true }));
 });
 
 it('hands off the accepted report to its processing preview instead of claiming files are generated', async () => {
@@ -55,7 +61,7 @@ it('hands off the accepted report to its processing preview instead of claiming 
   expect(success).toHaveBeenCalledWith('canonical-42');
   expect(close).toHaveBeenCalledTimes(1);
   expect(salvageService.getProgress).not.toHaveBeenCalled();
-  expect(salvageService.create).toHaveBeenCalledWith(expect.objectContaining({ client_submission_id: expect.stringMatching(/^salvage-mobile-/) }), expect.arrayContaining([expect.objectContaining({ uri: 'file:///test.jpg' })]), expect.any(Function), expect.any(AbortSignal));
+  expect(salvageService.create).toHaveBeenCalledWith(expect.objectContaining({ client_submission_id: expect.stringMatching(/^salvage-mobile-/) }), expect.arrayContaining([expect.objectContaining({ uri: 'file:///test.jpg.small.jpg', type: 'image/jpeg' })]), expect.any(Function), expect.any(AbortSignal));
 });
 
 it('retains inputs and retries with the same logical submission id after an unconfirmed upload', async () => {
@@ -64,7 +70,7 @@ it('retains inputs and retries with the same logical submission id after an unco
   await fillForm();
   await fireEvent.press(screen.getByText('Upload & prepare preview'));
   expect(screen.getByDisplayValue('FILE42')).toBeTruthy();
-  expect(screen.getByText('Add Images (1/50)')).toBeTruthy();
+  expect(screen.getByText('Add Images (1/200)')).toBeTruthy();
   await fireEvent.press(screen.getByText('Upload & prepare preview'));
   expect(salvageService.create).toHaveBeenCalledTimes(2);
   const calls = jest.mocked(salvageService.create).mock.calls;
@@ -107,7 +113,7 @@ it('does not submit an invalid Canadian province code or erase the captured phot
   await fireEvent.press(screen.getByText('Upload & prepare preview'));
   expect(salvageService.create).not.toHaveBeenCalled();
   expect(screen.getByText('Use a valid Canadian province / territory code, or leave it blank.')).toBeTruthy();
-  expect(screen.getByText('Add Images (1/50)')).toBeTruthy();
+  expect(screen.getByText('Add Images (1/200)')).toBeTruthy();
 });
 
 it('picks every date from the calendar and sends it as YYYY-MM-DD', async () => {

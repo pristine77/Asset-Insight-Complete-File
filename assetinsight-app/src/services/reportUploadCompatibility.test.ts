@@ -44,12 +44,13 @@ it('rejects excess Real Estate photos before network submission rather than sile
   expect(api.post).not.toHaveBeenCalled();
 });
 
-it.each([0, 1, 30, 31, 49, 50])('uploads all %i Salvage images and rejects the fifty-first', async (count) => {
+// 200 photos per Salvage report (owner, 2026-12-16; it was 50), with ten minutes to send them.
+it.each([0, 1, 30, 31, 49, 50, 199, 200])('uploads all %i Salvage images and rejects the two hundred and first', async (count) => {
   await salvageService.create({} as SalvageDetails, photos(count));
   expect(getParts().filter((part) => part.fieldName === 'images').map((part) => part.uri)).toEqual(photos(count).map((photo) => photo.uri));
-  expect(api.post).toHaveBeenCalledWith('/salvage', expect.anything(), expect.objectContaining({ timeout: 300_000 }));
+  expect(api.post).toHaveBeenCalledWith('/salvage', expect.anything(), expect.objectContaining({ timeout: 600_000 }));
   jest.clearAllMocks();
-  await expect(salvageService.create({} as SalvageDetails, photos(51))).rejects.toThrow('up to 50');
+  await expect(salvageService.create({} as SalvageDetails, photos(201))).rejects.toThrow('up to 200');
   expect(api.post).not.toHaveBeenCalled();
 });
 

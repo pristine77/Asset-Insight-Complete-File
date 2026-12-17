@@ -124,7 +124,8 @@ describe("Salvage sample-report fields", () => {
 
   it("keeps captions in photo order and drops trailing blanks", () => {
     expect(normalizeSalvageAppraisalField("photo_captions", ["  Plate ", "", "Boom", "", ""])).toEqual(["Plate", "", "Boom"]);
-    expect(() => normalizeSalvageAppraisalField("photo_captions", Array.from({ length: 51 }, () => "x"))).toThrow(/at most 50/);
+    expect(normalizeSalvageAppraisalField("photo_captions", Array.from({ length: 200 }, () => "x"))).toHaveLength(200);
+    expect(() => normalizeSalvageAppraisalField("photo_captions", Array.from({ length: 201 }, () => "x"))).toThrow(/at most 200/);
     expect(() => normalizeSalvageAppraisalField("photo_captions", ["x".repeat(301)])).toThrow(/too long/);
   });
 

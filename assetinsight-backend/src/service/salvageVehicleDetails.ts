@@ -1,4 +1,5 @@
 import { assetCategorySpecs } from "../utils/assetCategorySpecs.js";
+import { isSalvagePhotoId, SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 
 /** Workbook entries describe questions, never this vehicle's specifications. */
 export interface SalvageVehicleFieldSchema {
@@ -52,7 +53,7 @@ const text = (value: unknown, limit = 1200): string | null => {
 };
 const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase("en-CA").replace(/[^\p{L}\p{N}]/gu, "");
 const has = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
-const validPhotoId = (value: unknown): value is string => typeof value === "string" && /^photo-(?:00[1-9]|0[1-4]\d|050)$/.test(value);
+const validPhotoId = (value: unknown): value is string => isSalvagePhotoId(value);
 const supportedParents = new Set(["Vehicles", "Vocational Trucks", "Trailers"]);
 const catalogue = assetCategorySpecs.filter(item => supportedParents.has(item.parentCategory));
 const categoryNames = new Map(catalogue.map(item => [normalized(item.childCategory), item.childCategory]));
@@ -233,7 +234,7 @@ function rejectionReason(key: string, value: string | null, evidence: string, fa
 /** Pure reconciliation; no provider, storage, database or network access (a decode is passed in). */
 export function buildSalvageVehicleDetails(options: BuildSalvageVehicleDetailsOptions): SalvageVehicleDetails {
   const warnings = new Set<string>();
-  const allowedPhotos = new Set(options.photoIds.filter(validPhotoId).slice(0, 50));
+  const allowedPhotos = new Set(options.photoIds.filter(validPhotoId).slice(0, SALVAGE_MAX_PHOTOS));
   const overrides = normalizeSalvageVehicleOverrides(options.overrides);
   const supplied: SalvageVehicleOverrides = {};
   for (const [rawKey, rawValue] of Object.entries(object(options.legacySupplied))) {
@@ -241,7 +242,7 @@ export function buildSalvageVehicleDetails(options: BuildSalvageVehicleDetailsOp
     if (key && value !== null) supplied[key] = value;
   }
   const observations = new Map<string, SalvageVehiclePhotoEvidence[]>();
-  for (const rawPhoto of (Array.isArray(options.photoFindings) ? options.photoFindings : []).slice(0, 100)) {
+  for (const rawPhoto of (Array.isArray(options.photoFindings) ? options.photoFindings : []).slice(0, SALVAGE_MAX_PHOTOS)) {
     const photo = object(rawPhoto);
     if (!validPhotoId(photo.photoId) || !allowedPhotos.has(photo.photoId)) { warnings.add("Out-of-scope photo evidence was ignored."); continue; }
     if (photo.status !== "analyzed") { warnings.add(`${photo.photoId} was not successfully analyzed.`); continue; }

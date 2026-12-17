@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { normalizeSalvageDamageMarks } from "../utils/salvageDamageMarks.js";
 import { refreshReviewedSalvageUnitIdentity } from "./salvageUnitResearch.js";
 import { softwareDrafts } from "./salvageSoftwareDrafts.js";
+import { SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 
 /**
  * Fields of the full MCD Appraisals Salvage report (owner, 2026-11-01): the
@@ -25,9 +26,11 @@ export { SalvageAppraisalFieldError };
 
 /** At most ten units in one report (unit 1 plus nine more). */
 export const SALVAGE_MAX_ADDITIONAL_UNITS = 9;
-/** Photos per unit, as for unit 1, and across all additional units. */
-export const SALVAGE_MAX_UNIT_PHOTOS = 50;
-export const SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS = 150;
+/** Photos per unit, as for unit 1, and across all additional units. Since 2026-12-16
+ * (owner) a report takes 200 photos shared by all its units (it was 50 for unit 1 and 150
+ * for the rest); acceptSalvageReport holds the whole upload to SALVAGE_MAX_PHOTOS. */
+export const SALVAGE_MAX_UNIT_PHOTOS = SALVAGE_MAX_PHOTOS;
+export const SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS = SALVAGE_MAX_PHOTOS;
 
 /**
  * Report-level (claim) fields. inspection_date was added on 2026-12-05 with

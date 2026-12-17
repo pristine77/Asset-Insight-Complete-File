@@ -12,6 +12,7 @@ import {
   type SalvageReference,
   type SalvageUsageUnit,
 } from '../../types/salvageAssessment';
+import { SALVAGE_IMAGE_LIMIT } from '../../services/reportUploadPolicy';
 
 // 'hr' is an hour-meter reading, for equipment such as tractors.
 const USAGE_UNITS = ['', 'km', 'mi', 'hr'];
@@ -960,7 +961,7 @@ export default function SalvageAssessmentEditor({
               <Section
                 title={`Evidence ${index + 1} linked photos (${row.photoIds.length})`}
                 styles={styles}>
-                {photos.slice(0, 50).map((_, photoIndex) => {
+                {photos.slice(0, SALVAGE_IMAGE_LIMIT).map((_, photoIndex) => {
                   const id = `photo-${String(photoIndex + 1).padStart(3, '0')}`;
                   return (
                     <TouchableOpacity

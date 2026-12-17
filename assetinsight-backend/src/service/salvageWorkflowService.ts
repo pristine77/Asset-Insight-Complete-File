@@ -16,6 +16,7 @@ import { normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides } fro
 import { normalizeSalvageReportContext, validateSalvageReportContext } from "./salvageReportEnrichment.js";
 import { normalizeSalvageDamageMarks, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
 import { softwareDrafts } from "./salvageSoftwareDrafts.js";
+import { SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 import { createSalvageUnitsFromClient, mergeSalvageUnitsFromClient, normalizeSalvageAppraisalField, normalizeStoredSalvageUnits,
   SalvageAppraisalFieldError, SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_SIGNATURE_FIELD, SALVAGE_UNIT_APPRAISAL_FIELDS,
   salvageSignatureDataUrl } from "./salvageAppraisalFields.js";
@@ -123,7 +124,7 @@ export function editableSalvageData(input: unknown): Record<string, any> {
     if (key === "damage_marks") {
       // Checked against the most photos a report can have here; create and
       // preview save check again against the report's own photos.
-      try { output[key] = normalizeSalvageDamageMarks(value, 50); }
+      try { output[key] = normalizeSalvageDamageMarks(value, SALVAGE_MAX_PHOTOS); }
       catch (error) { throw new SalvageWorkflowError(400, error instanceof Error ? error.message : "Invalid damage marks."); }
       continue;
     }
@@ -235,7 +236,7 @@ export async function dispatchSalvage(reportId: string, token?: string) {
 export async function acceptSalvageReport(userId: string, raw: any, images: Express.Multer.File[], unitImages: Express.Multer.File[] = [],
   // An Incoming Salvage Appraisal's work item (owner 2026-12-03), checked by the caller.
   options: { auctioneerWorkItem?: string } = {}): Promise<{ report: any; reused: boolean }> {
-  if (images.length > 50) throw new SalvageWorkflowError(400, "Salvage reports support at most 50 photos.");
+  if (images.length > SALVAGE_MAX_PHOTOS) throw new SalvageWorkflowError(400, `Salvage reports support at most ${SALVAGE_MAX_PHOTOS} photos.`);
   // Units 2 onward (owner, 2026-11-01): their photos follow in unit order; each
   // unit says how many are its own. Photos and research stay server-owned.
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -244,6 +245,8 @@ export async function acceptSalvageReport(userId: string, raw: any, images: Expr
   }
   const unitPhotoCount = (raw?.additional_units || []).reduce((sum: number, unit: any) => sum + unit.photo_count, 0);
   if (unitPhotoCount !== unitImages.length) throw new SalvageWorkflowError(400, "The photos uploaded for units 2 onward do not match the units' photo counts.");
+  // One limit for the whole report, shared by all its units (owner, 2026-12-16).
+  if (images.length + unitImages.length > SALVAGE_MAX_PHOTOS) throw new SalvageWorkflowError(400, `Salvage reports support at most ${SALVAGE_MAX_PHOTOS} photos across all units.`);
   const details = editableSalvageData(raw);
   if (details.damage_marks) {
     details.damage_marks = checkedDamageMarks(details.damage_marks, images.length);

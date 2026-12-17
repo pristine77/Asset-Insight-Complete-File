@@ -107,3 +107,30 @@ describe("Salvage PDF photo copies", () => {
     expect([plain!.width, plain!.height]).toEqual([1600, 1200]);
   });
 });
+
+describe("Salvage PDF with many photos (owner, 2026-12-16: up to 200)", () => {
+  const photoWidths = async (html: string) => Promise.all([...html.matchAll(/data:image\/jpeg;base64,([A-Za-z0-9+/=]+)/g)]
+    .map(async ([, data]) => (await sharp(Buffer.from(data!, "base64")).metadata()).width));
+  const pageWidths = async (count: number) => {
+    chrome.hang = true;
+    const original = await sharp({ create: { width: 2400, height: 1800, channels: 3, background: "#7a7a7a" } }).jpeg().toBuffer();
+    mocks.get.mockResolvedValue({ data: original });
+    const imageUrls = Array.from({ length: count }, (_, index) => `https://fixture.test/${index + 1}.jpg`);
+    const report = generateSalvagePdfFromReport({ language: "en", currency: "CAD", imageUrls });
+    await vi.waitFor(() => expect(chrome.browsers[0]?.page.setContent).toHaveBeenCalled(), { timeout: 20_000 });
+    const widths = await photoWidths(String(chrome.browsers[0].page.setContent.mock.calls[0][0]));
+    chrome.browsers[0].page.emit("error", new Error("Page crashed!"));
+    await expect(report).rejects.toThrow("Chrome crashed");
+    return widths;
+  };
+
+  it("keeps 1200 px photo pages up to 50 photos and uses 900 px copies past that, to stay under 25 MB", async () => {
+    const fifty = await pageWidths(50);
+    expect(fifty.filter((width) => width === 1200)).toHaveLength(50);
+    expect(fifty).not.toContain(900);
+    chrome.browsers.length = 0;
+    const many = await pageWidths(51);
+    expect(many.filter((width) => width === 900)).toHaveLength(51);
+    expect(many).not.toContain(1200);
+  }, 60_000);
+});

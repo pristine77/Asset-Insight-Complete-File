@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, Upload, X } from "lucide-react";
-import { SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS, type SalvageUnit } from "@/services/salvage";
+import { SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_MAX_IMAGES, type SalvageUnit } from "@/services/salvage";
 import ImageAnnotatorModal, { type AnnotatorAction, type DamageLoop } from "./ImageAnnotatorModal";
 import { FIELD_CLASS } from "../real-estate/Field";
 
@@ -47,7 +47,7 @@ function UnitPhotos({ draft, disabled, onChange, remaining }: { draft: SalvageUn
     setPreviews(urls);
     return () => urls.forEach((url) => URL.revokeObjectURL(url));
   }, [draft.images, draft.edits]);
-  const room = Math.min(50 - draft.images.length, remaining);
+  const room = Math.min(SALVAGE_MAX_IMAGES - draft.images.length, remaining);
   return (
     <div className="grid gap-2">
       <input ref={input} type="file" accept="image/*" multiple className="sr-only" aria-label={`Photos for ${draft.fields.unit_label || "this unit"}`}
@@ -110,7 +110,11 @@ function UnitPhotos({ draft, disabled, onChange, remaining }: { draft: SalvageUn
   );
 }
 
-export default function SalvageUnitsEditor({ units, onChange, disabled }: { units: SalvageUnitDraft[]; onChange: (units: SalvageUnitDraft[]) => void; disabled: boolean }) {
+export default function SalvageUnitsEditor({ units, onChange, disabled, unitOnePhotos = 0 }: {
+  units: SalvageUnitDraft[]; onChange: (units: SalvageUnitDraft[]) => void; disabled: boolean;
+  /** Unit 1's photos: all units share the report's 200 (owner, 2026-12-16). */
+  unitOnePhotos?: number;
+}) {
   const photos = units.reduce((sum, unit) => sum + unit.images.length, 0);
   const set = (index: number, next: SalvageUnitDraft) => onChange(units.map((unit, i) => (i === index ? next : unit)));
   const field = (index: number, key: keyof SalvageUnit, value: unknown) => set(index, { ...units[index], fields: { ...units[index].fields, [key]: value } });
@@ -142,7 +146,7 @@ export default function SalvageUnitsEditor({ units, onChange, disabled }: { unit
           </div>
           <div className="mt-3 grid gap-2">
             <p className="text-[13px] font-semibold text-[var(--app-text)]">Photos</p>
-            <UnitPhotos draft={unit} disabled={disabled} remaining={SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS - photos} onChange={(next) => set(index, next)} />
+            <UnitPhotos draft={unit} disabled={disabled} remaining={SALVAGE_MAX_IMAGES - unitOnePhotos - photos} onChange={(next) => set(index, next)} />
             <label className="mt-1 inline-flex items-center gap-2 text-sm text-[var(--app-text)]">
               <input type="checkbox" checked={unit.fields.research !== false} disabled={disabled || !unit.images.length}
                 onChange={(e) => field(index, "research", e.target.checked)} />
@@ -158,7 +162,7 @@ export default function SalvageUnitsEditor({ units, onChange, disabled }: { unit
           <Plus className="size-4" aria-hidden /> Add another unit
         </button>
         <span className="text-xs text-[var(--app-text-muted)]">
-          {units.length ? `${units.length + 1} units in this report · ${photos}/${SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS} photos for units 2 onward` : "One unit so far. Add a unit for each truck, trailer, bin or machine in this claim."}
+          {units.length ? `${units.length + 1} units in this report · ${unitOnePhotos + photos}/${SALVAGE_MAX_IMAGES} photos in all` : "One unit so far. Add a unit for each truck, trailer, bin or machine in this claim."}
         </span>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import api from './api';
-import { assertReportImageLimit, SALVAGE_IMAGE_LIMIT, REPORT_UPLOAD_TIMEOUT_MS } from './reportUploadPolicy';
+import { assertReportImageLimit, SALVAGE_IMAGE_LIMIT, SALVAGE_UPLOAD_TIMEOUT_MS } from './reportUploadPolicy';
 import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from '../types/salvageAssessment';
 import type { SalvageReportContext, SalvageReportEnrichment } from '../types/salvageReportEnrichment';
 export type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence, SalvageReference } from '../types/salvageAssessment';
@@ -188,7 +188,7 @@ const salvageService = {
     const formData = createFormData(details, images);
 
     const response = await api.post<SalvageCreateResponse>('/salvage', formData, {
-      timeout: REPORT_UPLOAD_TIMEOUT_MS,
+      timeout: SALVAGE_UPLOAD_TIMEOUT_MS,
       signal,
       headers: {
         'Content-Type': 'multipart/form-data',

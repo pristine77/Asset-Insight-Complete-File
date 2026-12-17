@@ -32,8 +32,10 @@ describe("Salvage units sent with a new report", () => {
 
   it("limits units and photos", () => {
     expect(() => createSalvageUnitsFromClient(Array.from({ length: SALVAGE_MAX_ADDITIONAL_UNITS + 1 }, () => ({})))).toThrow(SalvageAppraisalFieldError);
-    expect(() => createSalvageUnitsFromClient([{ photo_count: 51 }])).toThrow(/at most 50/);
-    expect(() => createSalvageUnitsFromClient([{ photo_count: 50 }, { photo_count: 50 }, { photo_count: 50 }, { photo_count: 1 }])).toThrow(/150/);
+    // 200 photos per report, shared by its units (owner, 2026-12-16; was 50 a unit and 150 for units 2 onward).
+    expect(() => createSalvageUnitsFromClient([{ photo_count: 201 }])).toThrow(/at most 200/);
+    expect(() => createSalvageUnitsFromClient([{ photo_count: 100 }, { photo_count: 100 }, { photo_count: 1 }])).toThrow(/200/);
+    expect(createSalvageUnitsFromClient([{ photo_count: 120 }, { photo_count: 80 }]).map((unit) => unit.photo_count)).toEqual([120, 80]);
   });
 
   it("refuses unknown loss statuses and over-long text", () => {

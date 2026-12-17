@@ -7,6 +7,14 @@ export const SALVAGE_DEADLINE_MS = 15 * 60 * 1000;
 // Twelve research calls, one to draft the report's comments and estimate notes (2026-12-05)
 // and one to estimate the figures the evidence left blank (2026-12-12).
 const MAX_CALLS = 14;
+// Up to 200 photos, every one read by the AI ten per call (owner, 2026-12-16). The
+// base allowance covers five photo calls (50 photos); each further photo call adds
+// one call and 45 seconds, so 200 photos get 29 calls and about 26 minutes.
+export const SALVAGE_BASE_PHOTO_BATCHES = 5;
+const SALVAGE_EXTRA_BATCH_MS = 45_000;
+const extraBatches = (photoBatches: number) => Math.max(0, Math.floor(Number(photoBatches) || 0) - SALVAGE_BASE_PHOTO_BATCHES);
+export function salvageCallLimit(photoBatches = 0): number { return MAX_CALLS + extraBatches(photoBatches); }
+export function salvageDeadlineMs(photoBatches = 0): number { return SALVAGE_DEADLINE_MS + extraBatches(photoBatches) * SALVAGE_EXTRA_BATCH_MS; }
 type SalvageResponseRequest = Omit<ResponseCreateParamsNonStreaming, "model"> & { max_tool_calls?: number };
 
 // Operational receipts prevent duplicate work after a timeout or worker restart.
@@ -57,18 +65,35 @@ export function salvageModel(search = false): string {
   if (!/^gpt-6-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(model)) throw new SalvageModelAccessError();
   return model;
 }
-export function newSalvageResearchCheckpoint(inputHash: string): SalvageResearchCheckpoint {
+export function newSalvageResearchCheckpoint(inputHash: string, photoBatches = 0): SalvageResearchCheckpoint {
   const startedAt = new Date();
   return { schemaVersion: 1, runId: randomUUID(), inputHash, startedAt: startedAt.toISOString(),
-    deadlineAt: new Date(startedAt.getTime() + SALVAGE_DEADLINE_MS).toISOString(), calls: [], stages: {}, warnings: [] };
+    deadlineAt: new Date(startedAt.getTime() + salvageDeadlineMs(photoBatches)).toISOString(), calls: [], stages: {}, warnings: [] };
 }
 
 export class SalvageResearchExecution {
-  constructor(public checkpoint: SalvageResearchCheckpoint, private persist: (value: SalvageResearchCheckpoint) => Promise<void>) {}
-  async save(): Promise<void> { await this.persist(structuredClone(this.checkpoint)); }
+  private readonly maxCalls: number;
+  /** Calls this run has in flight. Photo groups are read several at a time; only a
+   * reservation left by an earlier, interrupted run means an uncertain charge. */
+  private readonly inFlight = new Set<string>();
+  private saving: Promise<void> = Promise.resolve();
+  constructor(public checkpoint: SalvageResearchCheckpoint, private persist: (value: SalvageResearchCheckpoint) => Promise<void>,
+    options: { maxCalls?: number } = {}) {
+    this.maxCalls = Math.max(MAX_CALLS, Math.floor(options.maxCalls || MAX_CALLS));
+  }
+  /** Saves run one after another, each writing the newest state, so a slower
+   * write can never put an older checkpoint back over a newer one. */
+  save(): Promise<void> {
+    const write = this.saving.then(() => this.persist(structuredClone(this.checkpoint)));
+    this.saving = write.catch(() => undefined);
+    return write;
+  }
   assertRemaining(): void {
-    if (Date.now() >= Date.parse(this.checkpoint.deadlineAt)) throw new SalvageResearchLimitError("The 15-minute research deadline was reached; completed evidence is retained.");
-    if (this.checkpoint.calls.some((c) => c.status === "reserved" || c.status === "uncertain")) {
+    if (Date.now() >= Date.parse(this.checkpoint.deadlineAt)) {
+      const minutes = Math.round((Date.parse(this.checkpoint.deadlineAt) - Date.parse(this.checkpoint.startedAt)) / 60_000);
+      throw new SalvageResearchLimitError(`The ${Number.isFinite(minutes) && minutes > 0 ? minutes : 15}-minute research deadline was reached; completed evidence is retained.`);
+    }
+    if (this.checkpoint.calls.some((c) => (c.status === "reserved" && !this.inFlight.has(c.id)) || c.status === "uncertain")) {
       throw new SalvageResearchLimitError("A previous provider request has an uncertain outcome. Automatic research stopped to avoid duplicate work; completed evidence is retained.");
     }
   }
@@ -77,7 +102,7 @@ export class SalvageResearchExecution {
     if (completed?.result) return { data: completed.result, consultedUrls: completed.consultedUrls || [], searchPerformed: completed.searchPerformed === true };
     if (completed) throw new SalvageResearchLimitError(`The saved ${stage} response could not be validated; it will not be requested again automatically.`);
     this.assertRemaining();
-    if (this.checkpoint.calls.length >= MAX_CALLS) throw new SalvageResearchLimitError("The research call limit was reached.");
+    if (this.checkpoint.calls.length >= this.maxCalls) throw new SalvageResearchLimitError("The research call limit was reached.");
     const textBytes = Buffer.byteLength(JSON.stringify(request).replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, "[image]"));
     if (textBytes > 180_000) throw new SalvageResearchLimitError("Research context exceeded the bounded request size.");
     if ((options.imageCount || 0) > 10) throw new SalvageResearchLimitError("Research image batch exceeded ten photos.");
@@ -86,9 +111,29 @@ export class SalvageResearchExecution {
     if ((options.closeUpCount || 0) > 40) throw new SalvageResearchLimitError("Research image batch exceeded forty damage close-ups.");
     const model = salvageModel(options.search);
     await ensureSalvageModelAccess(model, Date.parse(this.checkpoint.deadlineAt));
+    // Checked again after the wait: another photo group may have reserved a call meanwhile.
+    this.assertRemaining();
+    if (this.checkpoint.calls.length >= this.maxCalls) throw new SalvageResearchLimitError("The research call limit was reached.");
     const call: SalvageProviderCall = { id: randomUUID(), stage, status: "reserved" };
     this.checkpoint.calls.push(call);
-    await this.save();
+    this.inFlight.add(call.id);
+    try {
+      return await this.request(stage, call, request, model);
+    } finally {
+      this.inFlight.delete(call.id);
+    }
+  }
+
+  private async request(stage: string, call: SalvageProviderCall, request: SalvageResponseRequest, model: string): Promise<{ data: Record<string, unknown>; consultedUrls: string[]; searchPerformed: boolean }> {
+    try {
+      await this.save();
+    } catch (error) {
+      // The reservation was never saved, so nothing was sent: drop it, or a resumed
+      // run would read it as a charge of unknown outcome (photo groups save in parallel).
+      const index = this.checkpoint.calls.indexOf(call);
+      if (index >= 0) this.checkpoint.calls.splice(index, 1);
+      throw error;
+    }
     let response: Awaited<ReturnType<typeof openai.responses.create>>;
     try {
       const timeout = Math.min(180_000, Date.parse(this.checkpoint.deadlineAt) - Date.now());

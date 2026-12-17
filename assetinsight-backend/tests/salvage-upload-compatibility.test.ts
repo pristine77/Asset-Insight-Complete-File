@@ -191,7 +191,7 @@ afterAll(async () => {
 });
 
 describe("durable Salvage upload admission", () => {
-  it.each([0, 1, 10, 11, 30, 31, 49, 50])("accepts all %i originals in order before responding", async count => {
+  it.each([0, 1, 10, 11, 30, 31, 49, 50, 200])("accepts all %i originals in order before responding", async count => {
     let upload = create();
     for (let index = 0; index < count; index++) upload = upload.attach("images", Buffer.from(`original-${index}`), { filename: `photo-${index}.jpg`, contentType: "image/jpeg" });
     const response = await upload;
@@ -243,13 +243,29 @@ describe("durable Salvage upload admission", () => {
       expect(await ReportJob.countDocuments({ reportId: String(parent._id) })).toBe(1);
     } finally { save.mockRestore(); }
   });
-  it("rejects the 51st image, invalid details and missing required fields before work", async () => {
+  it("rejects the 201st image, invalid details and missing required fields before work", async () => {
     let upload = create();
-    for (let index = 0; index < 51; index++) upload = upload.attach("images", Buffer.from("x"), { filename: `${index}.jpg`, contentType: "image/jpeg" });
+    for (let index = 0; index < 201; index++) upload = upload.attach("images", Buffer.from("x"), { filename: `${index}.jpg`, contentType: "image/jpeg" });
     expect((await upload).status).toBeGreaterThanOrEqual(400);
     expect((await request(app).post("/api/salvage").set("Authorization", auth()).field("details", "invalid")).status).toBe(400);
     expect((await create({ file_number: "" })).status).toBe(400);
     expect(await SalvageReport.countDocuments()).toBe(0); expect(await ReportJob.countDocuments()).toBe(0);
+  });
+  // One limit for the whole report, shared by its vehicles (owner, 2026-12-16).
+  it("holds unit 1 and units 2 onward to 200 photos together", async () => {
+    const upload = (first: number, second: number) => {
+      let pending = create({ additional_units: [{ photo_count: second }] });
+      for (let index = 0; index < first; index++) pending = pending.attach("images", Buffer.from(`unit1-${index}`), { filename: `a${index}.jpg`, contentType: "image/jpeg" });
+      for (let index = 0; index < second; index++) pending = pending.attach("unit_images", Buffer.from(`unit2-${index}`), { filename: `b${index}.jpg`, contentType: "image/jpeg" });
+      return pending;
+    };
+    expect((await upload(150, 51)).status).toBeGreaterThanOrEqual(400);
+    expect(await SalvageReport.countDocuments()).toBe(0);
+    const accepted = await upload(150, 50);
+    expect(accepted.status).toBe(202);
+    const report: any = await SalvageReport.findById(accepted.body.reportId).select("+source_files +unit_source_files").lean();
+    expect(report.source_files).toHaveLength(150);
+    expect(report.unit_source_files[0].files).toHaveLength(50);
   });
   it("authenticates admission and refuses blocked accounts", async () => {
     expect((await request(app).post("/api/salvage").field("details", "{}")).status).toBe(401);

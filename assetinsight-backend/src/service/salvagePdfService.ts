@@ -16,7 +16,7 @@ import path from "path";
 import { normalizeSalvageReportData, formatSalvageDate } from "./salvageReportData.js";
 import { presentSalvageSnapshot } from "./salvagePresentation.js";
 import { salvageReportSections, safeSalvageReportLink, salvageReportRowNeedsSplit } from "./salvageReportSections.js";
-import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_PHOTO_MAX } from "./salvageImagePreparation.js";
+import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_MANY_PHOTO_MAX, SALVAGE_PDF_MANY_PHOTO_QUALITY, SALVAGE_PDF_MANY_PHOTOS, SALVAGE_PDF_PHOTO_MAX } from "./salvageImagePreparation.js";
 import { damageMarksByPhoto } from "../utils/salvageDamageMarks.js";
 import { renderSalvagePdfWithContents, salvagePdfPrintOptions } from "./salvagePdfLayout.js";
 import { PDFDocument } from "pdf-lib";
@@ -218,6 +218,8 @@ async function renderSalvageAppraisalPdf(chrome: SalvageChromeSession, reportDat
   const units = salvageReportUnits(data);
   const coverIndexes = salvageCoverIndexes(units[0]);
   let coverPhotos: { src: string; index: number }[] = [];
+  const reportPhotoCount = units.reduce((sum, unit) => sum + (Array.isArray(unit.imageUrls) ? unit.imageUrls.length : 0), 0);
+  const manyPhotos = reportPhotoCount > SALVAGE_PDF_MANY_PHOTOS;
   for (const [unitIndex, unit] of units.entries()) {
     const imageUrls: string[] = Array.isArray(unit.imageUrls) ? unit.imageUrls : [];
     const clean = unitIndex === 0 ? coverIndexes : [];
@@ -226,7 +228,8 @@ async function renderSalvageAppraisalPdf(chrome: SalvageChromeSession, reportDat
     // full-bleed cover keeps a clean 1600 px copy.
     const prepared = await prepareSalvagePhotos(imageUrls, {
       ...(unit.damage_marks?.length ? { damageMarks: damageMarksByPhoto(unit.damage_marks, imageUrls.length) } : {}),
-      maxDimension: SALVAGE_PDF_PHOTO_MAX, cleanCopyIndexes: clean, cleanCopyMaxDimension: SALVAGE_DOCUMENT_PHOTO_MAX,
+      maxDimension: manyPhotos ? SALVAGE_PDF_MANY_PHOTO_MAX : SALVAGE_PDF_PHOTO_MAX, cleanCopyIndexes: clean, cleanCopyMaxDimension: SALVAGE_DOCUMENT_PHOTO_MAX,
+      ...(manyPhotos ? { jpegQuality: SALVAGE_PDF_MANY_PHOTO_QUALITY } : {}),
     });
     const captions: string[] = view.units[unitIndex].photoCaptions || [];
     view.units[unitIndex].photos = prepared.map((photo, index) => ({ src: dataUri(photo.buffer), index: index + 1, caption: captions[index] || "" }));

@@ -51,7 +51,7 @@ describe("Salvage image analysis", () => {
 
   it("rejects zero and over-limit images before any provider call", async () => {
     await expect(analyzeSalvageImages([])).rejects.toThrow("No image URLs");
-    await expect(prepareSalvagePhotos(Array(51).fill("unused"))).rejects.toThrow("at most 50");
+    await expect(prepareSalvagePhotos(Array(201).fill("unused"))).rejects.toThrow("at most 200");
     expect(mocks.chat).not.toHaveBeenCalled();
   });
 

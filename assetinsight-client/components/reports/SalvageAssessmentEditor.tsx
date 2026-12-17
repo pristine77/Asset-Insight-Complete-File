@@ -11,6 +11,7 @@ import SalvageVehicleDetails from "./SalvageVehicleDetails";
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import { checkedSoftwareLine, isSoftwareEstimate } from "@/lib/salvageSoftwareDrafts";
 import { SoftwareDraftTag } from "./SalvagePreviewParts";
+import { SALVAGE_MAX_IMAGES } from "@/services/salvage";
 
 export interface SalvageAssessmentEditorProps {
   assessment: SalvageAssessmentV2;
@@ -57,7 +58,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
   };
   const previousSuppliedRefs = new Set(assessment.inputs.suppliedReferences.map((reference) => reference.id));
   const references = [...new Map([...assessment.references.filter((reference) => !previousSuppliedRefs.has(reference.id)), ...draft.suppliedReferences].map((reference) => [reference.id, reference])).values()];
-  const availablePhotos = photos ? photos.slice(0, 50).map((_, index) => `photo-${String(index + 1).padStart(3, "0")}`) : assessment.photoFindings.map((photo) => photo.photoId);
+  const availablePhotos = photos ? photos.slice(0, SALVAGE_MAX_IMAGES).map((_, index) => `photo-${String(index + 1).padStart(3, "0")}`) : assessment.photoFindings.map((photo) => photo.photoId);
   const update = <K extends keyof SalvageAssessmentInputs>(key: K, value: SalvageAssessmentInputs[K]) => { if (!disabled) onChange({ ...draft, [key]: value }); };
   const field = (label: string, value: Value, change: (value: string | number | null) => void, options: FieldOptions = {}) => {
     const fieldId = `${prefix}-${label.replace(/[^a-zA-Z0-9]/g, "-")}`;

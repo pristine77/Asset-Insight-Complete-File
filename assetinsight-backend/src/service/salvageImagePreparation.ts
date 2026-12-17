@@ -3,6 +3,7 @@ import sharp from "sharp";
 import { normalizeHeicToJpegBuffer } from "../utils/imageProcessing.js";
 import { mapWithConcurrency } from "../utils/concurrency.js";
 import { drawDamageLoops, salvageDamageCropBox, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
+import { SALVAGE_AI_BATCH_SIZE, SALVAGE_MAX_PHOTOS, SALVAGE_PHOTO_LIMIT_MESSAGE } from "./salvagePhotoLimits.js";
 
 /**
  * Damage marks (owner, 2026-11-01; utils/salvageDamageMarks.ts): a marked
@@ -19,12 +20,16 @@ import { drawDamageLoops, salvageDamageCropBox, type SalvageDamageMark } from ".
  * than its full-bleed cover).
  */
 export type SalvagePreparedPhoto = { buffer: Buffer; width: number; height: number; damageCrops?: Buffer[]; cleanBuffer?: Buffer };
-export const SALVAGE_MAX_PHOTOS = 50;
-export const SALVAGE_AI_BATCH_SIZE = 10;
+export { SALVAGE_AI_BATCH_SIZE, SALVAGE_MAX_PHOTOS };
 /** Longest side of a document copy (Word report, PDF cover). */
 export const SALVAGE_DOCUMENT_PHOTO_MAX = 1600;
 /** Longest side of a PDF photo-page copy: two to a row, about 85 mm wide. */
 export const SALVAGE_PDF_PHOTO_MAX = 1200;
+/** A report past 50 photos (up to 200, owner 2026-12-16) gets smaller photo-page copies,
+ * still over 250 dpi at 85 mm, so the PDF stays under Auctioneer 2.0's 25 MB limit. */
+export const SALVAGE_PDF_MANY_PHOTOS = 50;
+export const SALVAGE_PDF_MANY_PHOTO_MAX = 900;
+export const SALVAGE_PDF_MANY_PHOTO_QUALITY = 72;
 
 /** Ephemeral AI/document copies only; stored originals and URL order are unchanged. */
 export async function prepareSalvagePhotos(imageUrls: string[], options: {
@@ -39,11 +44,13 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
   maxDimension?: number;
   /** Make every clean copy at this size instead of reusing the photo's own copy. */
   cleanCopyMaxDimension?: number;
+  /** JPEG quality of each photo's own copy (82 when not given); clean copies stay at 82. */
+  jpegQuality?: number;
 } = {}): Promise<SalvagePreparedPhoto[]> {
-  const copy = (input: Buffer, size: number) => sharp(input, { limitInputPixels: 40_000_000 })
+  const copy = (input: Buffer, size: number, quality = 82) => sharp(input, { limitInputPixels: 40_000_000 })
     .rotate().resize({ width: size, height: size, fit: "inside", withoutEnlargement: true })
-    .jpeg({ quality: 82 }).toBuffer({ resolveWithObject: true });
-  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error("Salvage supports at most 50 photos; no photos were discarded.");
+    .jpeg({ quality }).toBuffer({ resolveWithObject: true });
+  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error(SALVAGE_PHOTO_LIMIT_MESSAGE);
   let encodedBytes = 64 * 1024;
   return mapWithConcurrency(imageUrls, 4, async (url, index) => {
     try {
@@ -52,7 +59,7 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
         maxBodyLength: 30 * 1024 * 1024, maxRedirects: 3,
       });
       const normalized = await normalizeHeicToJpegBuffer(Buffer.from(response.data as ArrayBuffer), { maxInputPixels: 40_000_000 });
-      const result = await copy(normalized, options.maxDimension ?? SALVAGE_DOCUMENT_PHOTO_MAX);
+      const result = await copy(normalized, options.maxDimension ?? SALVAGE_DOCUMENT_PHOTO_MAX, options.jpegQuality);
       const mark = options.damageMarks?.[index];
       const buffer = mark?.loops.length ? await drawDamageLoops(result.data, result.info.width, result.info.height, mark.loops) : result.data;
       encodedBytes += Math.ceil(buffer.length / 3) * 4;
@@ -88,7 +95,7 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
 
 /** Bound each AI request independently; a document's complete gallery is not one AI request. */
 export function salvagePhotoBatches(imageUrls: string[], marks: (SalvageDamageMark | undefined)[] = []): { startIndex: number; urls: string[] }[] {
-  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error("Salvage supports at most 50 photos; no photos were discarded.");
+  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error(SALVAGE_PHOTO_LIMIT_MESSAGE);
   const batches: { startIndex: number; urls: string[] }[] = [];
   // Keep every existing unmarked ten-photo group and stage identity. Only a
   // marked group is subdivided; each original plus all its crops stays together.

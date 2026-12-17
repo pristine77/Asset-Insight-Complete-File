@@ -42,7 +42,8 @@ describe("Salvage form upload/acceptance workflow", () => {
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
   });
 
-  it("keeps all 50 selected photos, locks same-tick duplicate submits and shows upload then accepted state", async () => {
+  // 200 photos per report (owner, 2026-12-16; it was 50).
+  it("keeps all 200 selected photos, locks same-tick duplicate submits and shows preparing, upload then accepted state", async () => {
     let resolve!: (value: SalvageCreateResponse) => void;
     let options: CreateOptions | undefined;
     vi.mocked(SalvageService.create).mockImplementation((_details, _images, createOptions) => {
@@ -54,8 +55,8 @@ describe("Salvage form upload/acceptance workflow", () => {
     const onCancel = vi.fn();
     render(<SalvageForm onSuccess={onSuccess} onCancel={onCancel} onSubmittingChange={onSubmittingChange} />);
     fillForm();
-    const files = addPhotos(50);
-    expect(screen.getByText("Selected: 50/50 photos")).toBeVisible();
+    const files = addPhotos(200);
+    expect(screen.getByText("Selected: 200/200 photos")).toBeVisible();
     expect(screen.getByRole("button", { name: "Select Images" })).toBeDisabled();
     const form = screen.getByRole("button", { name: "Create Report" }).closest("form")!;
     act(() => {
@@ -71,6 +72,12 @@ describe("Salvage form upload/acceptance workflow", () => {
     const leavingDuringUpload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(leavingDuringUpload);
     expect(leavingDuringUpload.defaultPrevented).toBe(true);
+    act(() => options?.onPreparingProgress?.(40, 200));
+    expect(screen.getByRole("status")).toHaveTextContent("Preparing photos");
+    expect(screen.getByRole("status")).toHaveTextContent("40 of 200 photos made upload-sized");
+    expect(screen.getByRole("progressbar", { name: "Photo preparation progress" })).toHaveAttribute("value", "40");
+    act(() => options?.onPreparingProgress?.(200, 200));
+    expect(screen.getByRole("status")).toHaveTextContent("Uploading salvage report");
     act(() => options?.onUploadProgress?.(0.5));
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "50");
     act(() => options?.onUploadProgress?.(1));
@@ -96,7 +103,7 @@ describe("Salvage form upload/acceptance workflow", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create Report" })));
     expect(screen.getByRole("alert")).toHaveTextContent("Upload failed");
     expect(screen.getByDisplayValue("Important damage notes")).toBeVisible();
-    expect(screen.getByText("Selected: 11/50 photos")).toBeVisible();
+    expect(screen.getByText("Selected: 11/200 photos")).toBeVisible();
     expect(screen.getAllByRole("img")).toHaveLength(11);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create Report" })));
     expect(SalvageService.create).toHaveBeenCalledTimes(2);
@@ -148,11 +155,11 @@ describe("Salvage form upload/acceptance workflow", () => {
     fetchSpy.mockRestore();
   });
 
-  it("warns clearly when a selection would exceed the backend's 50-photo limit", () => {
+  it("warns clearly when a selection would exceed the backend's 200-photo limit", () => {
     render(<SalvageForm />);
-    addPhotos(51);
+    addPhotos(201);
     expect(screen.getByRole("alert")).toHaveTextContent("Extra files were not added");
-    expect(screen.getByText("Selected: 50/50 photos")).toBeVisible();
+    expect(screen.getByText("Selected: 200/200 photos")).toBeVisible();
   });
 
   // Owner 2026-12-05: every box the report needs is mandatory; the rest may stay blank.

@@ -12,6 +12,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Image,
+  FlatList,
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -24,6 +25,7 @@ import salvageService, { SalvageDetails, SalvageAssessmentInputs } from '../../s
 import { SALVAGE_IMAGE_LIMIT, remainingImageSlots } from '../../services/reportUploadPolicy';
 import { pollAcceptedReport } from '../../services/reportProgressPolling';
 import { salvageDisplayText } from '../../utils/salvageDisplayText';
+import { shrinkSalvagePhotos } from '../../utils/salvagePhotoShrink';
 
 interface SalvageFormSheetProps {
   visible: boolean;
@@ -120,6 +122,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
 
   // Images state
   const [images, setImages] = useState<Array<{ uri: string; name: string; type: string }>>([]);
+  const [preparingPhotos, setPreparingPhotos] = useState<{ done: number; total: number } | null>(null);
 
   // Submission state
   const [submitting, setSubmitting] = useState(false);
@@ -190,28 +193,37 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
 
   const pickImages = async () => {
     const remaining = remainingImageSlots(images.length, SALVAGE_IMAGE_LIMIT);
-    if (!remaining) return;
+    if (!remaining || preparingPhotos) return;
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true,
         // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
         orderedSelection: true,
-        quality: 0.8,
+        // Full quality here: each photo is shrunk once below, not encoded twice.
+        quality: 1,
         selectionLimit: remaining,
       });
 
       if (!result.canceled && result.assets) {
-        const newImages = result.assets.map((asset, index) => ({
+        const picked = result.assets.slice(0, remaining).map((asset, index) => ({
           uri: asset.uri,
           name: asset.fileName || `image_${Date.now()}_${index}.jpg`,
           type: asset.mimeType || 'image/jpeg',
+          width: asset.width,
+          height: asset.height,
         }));
+        // Up to 200 photos go in one upload, so each is sent at about the camera's
+        // size (about 200 KB) instead of the gallery's 2-4 MB (owner, 2026-12-16).
+        setPreparingPhotos({ done: 0, total: picked.length });
+        const newImages = await shrinkSalvagePhotos(picked, (done, total) => setPreparingPhotos({ done, total }));
         setImages((prev) => [...prev, ...newImages].slice(0, SALVAGE_IMAGE_LIMIT));
         clearError('images');
       }
     } catch (error) {
       Alert.alert('Error', 'Failed to pick images');
+    } finally {
+      setPreparingPhotos(null);
     }
   };
 
@@ -693,20 +705,32 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 style={[
                   styles.addImageButton,
                   errors.images && styles.addImageButtonError,
-                  images.length >= SALVAGE_IMAGE_LIMIT && styles.addImageButtonFull,
+                  (images.length >= SALVAGE_IMAGE_LIMIT || preparingPhotos) && styles.addImageButtonFull,
                 ]}
                 accessibilityRole="button"
-                disabled={images.length >= SALVAGE_IMAGE_LIMIT}
+                disabled={images.length >= SALVAGE_IMAGE_LIMIT || Boolean(preparingPhotos)}
                 onPress={pickImages}>
                 <Feather name="image" size={24} color="#DC2626" />
-                <Text style={styles.addImageText}>Add Images ({images.length}/{SALVAGE_IMAGE_LIMIT})</Text>
+                <Text style={styles.addImageText}>
+                  {preparingPhotos
+                    ? `Preparing photos ${preparingPhotos.done}/${preparingPhotos.total}`
+                    : `Add Images (${images.length}/${SALVAGE_IMAGE_LIMIT})`}
+                </Text>
               </TouchableOpacity>
               {errors.images && <Text style={styles.errorText}>{errors.images}</Text>}
 
               {images.length > 0 && (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.imagePreviewScroll}>
-                  {images.map((img, index) => (
-                    <View key={index} style={styles.imagePreviewContainer}>
+                // A list that draws only the thumbnails on screen: a report can hold 200 photos.
+                <FlatList
+                  horizontal
+                  data={images}
+                  keyExtractor={(img, index) => `${index}-${img.uri}`}
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.imagePreviewScroll}
+                  initialNumToRender={8}
+                  windowSize={5}
+                  renderItem={({ item: img, index }) => (
+                    <View style={styles.imagePreviewContainer}>
                       <Image source={{ uri: img.uri }} style={styles.imagePreview} />
                       <TouchableOpacity
                         style={styles.removeImageButton}
@@ -717,8 +741,8 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                         <Feather name="x" size={14} color="#fff" />
                       </TouchableOpacity>
                     </View>
-                  ))}
-                </ScrollView>
+                  )}
+                />
               )}
             </View>
 

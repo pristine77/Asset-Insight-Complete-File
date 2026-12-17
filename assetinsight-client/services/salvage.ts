@@ -4,10 +4,12 @@ import type { AxiosProgressEvent } from "axios";
 import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import { editableSalvageReportContext, type SalvageReportContext, type SalvageReportEnrichment } from "@/lib/salvageReportEnrichment";
 import type { SalvageSoftwareDrafts, SalvageUnitSoftwareDrafts } from "@/lib/salvageSoftwareDrafts";
+import { shrinkSalvagePhotos } from "@/lib/salvagePhotoShrink";
 export type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence, SalvageReference } from "@/lib/salvageAssessment";
 
-// Matches the shared web/mobile backend multipart limit.
-export const SALVAGE_MAX_IMAGES = 50;
+// Matches the shared web/mobile backend limit: 200 photos per report, shared by
+// all its units (owner, 2026-12-16; it was 50, plus 150 for units 2 onward).
+export const SALVAGE_MAX_IMAGES = 200;
 
 export type SalvageDamageMark = {
   photoIndex: number;
@@ -24,7 +26,8 @@ export type SalvageDamageMark = {
 export type SalvageRepairSummary = Partial<Record<"parts" | "labour" | "betterment" | "shop_supplies" | "miscellaneous" | "taxes", number | null>>;
 export const SALVAGE_LOSS_STATUSES = ["Repairable", "Constructive Total Loss", "To Be Determined", "No Damage", "Not Listed on the Policy"] as const;
 export const SALVAGE_MAX_ADDITIONAL_UNITS = 9;
-export const SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS = 150;
+/** Units 2 onward share the report's photos with unit 1. */
+export const SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS = SALVAGE_MAX_IMAGES;
 export type SalvageUnitFields = {
   unit_label?: string; licence_plate?: string; limit_of_insurance?: string; coverage?: string; deductible?: string;
   hours?: string; pre_existing_damage?: string; damage_comments?: string; loss_status?: string;
@@ -146,6 +149,8 @@ export type SalvageCreateResponse = {
 
 export type CreateOptions = {
   onUploadProgress?: (fraction: number) => void;
+  /** Photos shrunk so far before the upload starts (lib/salvagePhotoShrink.ts). */
+  onPreparingProgress?: (done: number, total: number) => void;
   authSession?: AuthSessionSnapshot;
 };
 
@@ -298,13 +303,19 @@ export const SalvageService = {
       throw new Error(`Salvage reports support up to ${SALVAGE_MAX_IMAGES} images. Remove extra images before submitting.`);
     }
     const units = (details.additional_units || []).map((unit, index) => ({ ...unit, photo_count: unitImages[index]?.length || 0 }));
-    if (units.reduce((sum, unit) => sum + (unit.photo_count || 0), 0) > SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS) {
-      throw new Error(`Units 2 onward can have up to ${SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS} photos together.`);
+    const unitPhotos = units.reduce((sum, unit) => sum + (unit.photo_count || 0), 0);
+    if (images.length + unitPhotos > SALVAGE_MAX_IMAGES) {
+      throw new Error(`A Salvage report can have up to ${SALVAGE_MAX_IMAGES} photos across all its units.`);
     }
+    // Each photo goes at about 200 KB, so 200 photos fit one upload (owner, 2026-12-16).
+    const lists = [images, ...units.map((_unit, index) => unitImages[index] || [])];
+    const shrunk = await shrinkSalvagePhotos(lists.flat(), options?.onPreparingProgress);
+    let start = 0;
+    const [photos, ...unitPhotoLists] = lists.map((list) => shrunk.slice(start, (start += list.length)));
     const fd = new FormData();
     fd.append("details", JSON.stringify(units.length ? { ...details, additional_units: units } : details));
-    images.forEach((file) => fd.append("images", file));
-    units.forEach((_unit, index) => (unitImages[index] || []).forEach((file) => fd.append("unit_images", file)));
+    photos.forEach((file) => fd.append("images", file));
+    unitPhotoLists.forEach((list) => list.forEach((file) => fd.append("unit_images", file)));
 
     const { data } = await API.post<SalvageCreateResponse>("/salvage", fd, {
       ...(options?.authSession ? { _authSession: options.authSession, _retry: true } : {}),

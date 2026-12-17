@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { buildSalvageVehicleDetails, normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides, type SalvageVehicleDetails, type SalvageVehicleOverrides } from "./salvageVehicleDetails.js";
 import { normalizeSalvageVinDecode, type SalvageVinDecode } from "./salvageVinDecode.js";
+import { isSalvagePhotoId, SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 export type { SalvageVinDecode } from "./salvageVinDecode.js";
 
 /** Server-owned, auditable assessment. Legacy snapshots without this object stay legacy. */
@@ -252,7 +253,7 @@ const positive = (value: unknown): number | null => { const n = number(value); r
 const round = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 const normalizedText = (value: unknown): string => (string(value, 100000) || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const stableId = (prefix: string, value: string): string => `${prefix}-${createHash("sha256").update(value).digest("hex").slice(0, 16)}`;
-const validPhotoId = (id: string): boolean => /^photo-\d{3}$/.test(id) && Number(id.slice(6)) >= 1 && Number(id.slice(6)) <= 50;
+const validPhotoId = (id: string): boolean => isSalvagePhotoId(id);
 const PROVINCES = new Set(["AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"]);
 const PROVINCE_NAMES: Record<string, string> = { alberta: "AB", "british columbia": "BC", manitoba: "MB", "new brunswick": "NB", "newfoundland and labrador": "NL", "nova scotia": "NS", "northwest territories": "NT", nunavut: "NU", ontario: "ON", "prince edward island": "PE", quebec: "QC", québec: "QC", saskatchewan: "SK", yukon: "YT" };
 function province(value: unknown): string | null {
@@ -463,7 +464,7 @@ export function validateSalvageAssessmentInputs(value: unknown): { valid: boolea
 
 function normalizePhotos(values: unknown[]): SalvagePhotoFinding[] {
   const seen = new Set<string>();
-  return values.slice(0, 50).flatMap((value) => {
+  return values.slice(0, SALVAGE_MAX_PHOTOS).flatMap((value) => {
     const raw = object(value), photoId = string(raw.photoId, 40);
     if (!photoId || !validPhotoId(photoId) || seen.has(photoId)) return [];
     seen.add(photoId);
@@ -918,7 +919,7 @@ export function validateSalvageAssessment(value: unknown): { valid: boolean; err
   const errors: string[] = [];
   if (!Number.isFinite(new Date(value.generatedAt).getTime())) errors.push("Invalid generatedAt");
   if (value.candidates.length > 20 || value.comparables.filter((item) => item.basket === "pre_loss").length > 6 || value.comparables.filter((item) => item.basket === "as_is").length > 6) errors.push("Comparable limits exceeded");
-  if (value.photoFindings.length > 50) errors.push("Photo limit exceeded");
+  if (value.photoFindings.length > SALVAGE_MAX_PHOTOS) errors.push("Photo limit exceeded");
   const references = new Set(value.references.map((ref) => ref.id));
   if (references.size !== value.references.length) errors.push("Duplicate reference IDs");
   for (const ref of value.references) if (ref.kind === "web" && !safeSalvageSourceUrl(ref.url)) errors.push("Unsafe evidence URL");

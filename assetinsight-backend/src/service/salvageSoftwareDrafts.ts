@@ -1,3 +1,4 @@
+import { SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 /**
  * Report sections the software drafts for the appraiser to edit (owner,
  * 2026-12-05: "Any section that the software can build and user can edit?" -
@@ -36,7 +37,7 @@ function draftValue(field: SalvageDraftField, value: unknown): string | number |
   if (field === "tax_rate") return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : undefined;
   if (field === "photo_captions") {
     if (!Array.isArray(value)) return undefined;
-    const captions = value.slice(0, 50).map((caption) => typeof caption === "string" ? caption.replace(/\s+/g, " ").trim().slice(0, LIMITS.photo_captions) : "");
+    const captions = value.slice(0, SALVAGE_MAX_PHOTOS).map((caption) => typeof caption === "string" ? caption.replace(/\s+/g, " ").trim().slice(0, LIMITS.photo_captions) : "");
     while (captions.length && !captions[captions.length - 1]) captions.pop();
     return captions.length ? captions : undefined;
   }

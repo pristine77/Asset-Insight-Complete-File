@@ -33,8 +33,19 @@ describe("SalvageService upload contract", () => {
   });
 
   it("rejects over-limit submissions before posting instead of silently dropping images", async () => {
-    await expect(SalvageService.create(details, photos(51))).rejects.toThrow("up to 50 images");
+    await expect(SalvageService.create(details, photos(201))).rejects.toThrow("up to 200 images");
     expect(API.post).not.toHaveBeenCalled();
+  });
+
+  // One limit for the whole report, shared by its units (owner, 2026-12-16).
+  it("holds unit 1 and units 2 onward to 200 photos together", async () => {
+    const units = { ...details, additional_units: [{ unit_label: "Trailer" }] } as SalvageDetails;
+    await expect(SalvageService.create(units, photos(150), {}, [photos(51)])).rejects.toThrow("up to 200 photos across all its units");
+    expect(API.post).not.toHaveBeenCalled();
+    await SalvageService.create(units, photos(150), {}, [photos(50)]);
+    const formData = vi.mocked(API.post).mock.calls[0][1] as FormData;
+    expect(formData.getAll("images")).toHaveLength(150);
+    expect(formData.getAll("unit_images")).toHaveLength(50);
   });
 
   it("normalizes browser upload progress and leaves processing to the server", async () => {

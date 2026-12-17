@@ -2,6 +2,7 @@ import type { Response } from "express";
 import { previewQueueSummary } from "../utils/previewQueueSummary.js";
 import type { AuthRequest } from "../middleware/auth.middleware.js";
 import { salvageReportUpload } from "../utils/multerStorage.js";
+import { SALVAGE_MAX_PHOTOS } from "../service/salvagePhotoLimits.js";
 import SalvageReport from "../models/salvage.model.js";
 import { cleanupReportJobSourceFiles } from "../utils/reportTempFiles.js";
 import { addSalvageAppendix, updateSalvageAppendices } from "../service/salvageAppendixService.js";
@@ -19,7 +20,8 @@ function failure(res: Response, error: unknown) {
   return res.status(500).json({ message: "Unable to process the report. Please retry." });
 }
 // Unit 1's photos as "images"; units 2 onward's as "unit_images", in unit order (owner, 2026-11-01).
-export const uploadMiddleware = salvageReportUpload.fields([{ name: "images", maxCount: 50 }, { name: "unit_images", maxCount: 150 }]);
+// 200 photos per report, shared by the units (owner, 2026-12-16); multer caps the total.
+export const uploadMiddleware = salvageReportUpload.fields([{ name: "images", maxCount: SALVAGE_MAX_PHOTOS }, { name: "unit_images", maxCount: SALVAGE_MAX_PHOTOS }]);
 export const createSalvageReport = async (req: AuthRequest, res: Response) => {
   const uploaded = (req.files || {}) as Record<string, Express.Multer.File[]> | Express.Multer.File[];
   const images = Array.isArray(uploaded) ? uploaded : uploaded.images || [];
