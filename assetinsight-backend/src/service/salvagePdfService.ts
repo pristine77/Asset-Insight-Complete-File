@@ -16,7 +16,7 @@ import path from "path";
 import { normalizeSalvageReportData, formatSalvageDate } from "./salvageReportData.js";
 import { presentSalvageSnapshot } from "./salvagePresentation.js";
 import { salvageReportSections, safeSalvageReportLink, salvageReportRowNeedsSplit } from "./salvageReportSections.js";
-import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_PHOTO_MAX } from "./salvageImagePreparation.js";
+import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_PHOTO_MAX, salvagePdfPhotoBudget } from "./salvageImagePreparation.js";
 import { damageMarksByPhoto } from "../utils/salvageDamageMarks.js";
 import { renderSalvagePdfWithContents, salvagePdfPrintOptions } from "./salvagePdfLayout.js";
 import { PDFDocument } from "pdf-lib";
@@ -211,44 +211,10 @@ async function renderSalvageAppraisalPdf(chrome: SalvageChromeSession, reportDat
   const data = JSON.parse(JSON.stringify(reportData));
   const view: any = buildSalvageAppraisalView(data, lang);
 
-  // Photos, unit by unit: the unit pages show each photo with its damage
-  // loops drawn on; the cover shows unit 1's chosen photos clean (owner,
-  // 2026-11-01). Units are prepared one after another to bound memory.
-  const units = salvageReportUnits(data);
-  const reportPhotoCount = units.reduce((total, unit) => total + (unit.imageUrls?.length || 0), 0);
-  // Avoid a single massive DevTools message when Chrome receives hundreds
-  // of JPEGs. These addresses exist only in this page's interception map.
-  const embeddedPhotos = new Map<string, Buffer>();
-  const photoSrc = (buffer: Buffer) => {
-    if (reportPhotoCount <= 50) return `data:image/jpeg;base64,${buffer.toString("base64")}`;
-    const key = `https://salvage-photos.invalid/${embeddedPhotos.size + 1}.jpg`;
-    embeddedPhotos.set(key, buffer);
-    return key;
-  };
-  const coverIndexes = salvageCoverIndexes(units[0]);
-  let coverPhotos: { src: string; index: number }[] = [];
-  for (const [unitIndex, unit] of units.entries()) {
-    const imageUrls: string[] = Array.isArray(unit.imageUrls) ? unit.imageUrls : [];
-    const clean = unitIndex === 0 ? coverIndexes : [];
-    // Two photos to a row, about 85 mm wide: 1200 px still prints them at over
-    // 300 dpi and halves the page Chrome loads (94687: 19.5 MB to 9.7 MB). The
-    // full-bleed cover keeps a clean 1600 px copy.
-    const prepared = await prepareSalvagePhotos(imageUrls, { reportPhotoCount,
-      ...(unit.damage_marks?.length ? { damageMarks: damageMarksByPhoto(unit.damage_marks, imageUrls.length) } : {}),
-      maxDimension: SALVAGE_PDF_PHOTO_MAX, cleanCopyIndexes: clean, cleanCopyMaxDimension: SALVAGE_DOCUMENT_PHOTO_MAX,
-      signal: chrome.signal,
-    });
-    const captions: string[] = view.units[unitIndex].photoCaptions || [];
-    view.units[unitIndex].photos = prepared.map((photo, index) => ({ src: photoSrc(photo.buffer), index: index + 1, caption: captions[index] || "" }));
-    // Four photos to a page, each page counted "1 / 3" (owner's samples, 2026-12-05).
-    view.units[unitIndex].photoPages = Array.from({ length: Math.ceil(prepared.length / 4) }, (_page, page) => ({
-      number: page + 1, photos: view.units[unitIndex].photos.slice(page * 4, page * 4 + 4),
-    }));
-    if (unitIndex === 0) coverPhotos = clean.map((index) => ({ src: photoSrc(prepared[index].cleanBuffer ?? prepared[index].buffer), index: index + 1 }));
-  }
-
   // The appraiser's profile (set once): signature image and CV PDF. A
   // signature drawn in the preview signs this report instead (2026-12-05).
+  // Loaded before the photos: their bytes come out of the photos' share of the
+  // PDF, which Auctioneer 2.0 takes back at up to 25 MB (owner, 2026-12-17).
   const profile = data.appraiser_profile && typeof data.appraiser_profile === "object" ? data.appraiser_profile : {};
   const signatureSrc = await salvageReportSignature(data, chrome.signal);
   const pdfSlots: { anchor: string; bytes: Buffer }[] = [];
@@ -275,6 +241,46 @@ async function renderSalvageAppraisalPdf(chrome: SalvageChromeSession, reportDat
     if (appendixPages > SALVAGE_APPENDIX_LIMITS.totalPages) {
       throw new Error(`The appendices exceed ${SALVAGE_APPENDIX_LIMITS.totalPages} pages.`);
     }
+  }
+  const dataUriBytes = (src: unknown) => typeof src === "string" ? Math.floor(src.length * 3 / 4) : 0;
+  const otherBytes = dataUriBytes(signatureSrc) + pdfSlots.reduce((sum, slot) => sum + slot.bytes.length, 0)
+    + view.appendices.reduce((sum: number, appendix: any) => sum + dataUriBytes(appendix.src), 0);
+  const pagePhotoBudgetBytes = salvagePdfPhotoBudget(otherBytes);
+
+  // Photos, unit by unit: the unit pages show each photo with its damage
+  // loops drawn on; the cover shows unit 1's chosen photos clean (owner,
+  // 2026-11-01). Units are prepared one after another to bound memory.
+  const units = salvageReportUnits(data);
+  const reportPhotoCount = units.reduce((total, unit) => total + (unit.imageUrls?.length || 0), 0);
+  // Avoid a single massive DevTools message when Chrome receives hundreds
+  // of JPEGs. These addresses exist only in this page's interception map.
+  const embeddedPhotos = new Map<string, Buffer>();
+  const photoSrc = (buffer: Buffer) => {
+    if (reportPhotoCount <= 50) return `data:image/jpeg;base64,${buffer.toString("base64")}`;
+    const key = `https://salvage-photos.invalid/${embeddedPhotos.size + 1}.jpg`;
+    embeddedPhotos.set(key, buffer);
+    return key;
+  };
+  const coverIndexes = salvageCoverIndexes(units[0]);
+  let coverPhotos: { src: string; index: number }[] = [];
+  for (const [unitIndex, unit] of units.entries()) {
+    const imageUrls: string[] = Array.isArray(unit.imageUrls) ? unit.imageUrls : [];
+    const clean = unitIndex === 0 ? coverIndexes : [];
+    // Two photos to a row, about 85 mm wide: 1200 px still prints them at over
+    // 300 dpi and halves the page Chrome loads (94687: 19.5 MB to 9.7 MB). The
+    // full-bleed cover keeps a clean 1600 px copy.
+    const prepared = await prepareSalvagePhotos(imageUrls, { reportPhotoCount,
+      ...(unit.damage_marks?.length ? { damageMarks: damageMarksByPhoto(unit.damage_marks, imageUrls.length) } : {}),
+      maxDimension: SALVAGE_PDF_PHOTO_MAX, cleanCopyIndexes: clean, cleanCopyMaxDimension: SALVAGE_DOCUMENT_PHOTO_MAX,
+      pagePhotoBudgetBytes, signal: chrome.signal,
+    });
+    const captions: string[] = view.units[unitIndex].photoCaptions || [];
+    view.units[unitIndex].photos = prepared.map((photo, index) => ({ src: photoSrc(photo.buffer), index: index + 1, caption: captions[index] || "" }));
+    // Four photos to a page, each page counted "1 / 3" (owner's samples, 2026-12-05).
+    view.units[unitIndex].photoPages = Array.from({ length: Math.ceil(prepared.length / 4) }, (_page, page) => ({
+      number: page + 1, photos: view.units[unitIndex].photos.slice(page * 4, page * 4 + 4),
+    }));
+    if (unitIndex === 0) coverPhotos = clean.map((index) => ({ src: photoSrc(prepared[index].cleanBuffer ?? prepared[index].buffer), index: index + 1 }));
   }
 
   const coverLogo = await salvageCoverLogo(Boolean(coverPhotos[0]));

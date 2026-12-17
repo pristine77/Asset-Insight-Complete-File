@@ -25,7 +25,9 @@ vi.mock("axios", () => ({ default: { get: mocks.get } }));
 
 import { runSalvageChromeRender, salvageRenderFailureReason } from "../src/utils/salvageChrome.js";
 import { generateSalvagePdfFromReport } from "../src/service/salvagePdfService.js";
-import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_PHOTO_MAX } from "../src/service/salvageImagePreparation.js";
+import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_PHOTO_MAX, salvagePdfPhotoBudget } from "../src/service/salvageImagePreparation.js";
+import { PDFDocument } from "pdf-lib";
+import { randomBytes } from "node:crypto";
 
 afterEach(() => { chrome.browsers.length = 0; chrome.options.length = 0; chrome.hang = true; vi.useRealTimers(); vi.clearAllMocks(); });
 const never = () => new Promise<never>(() => undefined);
@@ -159,4 +161,63 @@ describe("Salvage PDF photo copies", () => {
     const [plain] = await prepareSalvagePhotos(["https://fixture.test/3.jpg"]);
     expect([plain!.width, plain!.height]).toEqual([1600, 1200]);
   });
+});
+
+/*
+  Auctioneer 2.0 takes a returned Salvage Appraisal PDF of at most 25 MB, and a
+  report can hold 500 photos (owner, 2026-12-17). Past 50 photos the photo pages
+  share what is left of about 22 MB after the cover, CV and appendices.
+*/
+describe("Salvage PDFs with hundreds of photos stay under Auctioneer's 25 MB", () => {
+  const MB = 1024 * 1024;
+  const noisy = () => sharp({ create: { width: 1600, height: 1200, channels: 3, noise: { type: "gaussian", mean: 128, sigma: 70 } } }).jpeg({ quality: 92 }).toBuffer();
+  const pdfOptions = { maxDimension: SALVAGE_PDF_PHOTO_MAX, cleanCopyMaxDimension: SALVAGE_DOCUMENT_PHOTO_MAX };
+
+  it("gives the photo pages what is left of 22 MB, and never less than 8 MB", () => {
+    expect(salvagePdfPhotoBudget()).toBe(19 * MB);
+    expect(salvagePdfPhotoBudget(5 * MB)).toBe(14 * MB);
+    expect(salvagePdfPhotoBudget(40 * MB)).toBe(8 * MB);
+  });
+
+  it("shares the budget across 200 and 500 photos and leaves a 50-photo report as it was", async () => {
+    mocks.get.mockResolvedValue({ data: await noisy() });
+    const urls = ["https://fixture.test/1.jpg", "https://fixture.test/2.jpg"];
+    for (const count of [200, 500]) {
+      const prepared = await prepareSalvagePhotos(urls, { ...pdfOptions, reportPhotoCount: count, pagePhotoBudgetBytes: salvagePdfPhotoBudget() });
+      for (const photo of prepared) expect(photo.buffer.length * count).toBeLessThanOrEqual(19 * MB);
+    }
+    const [atFifty] = await prepareSalvagePhotos(urls.slice(0, 1), { ...pdfOptions, reportPhotoCount: 50, pagePhotoBudgetBytes: salvagePdfPhotoBudget() });
+    const [unbudgeted] = await prepareSalvagePhotos(urls.slice(0, 1), { ...pdfOptions, reportPhotoCount: 50 });
+    expect(atFifty!.buffer.equals(unbudgeted!.buffer)).toBe(true);
+    expect(atFifty!.width).toBe(1200);
+  }, 60_000);
+
+  it("takes the CV's bytes out of the photo pages' share in the rendered PDF", async () => {
+    chrome.hang = true;
+    const photo = await noisy();
+    const cv = await PDFDocument.create();
+    cv.addPage();
+    await cv.attach(new Uint8Array(randomBytes(5 * MB)), "padding.bin");
+    const cvBytes = Buffer.from(await cv.save({ useObjectStreams: false }));
+    expect(cvBytes.length).toBeGreaterThan(5 * MB);
+    mocks.get.mockImplementation(async (url: string) => ({ data: url.includes("/cv.pdf") ? cvBytes : photo }));
+    const count = 60;
+    const report = generateSalvagePdfFromReport({
+      language: "en", currency: "CAD", appraiser_profile: { cvUrl: "https://fixture.test/cv.pdf" },
+      imageUrls: Array.from({ length: count }, (_, index) => `https://fixture.test/${index + 1}.jpg`),
+    });
+    await vi.waitFor(() => expect(chrome.browsers[0]?.page.setContent).toHaveBeenCalled(), { timeout: 60_000 });
+    const page = chrome.browsers[0].page;
+    const html = String(page.setContent.mock.calls[0][0]);
+    const keys = [...new Set(html.match(/https:\/\/salvage-photos\.invalid\/\d+\.jpg/g))];
+    const sizes = await Promise.all(keys.map((key) => new Promise<number>((resolve) => {
+      page.emit("request", { url: () => key, respond: async ({ body }: { body: Buffer }) => resolve(body.length), abort: async () => undefined, continue: async () => undefined });
+    })));
+    // 60 photo pages plus the cover's clean copies.
+    expect(sizes.length).toBeGreaterThanOrEqual(count);
+    const pages = [...sizes].sort((a, b) => a - b).slice(0, count);
+    for (const size of pages) expect(size * count).toBeLessThanOrEqual(salvagePdfPhotoBudget(cvBytes.length));
+    page.emit("error", new Error("Page crashed!"));
+    await expect(report).rejects.toThrow("Chrome crashed");
+  }, 120_000);
 });

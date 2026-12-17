@@ -26,6 +26,23 @@ export const SALVAGE_AI_MAX_ENCODED_BYTES = 72 * 1024 * 1024;
 export const SALVAGE_DOCUMENT_PHOTO_MAX = 1600;
 /** Longest side of a PDF photo-page copy: two to a row, about 85 mm wide. */
 export const SALVAGE_PDF_PHOTO_MAX = 1200;
+/*
+  Auctioneer 2.0 takes a returned Salvage Appraisal PDF of at most 25 MB, and a
+  report can hold 500 photos (owner, 2026-12-16/17). Past 50 photos the photo
+  pages share one budget, so the PDF aims at about 22 MB: what is left after the
+  cover copies, logos, fonts and text, and after the CV and appendices. At 500
+  photos each page copy is about 38 KB (around 600 px, still about 190 dpi at
+  85 mm); up to about 100 photos they stay at 1200 px.
+*/
+export const SALVAGE_PDF_TARGET_BYTES = 22 * 1024 * 1024;
+/** The cover's three clean 1600 px copies, logos, fonts and text. */
+export const SALVAGE_PDF_FIXED_BYTES = 3 * 1024 * 1024;
+/** The least the photo pages get when the CV and appendices are large. */
+export const SALVAGE_PDF_MIN_PHOTO_BYTES = 8 * 1024 * 1024;
+/** Bytes for all of a report's photo-page copies, given the PDF's other embedded files. */
+export function salvagePdfPhotoBudget(otherBytes = 0): number {
+  return Math.max(SALVAGE_PDF_MIN_PHOTO_BYTES, SALVAGE_PDF_TARGET_BYTES - SALVAGE_PDF_FIXED_BYTES - Math.max(0, otherBytes));
+}
 
 /**
  * Keep the original dimensions and quality whenever the copy fits. For a
@@ -64,6 +81,8 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
   maxDimension?: number;
   /** Make every clean copy at this size instead of reusing the photo's own copy. */
   cleanCopyMaxDimension?: number;
+  /** All photo copies of a report over 50 photos share this many bytes (72 MB when not given). */
+  pagePhotoBudgetBytes?: number;
   signal?: AbortSignal;
 } = {}): Promise<SalvagePreparedPhoto[]> {
   const copy = (input: Buffer, size: number) => sharp(input, { limitInputPixels: 40_000_000 })
@@ -88,7 +107,8 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
   const reportCount = Math.max(imageUrls.length, options.reportPhotoCount || 0);
   // Limit combined document graphics without reducing the quality of the
   // original 50-photo reports or the full-size clean cover images.
-  const pageLimit = reportCount > 50 ? Math.min(copyLimit, Math.floor(72 * 1024 * 1024 / reportCount)) : copyLimit;
+  const pageBudget = options.pagePhotoBudgetBytes ?? 72 * 1024 * 1024;
+  const pageLimit = reportCount > 50 ? Math.min(copyLimit, Math.floor(pageBudget / reportCount)) : copyLimit;
   // Stop sibling downloads on failure. Otherwise the other runners could
   // keep downloading the remainder of a failed 100-photo batch during retry.
   const batch = new AbortController();
