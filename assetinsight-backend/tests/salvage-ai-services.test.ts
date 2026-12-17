@@ -32,7 +32,7 @@ describe("Salvage image analysis", () => {
     expect(download.mock.calls.map(([url]) => url)).toEqual(urls);
     expect(download.mock.calls[0][1]).toMatchObject({ timeout: 30000, maxContentLength: 30 * 1024 * 1024 });
     const request = mocks.chat.mock.calls[0][0];
-    expect(request.model).toBe("fixture-shared-model");
+    expect(request.model).toBe("gpt-6.1-terra");
     const photos = request.messages[1].content.filter((item: any) => item.type === "image_url");
     expect(photos).toHaveLength(30);
     expect(photos.every((photo: any) => photo.image_url.url.startsWith('data:image/jpeg;base64,') && photo.image_url.detail === 'high')).toBe(true);
@@ -51,7 +51,7 @@ describe("Salvage image analysis", () => {
 
   it("rejects zero and over-limit images before any provider call", async () => {
     await expect(analyzeSalvageImages([])).rejects.toThrow("No image URLs");
-    await expect(prepareSalvagePhotos(Array(201).fill("unused"))).rejects.toThrow("at most 200");
+    await expect(prepareSalvagePhotos(Array(501).fill("unused"))).rejects.toThrow("at most 500");
     expect(mocks.chat).not.toHaveBeenCalled();
   });
 
@@ -64,7 +64,7 @@ describe("Salvage image analysis", () => {
 });
 
 describe("Salvage comparable evidence and valuation", () => {
-  it("accepts only attributable unique listings and retains the existing shared model", async () => {
+  it("accepts only attributable unique listings and searches with Terra", async () => {
     vi.stubEnv("OPENAI_PRIMARY_MODEL", "fixture-shared-model");
     mocks.responses.mockResolvedValue({ status: "completed", output_text: JSON.stringify([
       { title: "Verified listing", link: "https://market.example.test/lot/1", price: "CAD 4000", price_numeric: 4000, currency: "CAD" },
@@ -75,7 +75,7 @@ describe("Salvage comparable evidence and valuation", () => {
     const result = await findComparableSalvageItems({ item_type: "Truck", year: "2010", make: "Ford", item_model: "F150" });
     expect(result).toHaveLength(1);
     expect(result[0].price_numeric).toBe(4000);
-    expect(mocks.responses.mock.calls[0][0]).toMatchObject({ model: "fixture-shared-model", include: ["web_search_call.action.sources"] });
+    expect(mocks.responses.mock.calls[0][0]).toMatchObject({ model: "gpt-6.1-terra", include: ["web_search_call.action.sources"] });
   });
 
   it("does not request comparables with no usable subject identity", async () => {
@@ -96,8 +96,45 @@ describe("Salvage comparable evidence and valuation", () => {
     mocks.chat.mockResolvedValue(chatResponse({ fairMarketValue: "CAD 2500", confidence_level: "Low", summary: "Damage adjustment requires review." }));
     const value = await calculateSalvageValue("Damaged truck", [comparable], { language: "es", currency: "CAD" });
     expect(value.fairMarketValue).toBe("CAD 2500");
+    expect(mocks.chat.mock.calls[0][0].model).toBe("gpt-6.1-terra");
     expect(mocks.chat.mock.calls[0][0].messages[0].content).toContain("Use es for the summary");
     mocks.chat.mockResolvedValue(chatResponse({ fairMarketValue: "5000", confidence_level: "Definitely" }));
     await expect(calculateSalvageValue("Truck", [comparable])).rejects.toThrow("Failed to calculate");
   });
+});
+
+describe("Bounded large photo preparation", () => {
+  it("prepares real JPEG data for a 500-photo gallery in order, four downloads at most", async () => {
+    const fixture = await sharp({ create: { width: 110, height: 74, channels: 3, background: '#345678' } }).jpeg().toBuffer();
+    const urls = Array.from({ length: 500 }, (_, i) => "fixture-" + i);
+    let active = 0, peak = 0;
+    const get = vi.spyOn(axios, "get").mockImplementation(async () => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve(); active--;
+      return { data: fixture };
+    });
+    const prepared = await prepareSalvagePhotos(urls, { reportPhotoCount: 500 });
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(get.mock.calls.map(([url]) => url)).toEqual(urls);
+    expect(prepared).toHaveLength(500);
+    expect(prepared.every(photo => photo.width === 110 && photo.height === 74)).toBe(true);
+  }, 30_000);
+  it("fits a noisy oversized image batch within the base64 request limit and preserves a full-size clean cover", async () => {
+    const noisy = await sharp({ create: { width: 1600, height: 1600, channels: 3,
+      noise: { type: "gaussian", mean: 125, sigma: 90 } } }).jpeg({ quality: 95 }).toBuffer();
+    const source = Buffer.from(noisy);
+    vi.spyOn(axios, "get").mockResolvedValue({ data: noisy });
+    const maxEncodedBytes = 12 * 1024 * 1024;
+    const oversized = await prepareSalvagePhotos(["unbounded"]);
+    expect(oversized[0].buffer.toString("base64").length * 10).toBeGreaterThan(maxEncodedBytes);
+    const bounded = await prepareSalvagePhotos(Array(10).fill("noisy"), { maxEncodedBytes });
+    expect(bounded).toHaveLength(10);
+    expect(bounded.reduce((sum, image) => sum + image.buffer.toString("base64").length, 65536)).toBeLessThanOrEqual(maxEncodedBytes);
+    expect(bounded.every(image => image.width === image.height && image.width > 0)).toBe(true);
+    const [page] = await prepareSalvagePhotos(["noisy"], { reportPhotoCount: 500, cleanCopyIndexes: [0] });
+    expect(page.buffer.length * 500).toBeLessThanOrEqual(72 * 1024 * 1024);
+    expect((await sharp(page.cleanBuffer).metadata()).width).toBe(1600);
+    expect((await sharp(page.buffer).metadata()).width).toBe(page.width);
+    expect(source.equals(noisy)).toBe(true);
+  }, 30_000);
 });

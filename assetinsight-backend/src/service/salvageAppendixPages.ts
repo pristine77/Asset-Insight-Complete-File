@@ -24,18 +24,21 @@ const HEADING_SPACE = 13 * MM;
 
 export const SALVAGE_APPENDIX_LIMITS = { bytes: 30 * 1024 * 1024, pagesPerDocument: 60, totalPages: 200 } as const;
 
-async function download(url: string): Promise<Buffer> {
+async function download(url: string, signal?: AbortSignal): Promise<Buffer> {
+  signal?.throwIfAborted();
   const response = await axios.get(url, {
-    responseType: "arraybuffer", timeout: 30_000, maxRedirects: 3,
+    responseType: "arraybuffer", timeout: 30_000, maxRedirects: 3, signal,
     maxContentLength: SALVAGE_APPENDIX_LIMITS.bytes, maxBodyLength: SALVAGE_APPENDIX_LIMITS.bytes,
   });
+  signal?.throwIfAborted();
   return Buffer.from(response.data as ArrayBuffer);
 }
 
 /** Download an uploaded PDF and check it can be embedded. */
-export async function loadSalvageAppendixPdf(url: string, name: string): Promise<{ bytes: Buffer; pageCount: number }> {
+export async function loadSalvageAppendixPdf(url: string, name: string, signal?: AbortSignal): Promise<{ bytes: Buffer; pageCount: number }> {
   let bytes: Buffer;
-  try { bytes = await download(url); } catch {
+  try { bytes = await download(url, signal); } catch {
+    signal?.throwIfAborted();
     // URLs may carry signed-access tokens; never echo them.
     throw new Error(`${name} could not be downloaded.`);
   }
@@ -53,14 +56,16 @@ export async function loadSalvageAppendixPdf(url: string, name: string): Promise
 }
 
 /** Download an uploaded photo (or signature) as an upright JPEG/PNG data URI. */
-export async function loadSalvageAppendixImage(url: string, name: string, options: { png?: boolean; maxSide?: number } = {}): Promise<string> {
+export async function loadSalvageAppendixImage(url: string, name: string, options: { png?: boolean; maxSide?: number; signal?: AbortSignal } = {}): Promise<string> {
   try {
-    const normalized = await normalizeHeicToJpegBuffer(await download(url), { maxInputPixels: 40_000_000 });
+    const normalized = await normalizeHeicToJpegBuffer(await download(url, options.signal), { maxInputPixels: 40_000_000 });
+    options.signal?.throwIfAborted();
     const image = sharp(normalized, { limitInputPixels: 40_000_000 }).rotate()
       .resize({ width: options.maxSide ?? 2000, height: options.maxSide ?? 2000, fit: "inside", withoutEnlargement: true });
     const buffer = options.png ? await image.png().toBuffer() : await image.jpeg({ quality: 85 }).toBuffer();
     return `data:image/${options.png ? "png" : "jpeg"};base64,${buffer.toString("base64")}`;
   } catch {
+    options.signal?.throwIfAborted();
     throw new Error(`${name} could not be prepared.`);
   }
 }
@@ -71,7 +76,8 @@ export async function loadSalvageAppendixImage(url: string, name: string, option
  * the appraiser profile's uploaded image, else "". A drawn signature that
  * cannot be read falls back to the profile's, so it never stops the report.
  */
-export async function salvageReportSignature(report: Record<string, any>): Promise<string> {
+export async function salvageReportSignature(report: Record<string, any>, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   if (report?.appraiser_signature_data_url) {
     try {
       const drawn = salvageSignatureDataUrl(report.appraiser_signature_data_url);
@@ -85,7 +91,7 @@ export async function salvageReportSignature(report: Record<string, any>): Promi
   }
   const profile = report?.appraiser_profile && typeof report.appraiser_profile === "object" ? report.appraiser_profile : {};
   return typeof profile.signatureUrl === "string" && profile.signatureUrl
-    ? loadSalvageAppendixImage(profile.signatureUrl, "The appraiser's signature", { png: true, maxSide: 900 }) : "";
+    ? loadSalvageAppendixImage(profile.signatureUrl, "The appraiser's signature", { png: true, maxSide: 900, signal }) : "";
 }
 
 /**

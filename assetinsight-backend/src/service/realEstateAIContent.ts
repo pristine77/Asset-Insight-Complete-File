@@ -3,6 +3,7 @@
  * Uses OpenAI to generate professional appraisal report content
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 export interface RealEstateReportInput {
   property_type: "agricultural" | "commercial" | "residential";
@@ -125,7 +126,7 @@ IMPORTANT: Keep each section CONCISE - ONE paragraph only (3-5 sentences max). B
 
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       reasoning: { effort: "low" },
       instructions: systemPrompt,
       input: [

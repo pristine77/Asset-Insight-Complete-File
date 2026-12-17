@@ -13,6 +13,10 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import ConfirmModal from "@/app/components/common/ConfirmModal";
+import { AuctioneerRecoveryDialog } from "@/app/components/reports/AuctioneerRecoveryDialog";
+import { auctioneerTarget, type AuctioneerTarget } from "@/lib/auctioneerRecovery";
+import { AssetReportManagers, AssetWorkflowReminderDialog } from "@/app/components/reports/AssetReportWorkflow";
+import { assetWorkflowReminderTarget, type AssetReportWorkflow, type AssetWorkflowReminderTarget } from "@/lib/assetReportWorkflow";
 import { releasesWithApproval } from "@/lib/reportApprovalUiPolicy";
 import {
   Alert,
@@ -50,7 +54,9 @@ import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import CollectionsRoundedIcon from "@mui/icons-material/CollectionsRounded";
 import DeleteOutlineRoundedIcon from "@mui/icons-material/DeleteOutlineRounded";
+import LinkRoundedIcon from "@mui/icons-material/LinkRounded";
 import NoteAddRoundedIcon from "@mui/icons-material/NoteAddRounded";
+import NotificationsNoneRoundedIcon from "@mui/icons-material/NotificationsNoneRounded";
 import PictureAsPdfRoundedIcon from "@mui/icons-material/PictureAsPdfRounded";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
@@ -68,7 +74,7 @@ const ExcelConditionReportEditorDialog = dynamic(
   }
 );
 
-type ReportItem = {
+type ReportItem = AssetReportWorkflow & {
   _id: string;
   filename: string;
   address: string;
@@ -79,9 +85,7 @@ type ReportItem = {
   reportModel?: string;
   fileType?: "pdf" | "spec_pdf" | "cr_docx" | "docx" | "xlsx" | "images";
   approvalStatus?: "pending" | "approved" | "rejected";
-  approval_assigned_to?: { _id?: string; email?: string; username?: string; companyName?: string; role?: string } | string | null;
   release_status?: "pending_release" | "released";
-  release_assigned_to?: { _id?: string; email?: string; username?: string; companyName?: string; role?: string } | string | null;
   released_at?: string | null;
   downloadable?: boolean;
   download_access?: ReportDownloadAccess;
@@ -113,7 +117,7 @@ type ApiResponse = {
   limit: number;
 };
 
-type ReportGroup = {
+type ReportGroup = AssetReportWorkflow & {
   key: string;
   title: string;
   contract_no?: string;
@@ -131,9 +135,7 @@ type ReportGroup = {
   preview_files?: { pdf?: string; spec_pdf?: string; cr_docx?: string; docx?: string; excel?: string; images?: string };
   crDisclaimerCount?: number;
   approvalStatus?: ReportItem["approvalStatus"];
-  approval_assigned_to?: ReportItem["approval_assigned_to"];
   release_status?: "pending_release" | "released";
-  release_assigned_to?: ReportItem["release_assigned_to"];
   released_at?: string | null;
   downloadable?: boolean;
   download_access?: ReportDownloadAccess;
@@ -355,8 +357,14 @@ function groupReportItems(items: ReportItem[]): ReportGroup[] {
         crDisclaimerCount: Number(r.crDisclaimerCount || 0),
         approvalStatus: r.approvalStatus,
         approval_assigned_to: r.approval_assigned_to || null,
+        approval_manager_id: r.approval_manager_id,
+        approval_manager_name: r.approval_manager_name,
         release_status: r.release_status || "released",
         release_assigned_to: r.release_assigned_to || null,
+        release_manager_id: r.release_manager_id,
+        release_manager_name: r.release_manager_name,
+        release_manager_assignment: r.release_manager_assignment,
+        workflow_reminder_stage: r.workflow_reminder_stage,
         released_at: r.released_at || null,
         downloadable: r.downloadable !== false,
         download_access: r.download_access,
@@ -549,7 +557,7 @@ const actionButtonSx = {
   "& .MuiSvgIcon-root": { fontSize: "0.8rem" },
 };
 
-export default function AdminReports() {
+export default function AdminReports({ canRecoverAuctioneer = false }: { canRecoverAuctioneer?: boolean }) {
   const router = useRouter();
   // Filters
   const [q, setQ] = useState("");
@@ -581,6 +589,9 @@ export default function AdminReports() {
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [crSubmitSuccess, setCrSubmitSuccess] = useState<string | null>(null);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const [reminderTarget, setReminderTarget] = useState<AssetWorkflowReminderTarget | null>(null);
+  const [recoveryTarget, setRecoveryTarget] = useState<AuctioneerTarget | null>(null);
+  const [reminderNotice, setReminderNotice] = useState<string | null>(null);
   const [excelCrTarget, setExcelCrTarget] = useState<ReportGroup | null>(null);
 
   useEffect(() => {
@@ -786,6 +797,32 @@ export default function AdminReports() {
     }
   }
 
+  function renderReleaseReminder(group: ReportGroup) {
+    if (!group.isAssetReport || archiveMode === "archived" || group.adminArchivedAt) return null;
+    const target = assetWorkflowReminderTarget(group, "release", group.key, group.title);
+    if (!target) return null;
+    return (
+      <Button size="small" variant="outlined" startIcon={<NotificationsNoneRoundedIcon />}
+        sx={actionButtonSx} disabled={actionBusyId === group.key} onClick={() => setReminderTarget(target)}>
+        Remind release manager
+      </Button>
+    );
+  }
+
+  function renderAuctioneer(group: ReportGroup, desktopStyle?: object) {
+    const target = auctioneerTarget(canRecoverAuctioneer && archiveMode === "active" && !reportIsActivelyGenerating(group), group);
+    if (!target) return null;
+    return (
+      <Tooltip title="Check the assignment, reconnect or send to Auctioneer">
+        <Button size="small" variant="outlined" startIcon={<LinkRoundedIcon />}
+          sx={desktopStyle ? { ...desktopStyle, width: 58, minWidth: 58 } : actionButtonSx}
+          disabled={actionBusyId === group.key} onClick={() => setRecoveryTarget(target)}>
+          Auctioneer
+        </Button>
+      </Tooltip>
+    );
+  }
+
   function renderReportActions(group: ReportGroup, options: { wrap?: boolean } = {}) {
     const previewId = getPreviewTargetId(group);
     const archiveLabel = archiveMode === "archived" ? "Restore" : "Done";
@@ -984,6 +1021,9 @@ export default function AdminReports() {
           </span>
         </Tooltip>
 
+        {renderReleaseReminder(group)}
+        {renderAuctioneer(group)}
+
         <Tooltip title={archiveTooltip}>
           <span>
             <Button
@@ -1154,6 +1194,8 @@ export default function AdminReports() {
             {releasesWithApproval(group) ? "Legacy release" : "Release"}
           </Button>
         ) : null}
+        {renderReleaseReminder(group)}
+        {renderAuctioneer(group, desktopActionSx)}
         <Button
           variant="outlined"
           startIcon={archiveMode === "archived" ? <RestoreRoundedIcon /> : <ArchiveRoundedIcon />}
@@ -1209,6 +1251,7 @@ export default function AdminReports() {
               Contract: {row.original.contract_no || "-"}
             </Typography>
             <Typography variant="caption" color="text.secondary" noWrap>{row.original.lotNumberSummary || "No lot summary"}</Typography>
+            {row.original.isAssetReport ? <AssetReportManagers report={row.original} /> : null}
           </Stack>
         </Stack>
       ),
@@ -1258,12 +1301,14 @@ export default function AdminReports() {
               size="small"
               label={status.label}
               sx={{
-                height: 23,
+                height: "auto",
+                minHeight: 23,
                 bgcolor: status.background,
                 color: status.color,
                 border: "1px solid",
                 borderColor: status.border,
                 fontSize: "0.62rem",
+                "& .MuiChip-label": { whiteSpace: "normal", textAlign: "center", py: 0.25 },
               }}
             />
             {row.original.released_at ? <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.56rem" }}>{new Date(row.original.released_at).toLocaleString()}</Typography> : null}
@@ -1312,7 +1357,7 @@ export default function AdminReports() {
               {data?.total ?? 0}
             </span>
           </div>
-          <p className="desktop-page-subtitle">{archiveMode === "archived" ? "Reports moved out of the active workspace." : "Reports that have been approved and released."}</p>
+          <p className="desktop-page-subtitle">{archiveMode === "archived" ? "Reports moved out of the active workspace." : "Approved reports, including those awaiting release."}</p>
         </header>
 
         <section className="desktop-flat-panel p-3">
@@ -1507,6 +1552,7 @@ export default function AdminReports() {
                                 <Typography variant="caption" color="text.secondary">Created By</Typography>
                                 <Typography variant="body2">{g.userEmail || "-"}</Typography>
                               </Grid>
+                              {g.isAssetReport ? <Grid size={{ xs: 12 }}><AssetReportManagers report={g} /></Grid> : null}
                             </Grid>
                             {renderReportActions(g, { wrap: true })}
                           </Stack>
@@ -1642,8 +1688,13 @@ export default function AdminReports() {
                       </Box>
                     </Stack>
                     <Box><Typography sx={{ color: "#737773", fontSize: 11 }}>Created</Typography><Typography sx={{ mt: 0.5, color: "#17191d", fontSize: 13 }}>{new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(report.createdAt))}</Typography></Box>
-                    <Box sx={{ minWidth: 0 }}><Typography sx={{ color: "#737773", fontSize: 11 }}>Owner</Typography><Typography noWrap sx={{ mt: 0.5, color: "#17191d", fontSize: 13 }}>{report.userDisplayName || report.userEmail || "Unknown"}</Typography></Box>
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography sx={{ color: "#737773", fontSize: 11 }}>Owner</Typography>
+                      <Typography noWrap sx={{ mt: 0.5, color: "#17191d", fontSize: 13 }}>{report.userDisplayName || report.userEmail || "Unknown"}</Typography>
+                      {report.isAssetReport ? <Box sx={{ mt: 0.5 }}><AssetReportManagers report={report} /></Box> : null}
+                    </Box>
                     <Stack direction="row" justifyContent={{ md: "flex-end" }} spacing={0.75} useFlexGap flexWrap="wrap">
+                      {renderReleaseReminder(report)}
                       {files.map((file) => {
                         const blockReason = getFileBlockReason(report, file);
                         return (
@@ -1727,19 +1778,29 @@ export default function AdminReports() {
           onSaved={handleExcelCrSaved}
         />
       ) : null}
+      {reminderTarget ? (
+        <AssetWorkflowReminderDialog target={reminderTarget} onClose={() => setReminderTarget(null)} onSent={(message) => {
+          setReminderTarget(null);
+          setDownloadNotice(null);
+          setReminderNotice(message);
+        }} />
+      ) : null}
+      {canRecoverAuctioneer && recoveryTarget && (
+        <AuctioneerRecoveryDialog key={recoveryTarget.id} target={recoveryTarget} onClose={() => setRecoveryTarget(null)} />
+      )}
       <Snackbar
-        open={Boolean(downloadNotice)}
+        open={Boolean(downloadNotice || reminderNotice)}
         autoHideDuration={7000}
         anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
-        onClose={() => setDownloadNotice(null)}
+        onClose={() => { setDownloadNotice(null); setReminderNotice(null); }}
       >
         <Alert
-          severity="warning"
+          severity={downloadNotice ? "warning" : "success"}
           variant="filled"
-          onClose={() => setDownloadNotice(null)}
+          onClose={() => { setDownloadNotice(null); setReminderNotice(null); }}
           sx={{ width: "100%", maxWidth: 620 }}
         >
-          {downloadNotice}
+          {downloadNotice || reminderNotice}
         </Alert>
       </Snackbar>
     </div>

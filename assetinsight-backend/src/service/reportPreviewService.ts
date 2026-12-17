@@ -11,6 +11,7 @@ import RealEstateReport from "../models/realEstate.model.js";
 import SalvageReport from "../models/salvage.model.js";
 import { salvageSnapshot } from "./salvageWorkflowService.js";
 import { presentSalvageSnapshot } from "./salvagePresentation.js";
+import { loadAdminAssetWorkflowAssignments, type AdminAssetWorkflowAssignment } from "./adminAssetWorkflowAssignments.js";
 import {
   ASSET_SCHEDULE_CALCULATION_VERSION,
   buildAssetScheduleCalculations,
@@ -29,7 +30,7 @@ type PreviewField = {
   value: string;
 };
 
-export type ReportPreviewPayload = {
+export type ReportPreviewPayload = Partial<AdminAssetWorkflowAssignment> & {
   reportId?: string;
   title: string;
   meta: PreviewField[];
@@ -379,6 +380,10 @@ function buildSalvagePayload(report: any, pdfReport?: any): ReportPreviewPayload
       repair_facility_comments: report?.repair_facility_comments,
       replacement_cost_references: report?.replacement_cost_references,
       image_urls: report?.imageUrls,
+      // Preserve order and duplicate positions. Do not expose session metadata.
+      additional_unit_photos: report.additional_units?.map((unit: any, index: number) => ({
+        unit: index + 2, image_urls: unit.imageUrls || [],
+      })),
     }, ["assessment", "assessment_inputs", "report_context", "report_enrichment"]),
   };
 }
@@ -508,11 +513,18 @@ async function findPopulatedSalvagePreviewReport(id: any) {
   return SalvageReport.findById(id).select("+assessment_edit_history").populate("user", "email username").lean();
 }
 
-export async function getReportPreviewPayloadById(id: string): Promise<ReportPreviewPayload | null> {
+export async function getReportPreviewPayloadById(id: string, options?: { adminWorkflowActor?: { role?: string; _id?: unknown; isReviewAccount?: boolean } }): Promise<ReportPreviewPayload | null> {
   const resolved = await resolveRecord(id);
   if (!resolved) return null;
 
-  if (resolved.kind === "asset") return buildAssetPayload(resolved.doc, resolved.pdfReport);
+  if (resolved.kind === "asset") {
+    const preview = buildAssetPayload(resolved.doc, resolved.pdfReport);
+    if (!options?.adminWorkflowActor) return preview;
+    const managers = await loadAdminAssetWorkflowAssignments(
+      [resolved.doc], options.adminWorkflowActor, { includePreviewConfiguration: true },
+    );
+    return { ...preview, ...managers.get(String(resolved.doc._id)) };
+  }
   if (resolved.kind === "realEstate") return buildRealEstatePayload(resolved.doc, resolved.pdfReport);
   if (resolved.kind === "salvage") return buildSalvagePayload(resolved.doc, resolved.pdfReport);
   if (resolved.kind === "lotListing") return buildLotListingPayload(resolved.doc);

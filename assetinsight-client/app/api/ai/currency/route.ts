@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
+import { chatSettings } from "../chatSettings";
 
 export const runtime = "nodejs";
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
-const MODEL_TEXT = process.env.OPENAI_MODEL_TEXT || "gpt-4.1-mini";
 
 // Small fallback map for common locales/regions -> currencies
 const REGION_TO_CCY: Record<string, string> = {
@@ -111,10 +111,6 @@ function heuristicCurrency(
 
 export async function POST(req: Request) {
   try {
-    console.log("currency", req.body);
-    console.log("currency", req.headers);
-    console.log("currency", req.url);
-    console.log("currency", req.method);
     const acceptLanguage = req.headers.get("accept-language") || "";
     let body: any = {};
     try {
@@ -145,7 +141,6 @@ export async function POST(req: Request) {
         if (resp.ok) {
           const data = await resp.json();
           const cc2 = String(data?.address?.country_code || '').toUpperCase();
-          console.log('[CurrencyAPI] Reverse geocode result', { lat, lng, cc2 });
           if (cc2 && REGION_TO_CCY[cc2]) {
             currency = REGION_TO_CCY[cc2];
           }
@@ -157,7 +152,6 @@ export async function POST(req: Request) {
           if (resp2.ok) {
             const j2 = await resp2.json();
             const cc2b = String(j2?.countryCode || '').toUpperCase();
-            console.log('[CurrencyAPI] Reverse geocode (BDC) result', { lat, lng, cc2b });
             if (cc2b && REGION_TO_CCY[cc2b]) {
               currency = REGION_TO_CCY[cc2b];
             }
@@ -176,8 +170,7 @@ export async function POST(req: Request) {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            model: MODEL_TEXT,
-            response_format: { type: "json_object" },
+            ...chatSettings,
             messages: [
               {
                 role: "system",
@@ -189,10 +182,8 @@ export async function POST(req: Request) {
                 content: `Location: ${locationRaw}\nIf unknown, infer from Accept-Language: ${acceptLanguage || "(none)"}.\nReturn JSON like {\"currency\":\"USD\"}.`,
               },
             ],
-            temperature: 0.2,
           }),
         });
-        console.log('[CurrencyAPI] OpenAI status', res.status);
         if (res.ok) {
           const data = await res.json();
           const content: string = data?.choices?.[0]?.message?.content || "";
@@ -208,10 +199,8 @@ export async function POST(req: Request) {
     // 3) Final fallback: Accept-Language / keyword heuristic
     if (!currency) {
       currency = heuristicCurrency(locationRaw, acceptLanguage) || "CAD";
-      console.log('[CurrencyAPI] Heuristic currency', { acceptLanguage, locationRaw, currency });
     }
 
-    console.log("currency", currency);
     return NextResponse.json({ currency }, { status: 200 });
   } catch (e: any) {
     return NextResponse.json(

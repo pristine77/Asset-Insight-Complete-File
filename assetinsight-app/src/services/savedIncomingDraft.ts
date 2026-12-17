@@ -1,3 +1,4 @@
+import { hasValidAuctioneerLotStructure } from '../components/forms/auctioneerFormPolicy';
 import OfflineCaptureStore from './offlineCaptureStore';
 import { isArrivalPhotoDraft } from './arrivalPhotoDraft';
 import type { OfflineReportDraft } from './autoSaveService';
@@ -25,24 +26,51 @@ function mediaCount(draft: OfflineReportDraft): number {
   );
 }
 
+function belongsToAssignment(
+  draft: OfflineReportDraft,
+  setup: AuctioneerWorkItemSetup,
+  type: AuctioneerReportType
+): boolean {
+  return draft.type === type &&
+    !FINISHED.includes(draft.submissionState || '') &&
+    !isArrivalPhotoDraft(draft.formData) &&
+    draft.formData?.auctioneerWorkItemId === setup.workItemId &&
+    draft.formData?.clientSubmissionId === setup.clientSubmissionId &&
+    draft.formData?.contractNo === setup.contract.contractNo;
+}
+
+export function matchesIncomingAssignment(
+  draft: OfflineReportDraft,
+  setup: AuctioneerWorkItemSetup,
+  type: AuctioneerReportType
+): boolean {
+  return belongsToAssignment(draft, setup, type) && hasValidAuctioneerLotStructure(setup, draft.lots);
+}
+
 export function pickSavedIncomingDraft(
   drafts: OfflineReportDraft[],
   setup: AuctioneerWorkItemSetup,
   type: AuctioneerReportType
 ): string | undefined {
-  const matches = drafts.filter(
-    (draft) =>
-      draft.type === type &&
-      !FINISHED.includes(draft.submissionState || '') &&
-      !isArrivalPhotoDraft(draft.formData) &&
-      draft.formData?.auctioneerWorkItemId === setup.workItemId &&
-      draft.formData?.clientSubmissionId === setup.clientSubmissionId &&
-      draft.formData?.contractNo === setup.contract.contractNo
-  );
-  matches.sort(
-    (a, b) => mediaCount(b) - mediaCount(a) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
-  );
-  return matches[0]?.id;
+  let best: OfflineReportDraft | undefined;
+  let bestCount = -1;
+  let incompatibleCapture = false;
+  for (const draft of drafts) {
+    if (!belongsToAssignment(draft, setup, type)) continue;
+    const count = mediaCount(draft);
+    if (!hasValidAuctioneerLotStructure(setup, draft.lots)) {
+      if (count > 0) incompatibleCapture = true;
+      continue;
+    }
+    if (!best || count > bestCount || (count === bestCount && Date.parse(draft.updatedAt) > Date.parse(best.updatedAt))) {
+      best = draft;
+      bestCount = count;
+    }
+  }
+  if (incompatibleCapture && bestCount <= 0) {
+    throw new Error('The saved capture no longer matches the Schedule A lots. Open Drafts to review it. Your photos are unchanged.');
+  }
+  return best?.id;
 }
 
 export async function findSavedIncomingDraft(

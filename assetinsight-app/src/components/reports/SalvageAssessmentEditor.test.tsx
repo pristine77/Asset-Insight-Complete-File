@@ -165,17 +165,19 @@ function Harness({
   disabled = false,
   changed = jest.fn(),
   initial = inputs,
+  photos = ['https://assetinsight.pro/photo-1.jpg'],
 }: {
   disabled?: boolean;
   changed?: jest.Mock;
   initial?: Partial<SalvageAssessmentInputs>;
+  photos?: string[];
 }) {
   const [draft, setDraft] = useState<Partial<SalvageAssessmentInputs>>(initial);
   return (
     <SalvageAssessmentEditor
       assessment={assessment}
       inputs={draft}
-      photos={['https://assetinsight.pro/photo-1.jpg']}
+      photos={photos}
       disabled={disabled}
       onChange={(next) => {
         changed(next);
@@ -449,6 +451,32 @@ it('records usage in hours for equipment with an hour meter', async () => {
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ odometerUnit: 'hr' }));
 });
 
+it('offers hour meters in a structured assessment saved with distance-only choices', async () => {
+  const changed = jest.fn();
+  const vehicleDetails: NonNullable<SalvageAssessmentV2['vehicleDetails']> = {
+    schemaVersion: 1,
+    category: null,
+    warnings: [],
+    fields: [{
+      key: 'odometerUnit',
+      label: 'Odometer unit',
+      type: 'select',
+      options: ['km', 'mi'],
+      required: false,
+      source: 'standard',
+      value: null,
+      status: 'unknown',
+      evidence: [],
+      manualOverride: null,
+    }],
+  };
+  await render(<SalvageAssessmentEditor assessment={{ ...assessment, vehicleDetails }} inputs={inputs} disabled={false} onChange={changed} />);
+  await fireEvent.press(screen.getByLabelText('Vehicle Odometer unit'));
+  await fireEvent.press(screen.getByLabelText('Odometer unit: hr'));
+  expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ vehicleOverrides: { odometerUnit: 'hr' } }));
+  expect(vehicleDetails.fields[0].options).toEqual(['km', 'mi']);
+});
+
 it('shows the confidence, its reasons and the software estimates for blank fields (2026-12-12)', async () => {
   const estimated: SalvageAssessmentV2 = {
     ...assessment,
@@ -502,4 +530,37 @@ it('shows the confidence, its reasons and the software estimates for blank field
   );
   await fireEvent.press(screen.getByLabelText('Seller deductions and net recovery inputs'));
   expect(screen.getByText(/Seller fees · software estimate/)).toBeTruthy();
+  expect(screen.getByText(/Blank amounts use a software estimate when available/)).toBeTruthy();
+  expect(screen.queryByText(/Seller transport · software estimate/)).toBeNull();
+  await screen.rerender(
+    <SalvageAssessmentEditor
+      assessment={estimated}
+      inputs={{
+        ...estimated.inputs,
+        sellerCosts: {
+          ...estimated.inputs.sellerCosts,
+          fees: { description: 'Seller fees', amount: 0, referenceIds: [], appraiserReason: 'No fees charged.' },
+        },
+      }}
+      photos={[]}
+      disabled={false}
+      onChange={jest.fn()}
+    />
+  );
+  expect(screen.getByLabelText('Seller fees')).toBeTruthy();
+  expect(screen.queryByText(/Seller fees · software estimate/)).toBeNull();
+});
+
+it('links evidence to the last photo without mounting all 500 controls', async () => {
+  const changed = jest.fn();
+  const photos = Array.from({ length: 500 }, (_, i) => `https://storage.invalid/${i}.jpg`);
+  await render(<Harness changed={changed} photos={photos} />);
+  await fireEvent.press(screen.getByLabelText('Appraiser evidence (0)'));
+  await fireEvent.press(screen.getByLabelText('Add appraiser evidence'));
+  await fireEvent.press(screen.getByLabelText('Evidence 1: New evidence'));
+  await fireEvent.press(screen.getByLabelText('Evidence 1 linked photos (0)'));
+  expect(screen.queryByLabelText('Evidence 1 photo 500')).toBeNull();
+  await fireEvent.press(screen.getByLabelText('Evidence 1 photo range 481–500'));
+  await fireEvent.press(screen.getByLabelText('Evidence 1 photo 500'));
+  expect(changed.mock.calls.at(-1)[0].suppliedReferences[0].photoIds).toEqual(['photo-500']);
 });

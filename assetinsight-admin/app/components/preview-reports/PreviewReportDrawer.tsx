@@ -43,6 +43,7 @@ import type {
   PreviewTransferUser,
 } from "./previewReportTypes";
 import ReportLotNavigationControls from "@/app/components/reports/ReportLotNavigationControls";
+import { AssetReportManagers } from "@/app/components/reports/AssetReportWorkflow";
 import { lotPreviewDisplay, reportPreviewDisplay } from "@/lib/lotPreviewDisplay";
 import InitialPreviewRetryAction from "./InitialPreviewRetryAction";
 
@@ -546,6 +547,9 @@ export default function PreviewReportDrawer({
               </Stack>
               <LinearProgress variant="determinate" value={Math.max(0, Math.min(100, payload.report.workflow_progress_percent || 0))} sx={{ mt: 1.25, height: 4 }} />
               <Typography sx={{ mt: 0.65, color: "text.secondary", fontSize: 12.5 }}>{payload.report.workflow_message}</Typography>
+              {payload.report.id === reportId && payload.report.reportType === "Asset" ? (
+                <Box sx={{ mt: 0.75 }}><AssetReportManagers report={payload.report} /></Box>
+              ) : null}
               <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mt: 0.75, minHeight: 38, "& .MuiTab-root": { minHeight: 38, px: 1.5, fontSize: 12.5 } }}>
                 <Tab icon={<Boxes size={15} />} iconPosition="start" label="Overview" />
                 <Tab icon={<Database size={15} />} iconPosition="start" label="All data" />

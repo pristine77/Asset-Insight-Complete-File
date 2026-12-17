@@ -5,6 +5,7 @@
  * evidence from fabricated trend data.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 export interface PropertyDetails {
   address: string;
@@ -147,10 +148,10 @@ If a value is not available: use 0 for numeric fields and "Not Found" for string
 
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       tools: [
         {
-          type: "web_search_preview",
+          type: "web_search",
           search_context_size: "high",
         },
       ],

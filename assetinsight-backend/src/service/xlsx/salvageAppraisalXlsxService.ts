@@ -96,7 +96,7 @@ export async function generateSalvageAppraisalXlsx(report: Json): Promise<Buffer
       for (const item of section.tables) { ws.addRow(item.headers); for (const row of item.rows) ws.addRow(row); }
     }
     const urls: string[] = units[index].imageUrls || [];
-    const photos = await prepareSalvagePhotos(urls, { damageMarks: damageMarksByPhoto(units[index].damage_marks || [], urls.length) });
+    const photos = await prepareSalvagePhotos(urls, { reportPhotoCount: units.reduce((total, u) => total + (u.imageUrls?.length || 0), 0), damageMarks: damageMarksByPhoto(units[index].damage_marks || [], urls.length) });
     for (const [photoIndex, photo] of photos.entries()) { source(ws, urls[photoIndex]); addPicture(ws, photo, `${L.unit} ${index + 1} ${L.photo} ${photoIndex + 1}`); }
   }
   const attachments = await prepareSalvageExportAttachments(report);

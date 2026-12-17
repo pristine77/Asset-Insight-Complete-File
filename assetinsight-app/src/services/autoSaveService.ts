@@ -19,6 +19,7 @@ import type { AuctionManagementTaskPayload } from './auctionManagementService';
 import { setUploadOwner } from './uploadCancellation';
 import durableReportTransfer from './durableReportTransfer';
 import { flushBackupHandoff } from './captureBackupHandoff';
+import type { DraftOnlineSwitch } from './offlineDraftPolicy';
 import { getAuthOperationEpoch } from './authSessionOperation';
 
 const AUTO_SAVE_KEY = '@clearvalue_auto_save';
@@ -159,7 +160,7 @@ export interface OfflineReportDraft extends OfflineCaptureMetadata {
    * One save's request from an explicit Offline-to-Online switch. It is the only
    * way a save may clear manualSubmissionRequired; the store never writes it.
    */
-  switchToOnline?: boolean;
+  switchToOnline?: DraftOnlineSwitch;
   id: string;
   type: OfflineDraftType;
   title: string;
@@ -872,10 +873,14 @@ export const AutoSaveService = {
     activeLotIdx: number;
     captureMode?: CaptureModePreference;
     /** The person switched this draft from Offline to Online; see OfflineReportDraft. */
-    switchToOnline?: boolean;
+    switchToOnline?: DraftOnlineSwitch;
   }): Promise<OfflineReportDraft> {
     const ownerId = OfflineCaptureStore.getOwnerId();
     if (!ownerId) throw new Error('Sign in before saving a report draft.');
+    const onlineSwitch = args.switchToOnline;
+    if (onlineSwitch && (onlineSwitch.draftId !== args.id || onlineSwitch.ownerId !== ownerId || onlineSwitch.authEpoch !== getAuthOperationEpoch())) {
+      throw new Error('This draft or sign-in session changed. Reopen the draft before switching to Online.');
+    }
     await this.migrateLegacyAutoSaveIfNeeded();
     if (OfflineCaptureStore.getOwnerId() !== ownerId) throw new Error('The signed-in account changed while saving.');
     return serializeDraftSave(`${ownerId}:${args.id || args.formData.clientSubmissionId || makeDraftId(args.type)}`, async () => {
@@ -928,7 +933,7 @@ export const AutoSaveService = {
       ...existing,
       ownerId,
       captureMode: args.captureMode || args.formData.captureMode || existing?.captureMode || 'online',
-      ...(args.switchToOnline ? { switchToOnline: true } : {}),
+      ...(args.switchToOnline ? { switchToOnline: args.switchToOnline } : {}),
       id,
       type: args.type,
       title: draftTitleFor(args.type, args.formData, args.title),

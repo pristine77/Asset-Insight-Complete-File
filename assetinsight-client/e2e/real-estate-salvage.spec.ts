@@ -1,10 +1,11 @@
+import { mockSalvageUploads } from "./salvage-upload";
 import { expect, test, type Page } from "@playwright/test";
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT || "3010"}`;
 const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
 const photo = (name: string) => ({ name, mimeType: "image/png", buffer: pixel });
 
-async function setup(page: Page, theme: "light" | "dark", onSubmit?: (body: Buffer) => Promise<void>) {
+async function setup(page: Page, theme: "light" | "dark", onSubmit?: (names: string[]) => Promise<void>) {
   await page.context().addCookies([{ name: "cv_access_token", value: "e2e-token", url: baseURL }]);
   await page.addInitScript((mode) => {
     localStorage.setItem("cv_access_token", "e2e-token");
@@ -36,11 +37,12 @@ async function setup(page: Page, theme: "light" | "dark", onSubmit?: (body: Buff
     else if (path.endsWith("/real-estate/preview/re-preview")) {
       if (request.method() === "PUT") { preview = request.postDataJSON().preview_data; saved = true; body = { message: "Saved", data: preview }; }
       else body = { data: { status: "preview", reportId: "re-preview", property_type: "agricultural", language: "en", preview_data: preview, imageUrls: ["https://images.sellsnap.store/existing.png"], extraImageUrls: ["https://assetinsight.pro/map.png"] } };
-    } else if (path.endsWith("/salvage") && request.method() === "POST") {
-      await onSubmit?.(request.postDataBuffer()!);
-      status = 202; body = { message: "Your salvage report is processing in the background", jobId: "salvage-job", phase: "processing" };
     }
     await route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+  });
+  if (onSubmit) await mockSalvageUploads(page, pixel, async (names) => {
+    await onSubmit(names);
+    return { reportId: "synthetic-report", jobId: "salvage-job" };
   });
   return { errors, saved: () => saved, submitted: () => submitted };
 }
@@ -71,13 +73,12 @@ for (const theme of ["light", "dark"] as const) {
     expect(state.errors).toEqual([]);
   });
 
-  test(`salvage uploads all30 photos with locked confirmation (${theme})`, async ({ page }, testInfo) => {
+  test(`salvage warns at 501 and uploads 500 photos directly with locked confirmation (${theme})`, async ({ page }, testInfo) => {
     let release!: () => void;
     const confirmation = new Promise<void>((resolve) => { release = resolve; });
     let uploaded = false;
-    const state = await setup(page, theme, async (body) => {
-      const text = body.toString();
-      for (let i = 1; i <= 30; i++) expect(text).toContain(`filename="photo-${i}.png"`);
+    const state = await setup(page, theme, async (names) => {
+      expect(names).toEqual(Array.from({ length: 500 }, (_, index) => `photo-${index + 1}.png`));
       uploaded = true;
       await confirmation;
     });
@@ -88,12 +89,16 @@ for (const theme of ["light", "dark"] as const) {
     for (const [label, value] of [["File Number", "FILE-1"], ["Claim Number", "CLAIM-1"], ["Policy Number", "POLICY-1"], ["Adjuster Name", "Adjuster"], ["Insured Name", "Insured"], ["Appraiser Comments", "Keep every photo"]]) {
       await dialog.locator("label").filter({ hasText: new RegExp(`^${label}$`) }).locator("..").locator("input,textarea").fill(value);
     }
-    await dialog.getByLabel("Salvage images").setInputFiles(Array.from({ length: 30 }, (_, i) => photo(`photo-${i + 1}.png`)));
-    await expect(dialog.getByText("Selected: 30/30 photos")).toBeVisible();
+    await dialog.getByLabel("Salvage images").setInputFiles(Array.from({ length: 501 }, (_, i) => photo(`photo-${i + 1}.png`)));
+    await expect(dialog.getByText("Selected: 500/500 photos")).toBeVisible();
+    await expect(dialog.getByText(/Extra files were not added/)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Select Images" })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Open Camera" })).toBeDisabled();
+    await dialog.getByText("Selected: 500/500 photos").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `/tmp/assetinsight-salvage-limit-${testInfo.project.name}-${theme}.png` });
     await dialog.getByRole("button", { name: "Create Report" }).click();
-    await expect.poll(() => uploaded).toBe(true);
-    // Intercepted requests don't emit native XHR upload progress until fulfilled.
-    // The component test separately proves the 100% -> confirming transition.
+    await expect.poll(() => uploaded, { timeout: 20_000 }).toBe(true);
+    // The confirmation request remains in flight after the last signed PUT.
     await expect(dialog.getByRole("status")).toContainText("Uploading salvage report");
     await expect(dialog.getByRole("button", { name: "Close panel" })).toBeDisabled();
     await page.keyboard.press("Escape");

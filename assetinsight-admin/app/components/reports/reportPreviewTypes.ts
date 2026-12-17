@@ -1,5 +1,6 @@
 import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import type { SalvageReportContext, SalvageReportEnrichment } from "@/lib/salvageReportEnrichment";
+import type { AssetReportWorkflow } from "@/lib/assetReportWorkflow";
 export type { SalvageAssessmentInputs, SalvageAssessmentV2 } from "@/lib/salvageAssessment";
 
 export type ReportPreviewField = {
@@ -93,7 +94,7 @@ export type AssetAdminScheduleCalculation = {
   inputs: Record<string, number | string | null>;
 };
 
-export type ReportPreviewPayload = {
+export type ReportPreviewPayload = AssetReportWorkflow & {
   reportId?: string;
   title: string;
   meta: ReportPreviewField[];

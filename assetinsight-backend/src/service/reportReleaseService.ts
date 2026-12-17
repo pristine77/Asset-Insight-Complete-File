@@ -400,7 +400,7 @@ export function assertReportFilesReadyForWorkflow(
 }
 
 const SALVAGE_ARTIFACT_TYPES = ["pdf", "docx", "xlsx", "images"] as const;
-const isSalvagePdf = (report: any): boolean => report?.reportModel === "SalvageReport" || report?.reportType === "Salvage";
+export const isSalvagePdf = (report: any): boolean => report?.reportModel === "SalvageReport" || report?.reportType === "Salvage";
 
 export function pdfReportSiblingFilter(report: any): Record<string, any> {
   const parentId = toObjectId(report?.report);

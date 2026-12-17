@@ -45,6 +45,8 @@ export async function buildLotConditionReportPdf(input: {
   manifest?: unknown;
   lotIndex: number;
   contractNo?: string;
+  /** A recovered assignment can have a different number in Auctioneer. */
+  auctioneerLotNumber?: string;
 }): Promise<AuctioneerLotConditionReportPdf | null> {
   const source = isRecord(input.report) && typeof input.report.toObject === "function"
     ? input.report.toObject()
@@ -57,7 +59,7 @@ export async function buildLotConditionReportPdf(input: {
 
   // The lot keeps its own number on a one-lot PDF; the builder would otherwise
   // number it by its position, which is 1.
-  const lotNumber = clean(lot.lot_number || lot.lot_id || lot.lot || lot.id) || String(input.lotIndex + 1);
+  const lotNumber = clean(input.auctioneerLotNumber) || clean(lot.lot_number || lot.lot_id || lot.lot || lot.id) || String(input.lotIndex + 1);
   const renderLot = { ...lot, lot_number: lotNumber };
   // Resolve before numbering/slicing: legacy lots can store their notes under
   // index:N. An explicit blank override must also remain blank, not fall back

@@ -3,6 +3,7 @@ import { imageUrlToBase64WithMime } from "./assetOpenAIService/imageUtils.js";
 import { getPositiveIntEnv, mapWithConcurrency } from "../utils/concurrency.js";
 import { parseLotNumberNumericPortion } from "../utils/lotDamagePolicy.js";
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 export const BUNDLE_LOT_DETECTOR_VERSION = "first-main-photo-v3";
 export const HIGH_LOT_NUMBER_THRESHOLD = 1000n;
@@ -218,7 +219,7 @@ async function detectBatch(
   });
 
   const response = await openai.responses.create({
-    model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+    model: OPENAI_MODEL,
     reasoning: { effort: "low" },
     input: [{ role: "user", content }] as any,
     text: {

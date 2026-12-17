@@ -60,6 +60,19 @@ describe("each lot's condition-report PDF", () => {
     expect(builder.generateAuctioneerSpecSheetPdfFromReport.mock.calls[0][0].lots[0].title).toBe("Tractor as sent");
   });
 
+  it("uses the recovered Auctioneer number without losing the original lot's notes or editing the report", async () => {
+    const manifest = { previewData: {
+      lots: [{ lot_number: "82", title: "Truck" }],
+      cr_disclaimers_by_lot: { "82": { customText: "<p>Saved notes</p>" } },
+    } };
+    const pdf = await buildLotConditionReportPdf({ report, manifest, lotIndex: 0, contractNo: "825684", auctioneerLotNumber: "1411" });
+    expect(pdf?.filename).toBe("contract-825684-lot-1411-condition-report.pdf");
+    const [renderData] = builder.generateAuctioneerSpecSheetPdfFromReport.mock.calls[0];
+    expect(renderData.lots[0].lot_number).toBe("1411");
+    expect(getCrDisclaimersForLot(renderData, renderData.lots[0], 0).customText).toBe("<p>Saved notes</p>");
+    expect(manifest.previewData.lots[0].lot_number).toBe("82");
+  });
+
   it.each(["root", "preview"] as const)("keeps an unnumbered second lot's index-keyed notes from %s data", async (scope) => {
     const lots = [{ title: "First" }, { title: "Second" }];
     const byLot = {

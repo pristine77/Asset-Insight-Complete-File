@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Alert, Linking, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { useAppTheme, type AppThemeColors } from '../../context/ThemeContext';
+import SalvagePhotoPages from './SalvagePhotoPages';
 import SalvageVehicleDetailsEditor from './SalvageVehicleDetailsEditor';
 import { salvageDisplayText } from '../../utils/salvageDisplayText';
 import {
@@ -12,7 +13,6 @@ import {
   type SalvageReference,
   type SalvageUsageUnit,
 } from '../../types/salvageAssessment';
-import { SALVAGE_IMAGE_LIMIT } from '../../services/reportUploadPolicy';
 
 // 'hr' is an hour-meter reading, for equipment such as tractors.
 const USAGE_UNITS = ['', 'km', 'mi', 'hr'];
@@ -524,8 +524,8 @@ export default function SalvageAssessmentEditor({
           </View>
         ) : null}
         <Text style={styles.muted}>
-          Saved results update after saving. Figures nobody entered are software estimates, marked in
-          the report. Calculations and source verification are performed by the backend.
+          Save to update the results. Review any figures marked as software estimates before
+          relying on them.
         </Text>
         {assessment.stale ? (
           <Text style={styles.warning}>
@@ -887,8 +887,8 @@ export default function SalvageAssessmentEditor({
 
       <Section title="Seller deductions and net recovery inputs" styles={styles}>
         <Text style={styles.muted}>
-          Seller-side costs only; do not substitute buyer fees. A cost left blank uses the
-          software&apos;s estimate, marked in the report; enter an amount (or 0) to replace it.
+          Enter seller costs only. Blank amounts use a software estimate when available.
+          Otherwise they remain unknown. Enter an amount, including 0, to override an estimate.
         </Text>
         {(['fees', 'transport', 'storage', 'disposal'] as const).map((key) => (
           <Section
@@ -961,7 +961,7 @@ export default function SalvageAssessmentEditor({
               <Section
                 title={`Evidence ${index + 1} linked photos (${row.photoIds.length})`}
                 styles={styles}>
-                {photos.slice(0, SALVAGE_IMAGE_LIMIT).map((_, photoIndex) => {
+                <SalvagePhotoPages photos={photos} label={`Evidence ${index + 1}`} renderPhoto={(_, photoIndex) => {
                   const id = `photo-${String(photoIndex + 1).padStart(3, '0')}`;
                   return (
                     <TouchableOpacity
@@ -983,7 +983,7 @@ export default function SalvageAssessmentEditor({
                       </Text>
                     </TouchableOpacity>
                   );
-                })}
+                }} />
               </Section>
             ) : null}
             <Button

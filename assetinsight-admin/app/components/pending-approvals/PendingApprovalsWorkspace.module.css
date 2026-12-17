@@ -123,7 +123,7 @@
 .columnHeader,
 .row {
   display: grid;
-  grid-template-columns: minmax(250px, 1.6fr) minmax(190px, 1fr) minmax(165px, 0.85fr) minmax(320px, auto);
+  grid-template-columns: minmax(200px, 1.6fr) minmax(155px, 1fr) minmax(145px, 0.85fr) minmax(305px, 1.55fr);
   gap: 18px;
   align-items: center;
 }
@@ -186,6 +186,10 @@
   font-size: 13px;
   line-height: 1.4;
   text-overflow: ellipsis;
+}
+
+.managers {
+  margin-top: 7px;
 }
 
 .badge {
@@ -327,6 +331,10 @@
     min-width: 0;
     padding: 8px;
     line-height: 1.25;
+  }
+
+  .reminder {
+    grid-column: 1 / -1;
   }
 
   .pagination {

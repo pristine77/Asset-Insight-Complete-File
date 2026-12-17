@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, Trash2, Upload, X } from "lucide-react";
-import { SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_MAX_IMAGES, type SalvageUnit } from "@/services/salvage";
+import { SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_MAX_IMAGES, salvagePhotoError, type SalvageUnit } from "@/services/salvage";
 import ImageAnnotatorModal, { type AnnotatorAction, type DamageLoop } from "./ImageAnnotatorModal";
+import SalvageThumbnail from "./SalvageThumbnail";
 import { FIELD_CLASS } from "../real-estate/Field";
 
 /*
@@ -40,33 +41,35 @@ const LONG_FIELDS: readonly (readonly [keyof SalvageUnit, string])[] = [
 
 function UnitPhotos({ draft, disabled, onChange, remaining }: { draft: SalvageUnitDraft; disabled: boolean; remaining: number; onChange: (next: SalvageUnitDraft) => void }) {
   const input = useRef<HTMLInputElement>(null);
-  const [previews, setPreviews] = useState<string[]>([]);
+  const [warning, setWarning] = useState<string>();
   const [marking, setMarking] = useState<number | null>(null);
-  useEffect(() => {
-    const urls = draft.images.map((file, index) => URL.createObjectURL(draft.edits[index]?.displayFile || file));
-    setPreviews(urls);
-    return () => urls.forEach((url) => URL.revokeObjectURL(url));
-  }, [draft.images, draft.edits]);
-  const room = Math.min(SALVAGE_MAX_IMAGES - draft.images.length, remaining);
   return (
     <div className="grid gap-2">
       <input ref={input} type="file" accept="image/*" multiple className="sr-only" aria-label={`Photos for ${draft.fields.unit_label || "this unit"}`}
         onChange={(event) => {
-          const files = Array.from(event.target.files || []).slice(0, Math.max(0, room));
+          const selected = Array.from(event.target.files || []);
           event.currentTarget.value = "";
+          if (disabled) return;
+          const files = selected.slice(0, remaining);
+          const invalid = salvagePhotoError(files);
+          setWarning(invalid || (files.length < selected.length
+            ? `This report allows ${SALVAGE_MAX_IMAGES} photos across all units. Extra files were not added.`
+            : undefined));
+          if (invalid) return;
           if (files.length) onChange({ ...draft, images: [...draft.images, ...files], edits: [...draft.edits, ...files.map(() => undefined)] });
         }} />
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="app-button app-button--secondary" disabled={disabled || room <= 0} onClick={() => input.current?.click()}>
+        <button type="button" className="app-button app-button--secondary" disabled={disabled || remaining <= 0} onClick={() => input.current?.click()}>
           <Upload className="size-4" aria-hidden /> Add photos
         </button>
         <span className="text-xs tabular-nums text-[var(--app-text-muted)]">{draft.images.length} photo{draft.images.length === 1 ? "" : "s"}</span>
       </div>
+      {warning ? <p role="alert" className="text-sm text-[var(--app-danger)]">{warning}</p> : null}
       {draft.images.length ? (
         <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-6">
-          {previews.map((src, index) => (
+          {draft.images.map((file, index) => (
             <div key={index} className="relative overflow-hidden rounded-lg border border-[var(--app-border)]">
-              <img src={src} alt={`Unit photo ${index + 1}`} className="h-20 w-full cursor-crosshair object-cover" onClick={() => !disabled && setMarking(index)} />
+              <SalvageThumbnail file={draft.edits[index]?.displayFile || file} alt={`Unit photo ${index + 1}`} className="h-20 w-full cursor-crosshair object-cover" onClick={() => !disabled && setMarking(index)} />
               {draft.edits[index]?.damageLoops.length ? (
                 <span className="absolute left-1 top-1 rounded-full bg-[#dc2626] px-1.5 py-0.5 text-[10px] font-semibold text-white">
                   {draft.edits[index]!.damageLoops.length} damage
@@ -110,12 +113,8 @@ function UnitPhotos({ draft, disabled, onChange, remaining }: { draft: SalvageUn
   );
 }
 
-export default function SalvageUnitsEditor({ units, onChange, disabled, unitOnePhotos = 0 }: {
-  units: SalvageUnitDraft[]; onChange: (units: SalvageUnitDraft[]) => void; disabled: boolean;
-  /** Unit 1's photos: all units share the report's 200 (owner, 2026-12-16). */
-  unitOnePhotos?: number;
-}) {
-  const photos = units.reduce((sum, unit) => sum + unit.images.length, 0);
+export default function SalvageUnitsEditor({ units, onChange, disabled, primaryPhotoCount }: { primaryPhotoCount: number; units: SalvageUnitDraft[]; onChange: (units: SalvageUnitDraft[]) => void; disabled: boolean }) {
+  const photos = primaryPhotoCount + units.reduce((sum, unit) => sum + unit.images.length, 0);
   const set = (index: number, next: SalvageUnitDraft) => onChange(units.map((unit, i) => (i === index ? next : unit)));
   const field = (index: number, key: keyof SalvageUnit, value: unknown) => set(index, { ...units[index], fields: { ...units[index].fields, [key]: value } });
   return (
@@ -146,7 +145,7 @@ export default function SalvageUnitsEditor({ units, onChange, disabled, unitOneP
           </div>
           <div className="mt-3 grid gap-2">
             <p className="text-[13px] font-semibold text-[var(--app-text)]">Photos</p>
-            <UnitPhotos draft={unit} disabled={disabled} remaining={SALVAGE_MAX_IMAGES - unitOnePhotos - photos} onChange={(next) => set(index, next)} />
+            <UnitPhotos draft={unit} disabled={disabled} remaining={SALVAGE_MAX_IMAGES - photos} onChange={(next) => set(index, next)} />
             <label className="mt-1 inline-flex items-center gap-2 text-sm text-[var(--app-text)]">
               <input type="checkbox" checked={unit.fields.research !== false} disabled={disabled || !unit.images.length}
                 onChange={(e) => field(index, "research", e.target.checked)} />
@@ -162,7 +161,7 @@ export default function SalvageUnitsEditor({ units, onChange, disabled, unitOneP
           <Plus className="size-4" aria-hidden /> Add another unit
         </button>
         <span className="text-xs text-[var(--app-text-muted)]">
-          {units.length ? `${units.length + 1} units in this report · ${unitOnePhotos + photos}/${SALVAGE_MAX_IMAGES} photos in all` : "One unit so far. Add a unit for each truck, trailer, bin or machine in this claim."}
+          {units.length ? `${units.length + 1} units in this report · ${photos}/${SALVAGE_MAX_IMAGES} photos across all units` : "One unit so far. Add a unit for each truck, trailer, bin or machine in this claim."}
         </span>
       </div>
     </div>

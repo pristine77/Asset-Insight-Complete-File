@@ -2,7 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { SALVAGE_MAX_IMAGES } from "@/services/salvage";
+import SalvageThumbnail from "./SalvageThumbnail";
+import { SALVAGE_MAX_IMAGES, salvagePhotoError } from "@/services/salvage";
 import {
   Camera,
   Check,
@@ -47,6 +48,7 @@ export default function SalvageCamera({
   const [isSimulatingFlash, setIsSimulatingFlash] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
+  const [selectionWarning, setSelectionWarning] = useState<string>();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -54,6 +56,7 @@ export default function SalvageCamera({
     if (!open) return;
     // Reset files for a fresh capture session
     setFiles([]);
+    setSelectionWarning(undefined);
     (async () => {
       try {
         setCameraError(null);
@@ -142,11 +145,12 @@ export default function SalvageCamera({
 
   function addManual(filesList: FileList | null) {
     if (!filesList) return;
-    const incoming = Array.from(filesList);
-    setFiles((prev) => {
-      const after = [...prev, ...incoming].slice(0, maxCount);
-      return after;
-    });
+    const incoming = Array.from(filesList).slice(0, maxCount - files.length);
+    const invalid = salvagePhotoError(incoming);
+    setSelectionWarning(invalid || (incoming.length < filesList.length
+      ? `Only ${maxCount} photos can be added in this session. Extra files were not added.`
+      : undefined));
+    if (!invalid) setFiles((prev) => [...prev, ...incoming].slice(0, maxCount));
   }
 
   async function capture() {
@@ -340,7 +344,7 @@ export default function SalvageCamera({
                 className="h-12 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-green-600 px-3 text-sm font-semibold text-white ring-1 ring-white/10 hover:bg-green-500 cursor-default"
                 aria-label="Next"
               >
-                <span className="text-xs">Ready</span>
+                <span className="text-xs">{files.length}/{maxCount}</span>
                 <ChevronRight className="h-5 w-5" />
               </button>
             </div>
@@ -349,6 +353,7 @@ export default function SalvageCamera({
               <button
                 type="button"
                 onClick={capture}
+                disabled={files.length >= maxCount}
                 className="h-11 inline-flex cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--app-panel)] from-blue-500 to-blue-600 px-3 text-sm font-semibold text-white shadow-sm"
                 title="Capture"
               >
@@ -357,6 +362,7 @@ export default function SalvageCamera({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
+                disabled={files.length >= maxCount}
                 className="h-11 inline-flex cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--app-panel)] border border-[var(--app-border)] px-3 text-sm font-semibold text-[var(--app-text)] shadow hover:bg-[var(--app-panel)]"
               >
                 <Upload className="h-5 w-5" /> Manual Upload
@@ -367,15 +373,15 @@ export default function SalvageCamera({
                 accept="image/*"
                 multiple
                 className="sr-only"
-                onChange={(e) => addManual(e.target.files)}
+                onChange={(e) => { addManual(e.target.files); e.currentTarget.value = ""; }}
               />
             </div>
           </div>
 
           {/* Error overlay */}
-          {cameraError && (
+          {(selectionWarning || cameraError) && (
             <div className="pointer-events-auto absolute left-2 right-2 top-14 z-30 rounded-lg border border-red-200 bg-red-50/95 p-2 text-xs text-red-700">
-              {cameraError}
+              {selectionWarning || cameraError}
             </div>
           )}
 
@@ -385,20 +391,12 @@ export default function SalvageCamera({
         {/* Preview bar */}
         <div className="border-t border-gray-800 bg-black/60 text-white/90 p-2">
           <div className="flex items-center gap-2 overflow-x-auto">
-            {files.map((f, i) => {
-              const url = URL.createObjectURL(f);
-              return (
+            {files.map((f, i) => (
                 <div
                   key={i}
-                  className="relative group rounded-lg overflow-hidden border border-white/10"
+                  className="relative group shrink-0 rounded-lg overflow-hidden border border-white/10"
                 >
-                  { }
-                  <img
-                    src={url}
-                    alt={f.name}
-                    className="h-16 w-16 object-cover"
-                    onLoad={() => URL.revokeObjectURL(url)}
-                  />
+                  <SalvageThumbnail file={f} alt={f.name} className="h-16 w-16 object-cover" />
                   <button
                     type="button"
                     onClick={() => removeAt(i)}
@@ -408,8 +406,7 @@ export default function SalvageCamera({
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
-              );
-            })}
+            ))}
             {files.length === 0 && (
               <div className="text-xs text-white/70">No images yet</div>
             )}

@@ -1,3 +1,4 @@
+import { SALVAGE_MAX_PHOTOS } from "../utils/salvagePhotoLimits.js";
 import { createHash, randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import SalvageReport from "../models/salvage.model.js";
@@ -16,7 +17,6 @@ import { normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides } fro
 import { normalizeSalvageReportContext, validateSalvageReportContext } from "./salvageReportEnrichment.js";
 import { normalizeSalvageDamageMarks, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
 import { softwareDrafts } from "./salvageSoftwareDrafts.js";
-import { SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 import { createSalvageUnitsFromClient, mergeSalvageUnitsFromClient, normalizeSalvageAppraisalField, normalizeStoredSalvageUnits,
   SalvageAppraisalFieldError, SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_SIGNATURE_FIELD, SALVAGE_UNIT_APPRAISAL_FIELDS,
   salvageSignatureDataUrl } from "./salvageAppraisalFields.js";
@@ -233,10 +233,9 @@ export async function dispatchSalvage(reportId: string, token?: string) {
   // Acceptance is the persisted outbox, not this best-effort dispatch. Workers recover it after restart.
   try { await ensureReportJobOutbox("salvage", reportId, token); } catch { console.warn("Salvage job dispatch deferred to durable outbox sweep", reportId); }
 }
-export async function acceptSalvageReport(userId: string, raw: any, images: Express.Multer.File[], unitImages: Express.Multer.File[] = [],
-  // An Incoming Salvage Appraisal's work item (owner 2026-12-03), checked by the caller.
-  options: { auctioneerWorkItem?: string } = {}): Promise<{ report: any; reused: boolean }> {
-  if (images.length > SALVAGE_MAX_PHOTOS) throw new SalvageWorkflowError(400, `Salvage reports support at most ${SALVAGE_MAX_PHOTOS} photos.`);
+/** Validate the same ordered unit manifest before issuing upload targets and on acceptance. */
+export function prepareSalvageSubmission(userId: string, raw: any, imageCount: number, unitCount: number) {
+  if (imageCount + unitCount > SALVAGE_MAX_PHOTOS) throw new SalvageWorkflowError(400, `Salvage reports support at most ${SALVAGE_MAX_PHOTOS} photos across all units.`);
   // Units 2 onward (owner, 2026-11-01): their photos follow in unit order; each
   // unit says how many are its own. Photos and research stay server-owned.
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -244,12 +243,10 @@ export async function acceptSalvageReport(userId: string, raw: any, images: Expr
     if (!raw.additional_units.length) delete raw.additional_units;
   }
   const unitPhotoCount = (raw?.additional_units || []).reduce((sum: number, unit: any) => sum + unit.photo_count, 0);
-  if (unitPhotoCount !== unitImages.length) throw new SalvageWorkflowError(400, "The photos uploaded for units 2 onward do not match the units' photo counts.");
-  // One limit for the whole report, shared by all its units (owner, 2026-12-16).
-  if (images.length + unitImages.length > SALVAGE_MAX_PHOTOS) throw new SalvageWorkflowError(400, `Salvage reports support at most ${SALVAGE_MAX_PHOTOS} photos across all units.`);
+  if (unitPhotoCount !== unitCount) throw new SalvageWorkflowError(400, "The photos uploaded for units 2 onward do not match the units' photo counts.");
   const details = editableSalvageData(raw);
   if (details.damage_marks) {
-    details.damage_marks = checkedDamageMarks(details.damage_marks, images.length);
+    details.damage_marks = checkedDamageMarks(details.damage_marks, imageCount);
     // No marks at all is the same submission as before marks existed (same fingerprint).
     if (!details.damage_marks.length) delete details.damage_marks;
   }
@@ -259,12 +256,23 @@ export async function acceptSalvageReport(userId: string, raw: any, images: Expr
   const legacyProgressId = raw.progress_id || raw.progressId || raw.job_id;
   if (legacyProgressId !== undefined && (typeof legacyProgressId !== "string" || legacyProgressId.length > 200)) throw new SalvageWorkflowError(400, "Invalid progress ID.");
   const id = createHash("sha256").update(`salvage:${userId}:${clientId}`).digest("hex").slice(0, 24);
+  return { id, details, clientId, legacyProgressId };
+}
+
+export async function acceptSalvageReport(userId: string, raw: any, images: Express.Multer.File[], unitImages: Express.Multer.File[] = [],
+  // An Incoming Salvage Appraisal's work item (owner 2026-12-03), checked by the caller.
+  options: { auctioneerWorkItem?: string;
+    /** Only the server's verified upload session may supply these addresses. */
+    direct?: { sessionId: string; images: string[]; unitImages: string[] } } = {}): Promise<{ report: any; reused: boolean }> {
+  const { direct } = options;
+  const { id, details, clientId, legacyProgressId } = prepareSalvageSubmission(userId, raw,
+    direct ? direct.images.length : images.length, direct ? direct.unitImages.length : unitImages.length);
   const contentHashes = [];
   for (const file of images) contentHashes.push(createHash("sha256").update(await readMulterFileBuffer(file)).digest("hex"));
   const unitHashes = [];
   for (const file of unitImages) unitHashes.push(createHash("sha256").update(await readMulterFileBuffer(file)).digest("hex"));
   // Reports without extra units keep the same fingerprint as before units existed.
-  const fingerprint = createHash("sha256").update(JSON.stringify(unitHashes.length ? { details, images: contentHashes, unitImages: unitHashes } : { details, images: contentHashes })).digest("hex");
+  const fingerprint = direct ? `r2:${direct.sessionId}` : createHash("sha256").update(JSON.stringify(unitHashes.length ? { details, images: contentHashes, unitImages: unitHashes } : { details, images: contentHashes })).digest("hex");
   const existing: any = await SalvageReport.findById(id).select("+submission_fingerprint").lean();
   const matchesSubmission = (report: any) => report?.submission_fingerprint === fingerprint &&
     String(report.auctioneerWorkItem || "") === (options.auctioneerWorkItem || "");
@@ -273,13 +281,22 @@ export async function acceptSalvageReport(userId: string, raw: any, images: Expr
     await dispatchSalvage(id);
     return { report: existing, reused: true };
   }
+  // R2 PUTs are create-only. Keep these originals in place instead of downloading
+  // and re-uploading them in the worker. Unit counts have already been checked.
+  if (direct && details.additional_units) {
+    let offset = 0;
+    for (const unit of details.additional_units) {
+      unit.imageUrls = direct.unitImages.slice(offset, offset + unit.photo_count);
+      offset += unit.photo_count;
+    }
+  }
   const jobId = `salvage-${id}-${randomUUID()}`;
   const report = new SalvageReport({ ...details, _id: id, user: userId, workflow_version: 1, status: "processing", revision: 0,
     source_files: serializeMulterFiles(images), submission_fingerprint: fingerprint, client_submission_id: clientId,
     ...(unitImages.length ? { unit_source_files: salvageUnitSourceFiles(details.additional_units || [], unitImages) } : {}),
     ...(options.auctioneerWorkItem ? { auctioneerWorkItem: options.auctioneerWorkItem } : {}),
     legacy_progress_id: legacyProgressId,
-    imageUrls: [], job_id: jobId, job_status: "queued", generation_kind: "preview", queued_at: new Date(),
+    imageUrls: direct?.images || [], job_id: jobId, job_status: "queued", generation_kind: "preview", queued_at: new Date(),
     report_job_outbox: outbox(id, jobId, "preview", 0) });
   try { await report.save(); } catch (error: any) {
     if (error?.code === 11000) {

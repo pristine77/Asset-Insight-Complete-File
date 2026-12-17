@@ -154,3 +154,15 @@ describe("Full report at a stated confidence", () => {
       .toContain("médiane des prix de vente de 1 comparable admissible");
   });
 });
+
+it("does not describe manual values as verified sales when no comparables qualified", () => {
+  const recorded = (amount: number) => ({ description: "Documented", amount, referenceIds: [], appraiserReason: "Appraiser documented in file." });
+  const report = build({ overrides: { preLoss: recorded(5200), asIs: recorded(1200) },
+    repairItems: [{ description: "Hood", unitPrice: 200, quantity: 1, appraiserReason: "Quoted by supplier." }], labourItems: [],
+    sellerCosts: { fees: recorded(50), transport: recorded(10), storage: recorded(0), disposal: recorded(0) } });
+  expect(report.valuations.asIs.status).toBe("appraiser_override");
+  expect(report.confidence?.level).toBe("Low");
+  expect(report.confidence?.reasons).toContain("The pre-loss value was entered by the appraiser.");
+  expect(report.confidence?.reasons.join(" ")).not.toContain("three or more verified sales");
+  expect(localizedSalvageSystemMessage(report.confidence!.reasons[0], "fr")).toContain("évaluateur");
+});

@@ -5,6 +5,7 @@
  * or unsupported files are rejected before provider calls.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import ExcelJS from "exceljs";
 import type {
   ISpecSheetCategory,
@@ -566,7 +567,7 @@ Rules:
         };
 
   const response = await openai.responses.create({
-    model: process.env.SPEC_SHEET_EXTRACTION_MODEL || "gpt-4.1-mini",
+    model: OPENAI_MODEL,
     input: [
       {
         role: "user",

@@ -38,6 +38,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 import AssetReport from "../models/asset.model.js";
+import { randomUUID } from "node:crypto";
 import AuctioneerWorkItem from "../models/auctioneerWorkItem.model.js";
 import LotListing from "../models/lotListing.model.js";
 import YoutubeVideo from "../models/youtubeVideo.model.js";
@@ -50,7 +51,7 @@ import { YOUTUBE_RELEASE_FIELDS, type YoutubeReportType } from "./youtubeVideoPo
 /** Videos looked at per sweep. */
 const BATCH = 25;
 /** How long one worker holds a video while it sends; another worker skips it meanwhile. */
-const LEASE_MS = 2 * 60_000;
+const LEASE_MS = 5 * 60_000;
 /** A delivery being sent right now: look again after this. */
 const WAIT_WHILE_SENDING_MS = 5 * 60_000;
 /** A delivery that may still send more lots (failed, awaiting reconciliation): look again after this. */
@@ -88,7 +89,7 @@ function auctioneerLotId(kind: string, checkpoint: any, lot: any): string {
   return "";
 }
 
-async function deliverLateVideo(receipt: any): Promise<Outcome> {
+async function deliverLateVideo(receipt: any, signal?: AbortSignal): Promise<Outcome> {
   const reportType = receipt.reportType as YoutubeReportType;
   const workItem: any = await AuctioneerWorkItem.findOne({ linkedReportId: receipt.reportId })
     .select("kind selectedReportType delivery.status delivery.manifest delivery.lots contract.contractNo")
@@ -98,6 +99,8 @@ async function deliverLateVideo(receipt: any): Promise<Outcome> {
   const status = clean(workItem.delivery.status);
   if (ACTIVE_DELIVERY.has(status)) return { lotsSent: 0, done: false, waitMs: WAIT_WHILE_SENDING_MS };
 
+  if (status !== "sent") return { lotsSent: 0, done: false, waitMs: WAIT_FOR_UNFINISHED_MS };
+
   const manifest = workItem.delivery.manifest as any;
   const frozenLots: any[] | null = Array.isArray(manifest?.previewData?.lots) ? manifest.previewData.lots : null;
   if (!frozenLots) return { lotsSent: 0, done: true };
@@ -105,7 +108,7 @@ async function deliverLateVideo(receipt: any): Promise<Outcome> {
   const url = auctioneerYoutubeUrl(receipt.url);
   if (!url) return { lotsSent: 0, done: true, error: "YouTube gave this video no usable link." };
   const reportModel: any = reportType === "asset" ? AssetReport : LotListing;
-  const report = await reportModel.findById(receipt.reportId).select(YOUTUBE_RELEASE_FIELDS).lean();
+  let report = await reportModel.findById(receipt.reportId).select(YOUTUBE_RELEASE_FIELDS).lean();
   if (!report) return { lotsSent: 0, done: true };
   // The same check the delivery makes before sending a frozen link; throws when
   // the video or its report is no longer authorized (retried, then left).
@@ -118,13 +121,31 @@ async function deliverLateVideo(receipt: any): Promise<Outcome> {
     const lot = frozenLots[index];
     const checkpoint = checkpoints[index];
     if (!checkpoint || checkpoint.status !== "sent" || checkpoint.videoUploadedAt || checkpoint.step === "returned") continue;
-    if (!lotVideoSources(lot).includes(receipt.sourceUrl)) continue;
+    // A lot only accepts one link. Competing receipts must not replace each other.
+    if (lotVideoSources(lot)[0] !== receipt.sourceUrl) continue;
     let frozen: string | null;
     try { frozen = frozenAuctioneerVideo(manifest, lot, index); } catch { continue; }
     // The lot names another video link; that one stays.
     if (frozen && frozen !== url) continue;
     const lotId = auctioneerLotId(workItem.kind, checkpoint, lot);
     if (!lotId) continue;
+    const path = `delivery.lots.${index}`;
+    const checkpointFilter = {
+      _id: workItem._id,
+      linkedReportId: receipt.reportId,
+      selectedReportType: reportType,
+      "delivery.status": "sent",
+      [`${path}.sourceKey`]: checkpoint.sourceKey,
+      [`${path}.status`]: "sent",
+      ...(checkpoint.createdLotId ? { [`${path}.createdLotId`]: lotId } : { [`${path}.sourceLotId`]: lotId }),
+      [`${path}.videoUploadedAt`]: { $exists: false },
+    };
+    if (signal?.aborted || !(await YoutubeVideo.updateOne(leaseFilter(receipt), {
+      $set: { auctioneerVideoLeaseUntil: new Date(Date.now() + LEASE_MS) },
+    })).matchedCount) return { lotsSent, done: false, waitMs: WAIT_WHILE_SENDING_MS };
+    if (!(await AuctioneerWorkItem.exists(checkpointFilter))) continue;
+    report = await reportModel.findById(receipt.reportId).select(YOUTUBE_RELEASE_FIELDS).lean();
+    await assertAuctioneerVideoReceipt(report, reportType, String(receipt._id), url);
     try {
       await setLotVideo(lotId, url);
     } catch (error) {
@@ -134,21 +155,26 @@ async function deliverLateVideo(receipt: any): Promise<Outcome> {
       });
       continue;
     }
-    const path = `delivery.lots.${index}`;
+    if (!(await YoutubeVideo.exists(leaseFilter(receipt)))) {
+      return { lotsSent, done: false, waitMs: WAIT_WHILE_SENDING_MS };
+    }
     const now = new Date();
-    await AuctioneerWorkItem.updateOne(
-      { _id: workItem._id, "delivery.status": { $nin: [...ACTIVE_DELIVERY] }, [`${path}.sourceKey`]: checkpoint.sourceKey, [`${path}.videoUploadedAt`]: { $exists: false } },
+    const saved = await AuctioneerWorkItem.updateOne(
+      checkpointFilter,
       { $set: { [`${path}.videoUploadedAt`]: now, [`${path}.videoSentLateAt`]: now } },
     );
+    if (!saved.matchedCount) return { lotsSent, done: false, waitMs: WAIT_WHILE_SENDING_MS };
     lotsSent += 1;
     console.info("[Auctioneer2LateVideo] lot video sent after the lot", {
       videoId: String(receipt._id), workItemId: String(workItem._id), contractNo: clean(workItem.contract?.contractNo), lotIndex: index, auctioneerLotId: lotId,
     });
   }
   if (failure) return { lotsSent, done: false, error: failure };
-  // A finished delivery sends no more lots; an idle unfinished one may.
-  if (status !== "sent") return { lotsSent, done: false, waitMs: WAIT_FOR_UNFINISHED_MS };
   return { lotsSent, done: true };
+}
+
+function leaseFilter(receipt: any) {
+  return { _id: receipt._id, auctioneerVideoLeaseToken: receipt.auctioneerVideoLeaseToken, auctioneerVideoLeaseUntil: { $gt: new Date() } };
 }
 
 async function recordOutcome(receipt: any, outcome: Outcome): Promise<void> {
@@ -156,33 +182,33 @@ async function recordOutcome(receipt: any, outcome: Outcome): Promise<void> {
   const lotsSent = (receipt.auctioneerVideoLotsSent || 0) + outcome.lotsSent;
   const base = { auctioneerVideoLotsSent: lotsSent };
   if (outcome.done) {
-    await YoutubeVideo.updateOne({ _id: receipt._id }, {
+    await YoutubeVideo.updateOne(leaseFilter(receipt), {
       $set: { ...base, auctioneerVideoCheckedAt: new Date(now), ...(outcome.error ? { auctioneerVideoError: outcome.error } : {}) },
-      $unset: { auctioneerVideoLeaseUntil: 1, auctioneerVideoNextAt: 1, ...(outcome.error ? {} : { auctioneerVideoError: 1 }) },
+      $unset: { auctioneerVideoLeaseToken: 1, auctioneerVideoLeaseUntil: 1, auctioneerVideoNextAt: 1, ...(outcome.error ? {} : { auctioneerVideoError: 1 }) },
     });
     return;
   }
   if (!outcome.error) {
-    await YoutubeVideo.updateOne({ _id: receipt._id }, {
+    await YoutubeVideo.updateOne(leaseFilter(receipt), {
       $set: { ...base, auctioneerVideoNextAt: new Date(now + (outcome.waitMs || WAIT_FOR_UNFINISHED_MS)) },
-      $unset: { auctioneerVideoLeaseUntil: 1 },
+      $unset: { auctioneerVideoLeaseToken: 1, auctioneerVideoLeaseUntil: 1 },
     });
     return;
   }
   const attempts = (receipt.auctioneerVideoAttempts || 0) + 1;
   if (attempts >= LATE_VIDEO_MAX_ATTEMPTS) {
     console.error("[Auctioneer2LateVideo] giving up on a lot video", { videoId: String(receipt._id), attempts, message: outcome.error });
-    await YoutubeVideo.updateOne({ _id: receipt._id }, {
+    await YoutubeVideo.updateOne(leaseFilter(receipt), {
       $set: { ...base, auctioneerVideoAttempts: attempts, auctioneerVideoError: outcome.error, auctioneerVideoCheckedAt: new Date(now) },
-      $unset: { auctioneerVideoLeaseUntil: 1, auctioneerVideoNextAt: 1 },
+      $unset: { auctioneerVideoLeaseToken: 1, auctioneerVideoLeaseUntil: 1, auctioneerVideoNextAt: 1 },
     });
     return;
   }
   // 5 min, 10, 20, 40 … at most 6 hours apart.
   const gap = Math.min(6 * 3_600_000, 5 * 60_000 * 2 ** (attempts - 1));
-  await YoutubeVideo.updateOne({ _id: receipt._id }, {
+  await YoutubeVideo.updateOne(leaseFilter(receipt), {
     $set: { ...base, auctioneerVideoAttempts: attempts, auctioneerVideoError: outcome.error, auctioneerVideoNextAt: new Date(now + gap) },
-    $unset: { auctioneerVideoLeaseUntil: 1 },
+    $unset: { auctioneerVideoLeaseToken: 1, auctioneerVideoLeaseUntil: 1 },
   });
 }
 
@@ -212,16 +238,21 @@ export async function sendLateAuctioneerVideos(signal?: AbortSignal): Promise<nu
     const receipt: any = await YoutubeVideo.findOneAndUpdate(
       {
         _id: candidate._id,
+        status: { $in: ["public", "unlisted"] },
+        providerAvailable: true,
         auctioneerVideoCheckedAt: { $exists: false },
-        $or: [{ auctioneerVideoLeaseUntil: { $exists: false } }, { auctioneerVideoLeaseUntil: { $lte: new Date() } }],
+        $and: [
+          { $or: [{ auctioneerVideoLeaseUntil: { $exists: false } }, { auctioneerVideoLeaseUntil: { $lte: new Date() } }] },
+          { $or: [{ auctioneerVideoNextAt: { $exists: false } }, { auctioneerVideoNextAt: { $lte: new Date() } }] },
+        ],
       },
-      { $set: { auctioneerVideoLeaseUntil: new Date(Date.now() + LEASE_MS) } },
+      { $set: { auctioneerVideoLeaseUntil: new Date(Date.now() + LEASE_MS), auctioneerVideoLeaseToken: randomUUID() } },
       { returnDocument: "after" },
     ).select("+sourceUrl").lean();
     if (!receipt) continue;
     let outcome: Outcome;
     try {
-      outcome = await deliverLateVideo(receipt);
+      outcome = await deliverLateVideo(receipt, signal);
     } catch (error) {
       outcome = { lotsSent: 0, done: false, error: safeMessage(error) };
     }

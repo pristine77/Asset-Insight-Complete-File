@@ -1,4 +1,5 @@
 import api from './api';
+import { SALVAGE_IMAGE_MAX_BYTES } from './reportUploadPolicy';
 import { Platform } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { loadNativeAuctionCamera } from '../components/camera/nativeAuctionCameraModule';
@@ -58,6 +59,7 @@ export type DirectUploadSessionResponse = {
   readyToComplete?: boolean;
   files: Array<{
     fileId: string;
+    uploaded?: boolean;
     key: string;
     uploadUrl: string;
     method: 'PUT';
@@ -78,6 +80,7 @@ export type ReportTransferHandoff = ((prepared: PreparedReportTransfer, operatio
   prepareFiles?: (files: DirectUploadFile[], operation: UploadOperation) => Promise<DirectUploadFile[]>;
 };
 
+type DirectUploadEndpoint = PreparedReportTransfer['endpoint'] | '/salvage';
 const DIRECT_UPLOAD_CONCURRENCY = 4;
 const DIRECT_UPLOAD_RETRIES = 2;
 const DIRECT_UPLOAD_SESSION_REFRESH_RETRIES = 1;
@@ -308,14 +311,14 @@ function buildManifest(files: DirectUploadFile[]) {
 
 async function createOrResumeUploadSession(
   operation: UploadOperation,
-  endpoint: '/asset' | '/lot-listing',
+  endpoint: DirectUploadEndpoint,
   details: Record<string, any>,
   manifest: ReturnType<typeof buildManifest>
 ) {
   const response = await cancellableUploadRequest(operation, (signal) => api.post<{ data: DirectUploadSessionResponse }>(
     `${endpoint}/upload-session`,
     { details, files: manifest },
-    { timeout: 60000, signal }
+    { timeout: endpoint === '/salvage' ? 120000 : 60000, signal }
   ));
   return response.data.data;
 }
@@ -346,7 +349,7 @@ async function acceptedReceiptFromStatus(
 
 async function completeUploadSessionWithRetry(
   operation: UploadOperation,
-  endpoint: '/asset' | '/lot-listing',
+  endpoint: DirectUploadEndpoint,
   sessionId: string,
   onRetry: (attempt: number, maxAttempts: number) => void
 ) {
@@ -375,7 +378,8 @@ async function completeUploadSessionWithRetry(
       // at the end, a failure for a report that was in fact accepted
       // (2026-10-02). A status read does not bind current field edits, so retain
       // the draft for explicit review using the historical-acceptance flag.
-      const receipt = await acceptedReceiptFromStatus(operation, endpoint, sessionId);
+      // Salvage confirms uncertain completion by replaying this same session.
+      const receipt = endpoint === '/salvage' ? null : await acceptedReceiptFromStatus(operation, endpoint, sessionId);
       if (receipt) {
         return { data: { ...receipt, reusedAcceptance: true } };
       }
@@ -546,13 +550,14 @@ async function resolveRuntimeFileSizes(
 }
 
 async function performReportUpload(args: {
-  endpoint: '/asset' | '/lot-listing';
   details: Record<string, any>;
   files: DirectUploadFile[];
   onProgress?: DirectUploadProgressCallback;
   operation?: UploadOperation;
-  handoff?: ReportTransferHandoff;
-}): Promise<{ jobId: string; reportId?: string; message: string; phase?: string; status?: string; alreadyQueued?: boolean; backgroundStaged?: boolean }> {
+} & (
+  | { endpoint: PreparedReportTransfer['endpoint']; handoff?: ReportTransferHandoff }
+  | { endpoint: '/salvage'; handoff?: never }
+)): Promise<{ jobId: string; reportId?: string; message: string; phase?: string; status?: string; alreadyQueued?: boolean; backgroundStaged?: boolean }> {
   const operation = args.operation || createUploadOperation();
   operation.assertActive();
   // Freeze the JSON request, including nested lot settings, before callbacks or
@@ -612,6 +617,10 @@ async function performReportUpload(args: {
     });
   });
   operation.assertActive();
+  if (args.endpoint === '/salvage') {
+    const oversized = runtimeFileSizes.findIndex((size) => !Number.isSafeInteger(size) || size > SALVAGE_IMAGE_MAX_BYTES);
+    if (oversized >= 0) throw new Error(`Photo ${oversized + 1} must be at most 25 MiB. Replace this photo before submitting.`);
+  }
   const manifest = buildManifest(files);
   const totalBytes = runtimeFileSizes.reduce((sum, size) => sum + Math.max(1, size), 0) || 1;
   const expectedBytes = [...runtimeFileSizes];
@@ -675,7 +684,7 @@ async function performReportUpload(args: {
     totalBytes,
   });
   let session = await createOrResumeUploadSession(operation, args.endpoint, details, manifest);
-  if (session.alreadyQueued) {
+  const acceptedSession = (session: DirectUploadSessionResponse) => {
     assertReportUploadAccepted(session);
     emitProgress(100, {
       stage: 'complete',
@@ -693,7 +702,8 @@ async function performReportUpload(args: {
       phase: session.processed || session.status === "processed" ? "done" : "processing",
       status: session.status || "processing",
     };
-  }
+  };
+  if (session.alreadyQueued) return acceptedSession(session);
   if (args.handoff) {
     operation.assertActive();
     await args.handoff({ endpoint: args.endpoint, details, session,
@@ -703,9 +713,11 @@ async function performReportUpload(args: {
     // close the editor but must retain the draft and every original.
     return { jobId: session.jobId, message: 'Upload saved on this device and scheduled.', backgroundStaged: true };
   }
-  let uploadById = new Map(session.files.map((file) => [file.fileId, file]));
-
+  if (args.endpoint === '/salvage' && !/^[a-zA-Z0-9_-][a-zA-Z0-9_.:-]{0,159}$/.test(session.sessionId || '')) {
+    throw new Error('The Salvage upload could not be started. Please retry.');
+  }
   if (!session.readyToComplete) {
+    let uploadById = new Map(session.files.map((file) => [file.fileId, file]));
     emitProgress(8, {
       stage: 'uploading',
       message: `Uploading 0 of ${totalFiles} files...`,
@@ -719,6 +731,9 @@ async function performReportUpload(args: {
       const failures: Array<{ index: number; error: unknown }> = [];
       await mapWithConcurrency(pendingIndexes, DIRECT_UPLOAD_CONCURRENCY, async (index) => {
         operation.assertActive();
+        // Stop scheduling new Salvage transfers on a failed connection. Refresh
+        // only the remaining targets, including files with a lost PUT response.
+        if (args.endpoint === '/salvage' && failures.length) return;
         const file = files[index];
         const descriptor = manifest[index];
         const target = uploadById.get(descriptor.fileId);
@@ -726,9 +741,14 @@ async function performReportUpload(args: {
         try {
           // A lost response may have left the object safely in storage. On an
           // explicit resumed session, verify before sending those bytes again.
-          if (session.resumed && refreshAttempt === 0 && await verifyUploadSessionFile(operation, args.endpoint, session.sessionId, descriptor.fileId)) {
+          if (args.endpoint === '/salvage'
+            ? target.uploaded === true
+            : session.resumed && refreshAttempt === 0 && await verifyUploadSessionFile(operation, args.endpoint, session.sessionId, descriptor.fileId)) {
             markFileComplete(index, file.name);
             return;
+          }
+          if (args.endpoint === '/salvage' && !/^https:\/\//i.test(target.uploadUrl)) {
+            throw new Error('Invalid photo upload target.');
           }
           if (refreshAttempt > 0) announceRetry(file.name, `Sending ${file.name || 'a file'} again...`);
           await uploadOneWithRetry(
@@ -746,12 +766,22 @@ async function performReportUpload(args: {
           // Stop a stalled attempt promptly instead of applying this timeout to
           // every remaining photo. Explicit resume reconciles the same session.
           if (isUploadStalled(error)) throw normalizeUploadError(error, `Upload stopped for ${file.name}`);
+          // A signed conditional PUT may find a previous attempt's object. Only
+          // server completion can verify that object and issue a report receipt.
+          if (args.endpoint === '/salvage' && (error as R2UploadError)?.status === 412 && target.headers?.['If-None-Match'] === '*') {
+            markFileComplete(index, file.name);
+            return;
+          }
           failures.push({ index, error });
         }
       });
 
       if (!failures.length) break;
       if (refreshAttempt >= DIRECT_UPLOAD_SESSION_REFRESH_RETRIES) {
+        // This route never proxies any photo bytes through the report API.
+        if (args.endpoint === '/salvage') {
+          throw new Error('A photo could not reach storage. Check your connection and retry this upload.');
+        }
         // Direct R2 uploads can be blocked by a device VPN, carrier, or R2
         // network policy. Fall back per file through the authenticated API,
         // retaining this exact session and manifest.
@@ -845,9 +875,18 @@ async function performReportUpload(args: {
       // Reusing the same manifest and client submission id returns the same
       // session with fresh signed targets. Completed files are left untouched.
       operation.assertActive();
+      const previousSessionId = session.sessionId;
       session = await createOrResumeUploadSession(operation, args.endpoint, details, manifest);
+      if (args.endpoint === '/salvage') {
+        if (session.alreadyQueued) return acceptedSession(session);
+        if (session.sessionId !== previousSessionId) throw new Error('This upload changed. Retry the same report.');
+        if (session.readyToComplete) break;
+      }
       uploadById = new Map(session.files.map((file) => [file.fileId, file]));
-      pendingIndexes.splice(0, pendingIndexes.length, ...failures.map((failure) => failure.index));
+      const retryIndexes = args.endpoint === '/salvage'
+        ? pendingIndexes.filter(index => !completedIndexes.has(index))
+        : failures.map((failure) => failure.index);
+      pendingIndexes.splice(0, pendingIndexes.length, ...retryIndexes);
     }
   }
 

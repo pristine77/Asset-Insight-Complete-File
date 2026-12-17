@@ -5,6 +5,7 @@
  * Returning per-region diagnostics allows useful leads to survive partial failures.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import { getPositiveIntEnv, mapWithConcurrency } from "../utils/concurrency.js";
 
 export const CANADA_PROVINCES = [
@@ -350,7 +351,7 @@ Set confidence from 0 to 1 based on fit and source quality.
 Use these CRM specializations only: industrial_construction, farm_equipment_sales, others.`;
 
   const response = await openai.responses.create({
-    model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+    model: OPENAI_MODEL,
     tools: [
       {
         type: "web_search",

@@ -2,13 +2,16 @@ import React, { useState } from 'react';
 import { Alert } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import LotManager from './LotManager';
+import { ImageEditService } from '../../services/imageEditService';
 import type { MixedLot } from '../camera/types';
 
-jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
+jest.mock('@expo/vector-icons', () => ({
+  Feather: ({ name }: { name: string }) => require('react').createElement(require('react-native').Text, null, `icon:${name}`),
+}));
 jest.mock('expo-image-picker', () => ({}));
 jest.mock('expo-file-system/legacy', () => ({}));
 jest.mock('./LotImageEditor', () => ({ __esModule: true, default: () => null }));
-jest.mock('../../services/imageEditService', () => ({ ImageEditService: {} }));
+jest.mock('../../services/imageEditService', () => ({ ImageEditService: { deleteEditedImage: jest.fn() } }));
 jest.mock('./CameraCapture', () => ({}));
 
 // Owner 2026-12-10: a draft opened from a backup cut short marks each photo that never reached the cloud.
@@ -55,4 +58,16 @@ it('shows and removes only the selected missing report-only photo or video', asy
   await act(async () => removeVideo?.());
   expect(screen.queryByText('clip.mp4')).toBeNull();
   expect(screen.getByLabelText('Lot 42, photo 2 missing')).toBeTruthy();
+});
+
+it('retains the edited file on disk when a locked Incoming thumbnail is removed', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const setLots = jest.fn();
+  const lots = [{ ...initial[0], files: [{ ...kept, editedUri: 'file:///edited.jpg' }] }];
+  await render(<LotManager lots={lots} setLots={setLots} activeLotIdx={0} setActiveLotIdx={jest.fn()}
+    onOpenCamera={jest.fn()} onCreateLot={() => 0} startedUploadMediaLocked />);
+  await fireEvent.press(screen.getByText('icon:x'), { stopPropagation: jest.fn() });
+  expect(ImageEditService.deleteEditedImage).not.toHaveBeenCalled();
+  expect(setLots).not.toHaveBeenCalled();
+  expect(alert).toHaveBeenCalledWith('Upload already started', expect.any(String));
 });

@@ -70,3 +70,36 @@ describe('pickSavedIncomingDraft', () => {
     expect(pickSavedIncomingDraft([], setup, 'asset')).toBeUndefined();
   });
 });
+
+describe('matching the current Schedule A layout', () => {
+  const schedule = { ...setup, kind: 'scheduleA', lots: [{ sourceKey: 'a', lotId: 'a' }] } as AuctioneerWorkItemSetup;
+  const valid = draft('valid', 2, '2026-12-15T12:00:00Z');
+  valid.lots[0].id = 'auctioneer-work-1-1';
+  valid.lots[0].mode = 'single_lot';
+
+  it.each(['changed ID', 'changed mode', 'extra lot'])('skips a larger draft with this change: %s', (change) => {
+    const stale = draft('stale', 12, '2026-12-16T12:00:00Z');
+    stale.lots[0].id = change === 'changed ID' ? 'other' : valid.lots[0].id;
+    stale.lots[0].mode = change === 'changed mode' ? 'per_item' : 'single_lot';
+    if (change === 'extra lot') stale.lots.push({ ...stale.lots[0], id: 'auctioneer-work-1-2' });
+    expect(pickSavedIncomingDraft([stale, valid], schedule, 'asset')).toBe('valid');
+    expect(() => pickSavedIncomingDraft([stale], schedule, 'asset')).toThrow(/Schedule A/);
+  });
+
+  it('does not hide an incompatible capture behind an empty matching form', () => {
+    const empty = { ...valid, lots: [{ ...valid.lots[0], mainImages: [] }] };
+    const stale = draft('stale', 12, '2026-12-16T12:00:00Z');
+    expect(() => pickSavedIncomingDraft([stale, empty], schedule, 'asset')).toThrow(/Schedule A/);
+  });
+
+  it('preserves a paused 78-lot capture over empty reopens', () => {
+    const capture = draft('paused', 0, '2026-12-15T12:00:00Z', { submissionState: 'paused' });
+    capture.lots = Array.from({ length: 78 }, (_, i) => ({
+      ...capture.lots[0], id: 'lot-' + i,
+      mainImages: Array.from({ length: i < 36 ? 17 : 16 }, (_, j) => 'photo-' + i + '-' + j),
+    }));
+    const empty = draft('empty', 0, '2026-12-16T12:00:00Z');
+    expect(pickSavedIncomingDraft([empty, capture], setup, 'asset')).toBe('paused');
+    expect(capture.lots.flatMap(lot => lot.mainImages)).toHaveLength(1284);
+  });
+});

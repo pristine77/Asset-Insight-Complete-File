@@ -27,14 +27,18 @@ describe("Salvage unit payload", () => {
 });
 
 describe("Salvage service units upload", () => {
-  beforeEach(() => { vi.mocked(API.post).mockReset(); vi.mocked(API.post).mockResolvedValue({ data: { reportId: "r1", message: "ok" } }); });
+  beforeEach(() => {
+    vi.mocked(API.post).mockReset().mockResolvedValueOnce({ data: { data: { sessionId: "sid", readyToComplete: true, files: [] } } })
+      .mockResolvedValueOnce({ data: { reportId: "r1", jobId: "j1", phase: "processing", message: "ok" } });
+  });
   it("sends each unit's photos after unit 1's, with each unit's photo count", async () => {
     const details = { file_number: "F", additional_units: [{ unit_label: "Lead" }, { unit_label: "Bin 4" }] } as SalvageDetails;
     await SalvageService.create(details, [photo("u1")], undefined, [[photo("lead-1"), photo("lead-2")], []]);
-    const body = vi.mocked(API.post).mock.calls[0][1] as FormData;
-    expect(JSON.parse(String(body.get("details"))).additional_units).toEqual([{ unit_label: "Lead", photo_count: 2 }, { unit_label: "Bin 4", photo_count: 0 }]);
-    expect(body.getAll("images").map((file) => (file as File).name)).toEqual(["u1.jpg"]);
-    expect(body.getAll("unit_images").map((file) => (file as File).name)).toEqual(["lead-1.jpg", "lead-2.jpg"]);
+    const body = vi.mocked(API.post).mock.calls[0][1] as { details: SalvageDetails; files: { fieldname: string; name: string }[] };
+    expect(body.details.additional_units).toEqual([{ unit_label: "Lead", photo_count: 2 }, { unit_label: "Bin 4", photo_count: 0 }]);
+    expect(body.files.map(({ fieldname, name }) => [fieldname, name])).toEqual([
+      ["images", "u1.jpg"], ["unit_images", "lead-1.jpg"], ["unit_images", "lead-2.jpg"],
+    ]);
   });
 });
 

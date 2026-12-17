@@ -13,11 +13,12 @@ vi.mock("../src/service/salvageVinDecode.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/service/salvageVinDecode.js")>(), decodeSalvageVin: mocks.vin,
 }));
 import { runEnterpriseSalvageAssessment, verifySalvageCandidate } from "../src/service/salvageResearchPipeline.js";
-import { clearSalvageModelAccessCache, ensureSalvageModelAccess, newSalvageResearchCheckpoint, SalvageModelAccessError, SalvageResearchLimitError, salvageModel, SalvageResearchExecution, salvageCallLimit, salvageDeadlineMs } from "../src/service/salvageResearchExecution.js";
+import { clearSalvageModelAccessCache, ensureSalvageModelAccess, newSalvageResearchCheckpoint, SalvageModelAccessError, salvageModel, SalvageResearchLimitError, SalvageResearchExecution } from "../src/service/salvageResearchExecution.js";
+import { validateSalvageAssessment, refreshSalvageAssessment } from "../src/service/salvageAssessment.js";
 import { salvagePhotoBatches } from "../src/service/salvageImagePreparation.js";
 
 const response = (data: any, extra = {}) => ({ id: "resp-fixture", status: "completed", output_text: JSON.stringify(data),
-  usage: { input_tokens: 1000, output_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 50 } }, output: [], ...extra });
+  output: [], ...extra });
 const subject = { year: 2011, make: "Chevrolet", model: "Equinox", odometer: 150000, odometerUnit: "km", province: "ON", market: "Ottawa", effectiveDate: "2026-09-08" };
 const request = { input: "Fixture only", max_output_tokens: 100, text: { format: { type: "json_schema" as const, name: "fixture", schema: { type: "object" }, strict: true } } };
 
@@ -49,17 +50,25 @@ describe("Salvage execution and recovery", () => {
     await expect(execution.json("stage", request)).rejects.toThrow(SalvageModelAccessError);
     expect(mocks.create).not.toHaveBeenCalled();
     expect(execution.checkpoint.calls).toHaveLength(0);
-    await ensureSalvageModelAccess("gpt-6-astra");
-    await ensureSalvageModelAccess("gpt-6-astra");
+    await ensureSalvageModelAccess("gpt-6.1-terra");
+    await ensureSalvageModelAccess("gpt-6.1-terra");
     expect(mocks.retrieve).toHaveBeenCalledTimes(2);
   });
-  it("keeps the Salvage-specific model and refuses unsupported overrides", () => {
+  it("uses Terra for both Salvage analysis and search and refuses unsupported overrides", () => {
     vi.stubEnv("OPENAI_PRIMARY_MODEL", "gpt-5.6-terra");
-    expect(salvageModel()).toBe("gpt-6-astra");
-    vi.stubEnv("OPENAI_SALVAGE_SEARCH_MODEL", "unsupported");
+    expect(salvageModel()).toBe("gpt-6.1-terra");
+    expect(salvageModel(true)).toBe("gpt-6.1-terra");
+    vi.stubEnv("OPENAI_SALVAGE_MODEL", "gpt-6-astra");
+    expect(() => salvageModel()).toThrow(SalvageModelAccessError);
+    vi.stubEnv("OPENAI_SALVAGE_SEARCH_MODEL", "unknown-unsupported");
     expect(() => salvageModel(true)).toThrow(SalvageModelAccessError);
   });
-  it("retains search evidence without retaining response usage", async () => {
+  it("accepts a dated Terra snapshot but refuses a different variant in the access check", async () => {
+    mocks.retrieve.mockResolvedValueOnce({ id: "gpt-6.1-terra-healthcare" }).mockResolvedValueOnce({ id: "gpt-6.1-terra-2026-12-01" });
+    await expect(ensureSalvageModelAccess(salvageModel())).rejects.toThrow(SalvageModelAccessError);
+    await expect(ensureSalvageModelAccess(salvageModel())).resolves.toBeUndefined();
+  });
+  it("retains search evidence and execution state", async () => {
     mocks.create.mockResolvedValue(response({ ok: true }, { output: [
       { type: "web_search_call", action: { type: "search", sources: [{ url: "https://example.com/listing" }] } },
       { type: "web_search_call", action: { type: "open_page", url: "https://example.com/listing" } },
@@ -68,7 +77,7 @@ describe("Salvage execution and recovery", () => {
     const result = await new SalvageResearchExecution(checkpoint, vi.fn()).json("search", request, { search: true });
     expect(result).toEqual({ data: { ok: true }, consultedUrls: ["https://example.com/listing"], searchPerformed: true });
     expect(Object.keys(checkpoint.calls[0]!).sort()).toEqual(["consultedUrls", "id", "result", "searchPerformed", "stage", "status"]);
-    expect(Object.keys(checkpoint).sort()).toEqual(["calls", "deadlineAt", "inputHash", "runId", "schemaVersion", "stages", "startedAt", "warnings"]);
+    expect(Object.keys(checkpoint).sort()).toEqual(["calls", "deadlineAt", "inputHash", "photoBatchSize", "runId", "schemaVersion", "stages", "startedAt", "warnings"]);
   });
   it("does not infer a search from an unknown action", async () => {
     mocks.create.mockResolvedValue(response({ ok: true }, { output: [{ type: "web_search_call", action: { type: "future_action" } }] }));
@@ -82,7 +91,7 @@ describe("Salvage execution and recovery", () => {
     await new SalvageResearchExecution(structuredClone(checkpoint), vi.fn()).json("stage", request);
     expect(mocks.create).toHaveBeenCalledTimes(1);
     expect(mocks.create.mock.calls[0]![1]).toMatchObject({ maxRetries: 0 });
-    expect(mocks.create.mock.calls[0]![0]).toMatchObject({ model: "gpt-6-astra", store: false });
+    expect(mocks.create.mock.calls[0]![0]).toMatchObject({ model: "gpt-6.1-terra", store: false });
   });
   it("does not dispatch if intent persistence fails", async () => {
     const execution = new SalvageResearchExecution(newSalvageResearchCheckpoint("hash"), async () => { throw new Error("Lease lost"); });
@@ -104,14 +113,14 @@ describe("Salvage execution and recovery", () => {
     expect(checkpoint.calls[0]!.status).toBe("rejected");
     expect(mocks.create).toHaveBeenCalledTimes(1);
   });
-  it("does not replay malformed output but accepts a valid response without usage", async () => {
+  it("does not replay malformed output but accepts a valid response without replaying the failed one", async () => {
     const checkpoint = newSalvageResearchCheckpoint("hash");
     mocks.create.mockResolvedValue(response({}, { output_text: "invalid" }));
     const execution = new SalvageResearchExecution(checkpoint, vi.fn());
     await expect(execution.json("bad", request)).rejects.toThrow("invalid");
     await expect(execution.json("bad", request)).rejects.toThrow("will not be requested again");
     expect(mocks.create).toHaveBeenCalledTimes(1);
-    mocks.create.mockResolvedValue(response({ ok: true }, { usage: null }));
+    mocks.create.mockResolvedValue(response({ ok: true }));
     expect((await execution.json("valid", request)).data).toEqual({ ok: true });
   });
   it("bounds deadline, calls, text and image batch size before dispatch", async () => {
@@ -121,7 +130,7 @@ describe("Salvage execution and recovery", () => {
     await expect(execution.json("stage", request)).rejects.toThrow("deadline");
     checkpoint.deadlineAt = new Date(Date.now() + 60_000).toISOString();
     await expect(execution.json("large", { ...request, input: "x".repeat(180_001) })).rejects.toThrow("request size");
-    await expect(execution.json("photos", request, { imageCount: 11 })).rejects.toThrow("ten photos");
+    await expect(execution.json("photos", request, { imageCount: 11 })).rejects.toThrow("bounded image count");
     checkpoint.calls = Array.from({ length: 14 }, (_, i) => ({ id: String(i), stage: String(i), status: "rejected" }));
     await expect(execution.json("next", request)).rejects.toThrow("call limit");
     expect(mocks.create).not.toHaveBeenCalled();
@@ -166,20 +175,20 @@ describe("Enterprise Salvage orchestration", () => {
     expect(second.assessment.vehicleDetails.fields.find((f: any) => f.key === "model").evidence).toEqual(fields.find((f: any) => f.key === "model").evidence);
     expect(mocks.create.mock.calls.find(([p]) => p.text.format.name === "salvage_photo_observations")?.[0].input[0].content[0].text).toContain("Never infer year, engine");
   });
-  it.each([0, 1, 30, 31, 49, 50])("retains %i original photos and analyzes batches of at most ten", async (count) => {
+  it.each([0, 1, 30, 31, 49, 50, 51, 99, 100, 101, 200])("retains %i original photos and analyzes batches of at most 100", async (count) => {
     const urls = Array.from({ length: count }, (_, i) => `https://assetinsight.pro/salvage/photo-${i}.jpg`);
     const result = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls: urls, onCheckpoint: vi.fn() });
     expect(result.imageUrls).toEqual(urls);
     const assessment = result.assessment as any;
     expect(assessment.schemaVersion).toBe(2); expect(assessment.photoFindings).toHaveLength(count);
     expect(assessment.photoFindings.map((item: any) => item.photoId)).toEqual(urls.map((_, i) => `photo-${String(i + 1).padStart(3, "0")}`));
-    expect(mocks.prepare.mock.calls.every(([photos]) => photos.length <= 10)).toBe(true);
+    expect(mocks.prepare.mock.calls).toHaveLength(Math.ceil(count / 100));
+    expect(mocks.prepare.mock.calls.every(([photos]) => photos.length <= 100)).toBe(true);
     expect(mocks.prepare.mock.calls.flatMap(([photos]) => photos)).toEqual(urls);
     expect(assessment.research.analyzedPhotos).toBe(count);
   });
-  // The limit is 200 photos (owner, 2026-12-16; it was 50).
-  it("rejects 201 without uploading or calling AI", async () => {
-    await expect(runEnterpriseSalvageAssessment({ snapshot: {}, imageUrls: Array(201).fill("unused"), onCheckpoint: vi.fn() })).rejects.toThrow("at most 200");
+  it("rejects 501 without uploading or calling AI", async () => {
+    await expect(runEnterpriseSalvageAssessment({ snapshot: {}, imageUrls: Array(501).fill("unused"), onCheckpoint: vi.fn() })).rejects.toThrow("500");
     expect(mocks.create).not.toHaveBeenCalled(); expect(mocks.prepare).not.toHaveBeenCalled();
   });
   it("returns saved completed results without provider calls or changing manual identity", async () => {
@@ -292,10 +301,10 @@ describe("Enterprise Salvage orchestration", () => {
     expect((result.assessment as any).repairs.total).toBeNull();
   });
   it("identifies batch range and total without treating other batches as missing photos", async () => {
-    await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls: Array.from({ length: 11 }, (_, index) => `fixture-${index}`), onCheckpoint: vi.fn() });
+    await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls: Array.from({ length: 101 }, (_, index) => `fixture-${index}`), onCheckpoint: vi.fn() });
     const photos = mocks.create.mock.calls.filter(([params]) => params.text.format.name === "salvage_photo_observations");
-    expect(photos[0][0].input[0].content[0].text).toContain("photos 1–10 of 11 total");
-    expect(photos[1][0].input[0].content[0].text).toContain("photos 11–11 of 11 total");
+    expect(photos[0][0].input[0].content[0].text).toContain("photos 1–100 of 101 total");
+    expect(photos[1][0].input[0].content[0].text).toContain("photos 101–101 of 101 total");
     expect(photos[0][0].input[0].content[0].text).toContain("must not be described as missing");
     mocks.create.mock.calls.filter(([params]) => params.text.format.name === "salvage_market_candidates")
       .forEach(([params]) => expect(params.input).toContain("no Markdown, citation syntax, quotation wrappers"));
@@ -356,11 +365,11 @@ describe("Enterprise Salvage orchestration", () => {
     expect((result.assessment as any).research.status).toBe("partial");
     expect(mocks.create.mock.calls.some(([params]) => params.text.format.name === "salvage_quality_review")).toBe(false);
   });
-  it.each([0, 1, 2, 10, 11, 30, 31, 49, 50])("photo batching preserves all indexes at count %i", (count) => {
+  it.each([0, 1, 2, 10, 11, 30, 31, 49, 50, 51, 499, 500])("photo batching preserves all indexes at count %i", (count) => {
     const urls = Array.from({ length: count }, (_, i) => String(i));
     const batches = salvagePhotoBatches(urls);
     expect(batches.flatMap((batch) => batch.urls)).toEqual(urls);
-    expect(batches.every((batch) => batch.urls.length <= 10)).toBe(true);
+    expect(batches.every((batch) => batch.urls.length <= 100)).toBe(true);
   });
 });
 
@@ -405,29 +414,45 @@ describe("bounded marked-photo requests", () => {
     damageCrops: (options.damageMarks[index]?.regions || []).map((_: unknown, area: number) => Buffer.from(`${url}-crop-${area + 1}`)),
   })));
 
-  it("keeps unmarked stage boundaries and subdivides only marked groups without dropping photos or crops", async () => {
-    expect(salvagePhotoBatches([...urls, "last-photo"]).map((batch) => [batch.startIndex, batch.urls.length])).toEqual([[0, 10], [10, 1]]);
+  it("combines ten marked originals and their forty close-ups into one inspection", async () => {
+    expect(salvagePhotoBatches([...urls, "last-photo"]).map((batch) => [batch.startIndex, batch.urls.length])).toEqual([[0, 11]]);
     expect(salvagePhotoBatches([...urls, "last-photo"], marks).map((batch) => [batch.startIndex, batch.urls.length]))
-      .toEqual([[0, 2], [2, 2], [4, 2], [6, 2], [8, 2], [10, 1]]);
+      .toEqual([[0, 11]]);
     prepare();
     let checkpoint: any;
     const result: any = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls: urls, damageMarks: marks,
       onCheckpoint: async (saved) => { checkpoint = saved; } });
     const calls = photoRequests();
-    expect(calls).toHaveLength(5);
-    expect(calls.map((params) => params.input[0].content.filter((part: any) => part.type === "input_image").length)).toEqual([10, 10, 10, 10, 10]);
+    expect(calls).toHaveLength(1);
+    expect(calls.map((params) => params.input[0].content.filter((part: any) => part.type === "input_image").length)).toEqual([50]);
     const contents = calls.flatMap((params) => params.input[0].content);
     expect(contents.filter((part: any) => part.type === "input_text" && /marked damage area/.test(part.text))).toHaveLength(40);
     expect(contents.filter((part: any) => part.type === "input_text" && /^photo-\d{3}$/.test(part.text)).map((part: any) => part.text))
       .toEqual(urls.map((_, index) => `photo-${String(index + 1).padStart(3, "0")}`));
     expect(mocks.prepare.mock.calls.flatMap(([batch]) => batch)).toEqual(urls);
     expect(result.assessment.photoFindings).toHaveLength(10);
+    expect(result.aiExtractedDetails.photoFindings).toHaveLength(10);
     expect(result.assessment.photoFindings.every((photo: any) => photo.status === "analyzed")).toBe(true);
     expect(checkpoint.result).toBeDefined();
     expect(result.analysis_warning).not.toMatch(/call limit|bounded request/i);
   });
 
-  it("resumes an interruption after a completed marked stage without repeating any inspection request", async () => {
+  it("fits 500 originals with 2,000 damage crops into separate bounded calls", async () => {
+    const imageUrls = Array.from({ length: 500 }, (_, i) => "marked-" + i);
+    const damageMarks = imageUrls.map((_, photoIndex) => ({ ...marks[0], photoIndex }));
+    prepare();
+    let checkpoint: any;
+    const result: any = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls, damageMarks,
+      onCheckpoint: async (saved) => { checkpoint = saved; } });
+    const photos = photoRequests();
+    expect(photos).toHaveLength(25);
+    expect(photos.every(p => p.input[0].content.filter((part: any) => part.type === "input_image").length === 100)).toBe(true);
+    expect(mocks.prepare.mock.calls.flatMap(([batch]) => batch)).toEqual(imageUrls);
+    expect(result.assessment.research).toMatchObject({ status: "complete", analyzedPhotos: 500 });
+    expect(checkpoint.photoBatchSize).toBe(100);
+  }, 30_000);
+
+  it("resumes a legacy ten-input checkpoint without skipping photos or repeating marked stages", async () => {
     prepare();
     let checkpoint: any, interrupted = false;
     const options = { snapshot: { assessment_inputs: subject }, imageUrls: urls, damageMarks: marks,
@@ -437,7 +462,14 @@ describe("bounded marked-photo requests", () => {
           interrupted = true; throw new Error("Synthetic interruption after checkpoint persistence");
         }
       } };
-    await expect(runEnterpriseSalvageAssessment(options)).rejects.toThrow("Synthetic interruption");
+    // Capture the initial validated hash, then simulate a run saved by the ten-input planner.
+    let legacy: any;
+    await expect(runEnterpriseSalvageAssessment({ ...options, onCheckpoint: async saved => {
+      legacy = saved;
+      delete legacy.photoBatchSize;
+      throw new Error("legacy start");
+    } })).rejects.toThrow("legacy start");
+    await expect(runEnterpriseSalvageAssessment({ ...options, checkpoint: legacy })).rejects.toThrow("Synthetic interruption");
     const completed = structuredClone(checkpoint);
     const result: any = await runEnterpriseSalvageAssessment({ ...options, checkpoint: completed });
     expect(photoRequests()).toHaveLength(5);
@@ -533,8 +565,36 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(assessment.references.map((reference: any) => reference.id)).toContain(savedRef.id);
     expect(assessment.references.map((reference: any) => reference.id)).not.toContain(unused.id);
     expect(assessment.repairs.parts[0]).toMatchObject({ unitPrice: 450, total: 450 });
+    expect(assessment.repairs.labour[0].referenceIds).toEqual([savedRef.id]);
+    expect(assessment.references.filter((ref: any) => ref.kind === "photo")).toHaveLength(1);
     // Plus the labour line drafted from the photo in this run: 4 h at the estimated CAD 125.
     expect(assessment.repairs).toMatchObject({ partsTotal: 450, labourTotal: 500, status: "complete", total: 950 });
+  });
+
+  it("retains the original part evidence and links new labour to changed observations of the same photo", async () => {
+    withEstimates();
+    const options = { snapshot, imageUrls: ["a"], onCheckpoint: vi.fn() };
+    const first = await runEnterpriseSalvageAssessment(options);
+    const assessment = first.assessment as any;
+    const originalId = assessment.repairs.parts[0].referenceIds[0];
+    const original = mocks.create.getMockImplementation()!;
+    mocks.create.mockImplementation(async (params: any) => {
+      const value = await original(params);
+      if (params.text.format.name !== "salvage_photo_observations") return value;
+      const observations = JSON.parse(value.output_text);
+      observations.photos[0].observations = ["The front edge of the hood is buckled."];
+      return response(observations);
+    });
+    const rerun = await runEnterpriseSalvageAssessment({ ...options, snapshot: {
+      assessment, assessment_inputs: { ...assessment.inputs, labourItems: [] },
+    } });
+    const updated = rerun.assessment as any;
+    const newId = updated.repairs.labour[0].referenceIds[0];
+    expect(updated.repairs.parts[0].referenceIds).toEqual([originalId]);
+    expect(newId).not.toEqual(originalId);
+    expect(updated.references.find((ref: any) => ref.id === originalId).excerpt).toBe("Hood is buckled.");
+    expect(updated.references.find((ref: any) => ref.id === newId).excerpt).toBe("The front edge of the hood is buckled.");
+    expect(updated.repairs.total).toBe(950);
   });
 
   it("drafts the report text when the quality check returns nothing usable", async () => {
@@ -544,11 +604,35 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
       ? response({}, { status: "incomplete", output_text: "{\"summ" }) : original(params));
     const result = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...snapshot.assessment_inputs, model: "Avenger", year: 2009 } }, imageUrls: ["a"], onCheckpoint: vi.fn() });
     const assessment = result.assessment as any;
-    expect(mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_quality_review")![0].max_output_tokens).toBe(12000);
+    expect(mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_quality_review")![0].max_output_tokens).toBe(24_000);
     expect(mocks.create.mock.calls.some(([params]) => params.text.format.name === "salvage_report_drafts")).toBe(true);
     expect(assessment.limitations.map((item: any) => item.message)).toContain("The independent quality check did not return a usable answer; the appraiser should review the conclusions. No facts were invented.");
     expect(assessment.limitations.map((item: any) => item.message).join(" ")).not.toContain("quality-review response");
     expect(assessment.research.status).toBe("complete");
+  });
+
+  it("resumes after an incomplete quality check without repeating the check or losing the report drafts", async () => {
+    withEstimates();
+    const original = mocks.create.getMockImplementation()!;
+    mocks.create.mockImplementation(async (params: any) => {
+      if (params.text.format.name === "salvage_quality_review") return response({}, { status: "incomplete", output_text: "" });
+      if (params.text.format.name === "salvage_report_drafts") return response({ comments: "Hood damage observed.", repairNotes: "Confirm fit." });
+      return original(params);
+    });
+    let checkpoint: any;
+    const options = { snapshot, imageUrls: ["a"], onCheckpoint: async (saved: any) => {
+      if (!checkpoint && saved.calls.some((call: any) => call.stage === "quality-review" && call.failure === "invalid_structured_response")) {
+        checkpoint = saved;
+        throw new Error("Interrupted after saving the quality check");
+      }
+    } };
+    await expect(runEnterpriseSalvageAssessment(options)).rejects.toThrow("Interrupted after saving");
+    const result = await runEnterpriseSalvageAssessment({ ...options, checkpoint });
+    const calls = mocks.create.mock.calls.map(([params]) => params.text.format.name);
+    expect(calls.filter(name => name === "salvage_quality_review")).toHaveLength(1);
+    expect(calls.filter(name => name === "salvage_report_drafts")).toHaveLength(1);
+    expect(result.software_drafts).toMatchObject({ appraiser_comments: "Hood damage observed.", repair_notes: "Confirm fit." });
+    expect(result.analysis_warning).toContain("The independent quality check did not return a usable answer");
   });
 
   it("finishes the report when the estimate answer is unusable", async () => {
@@ -559,65 +643,220 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
   });
 });
 
-describe("200 photos, every one read by the AI (owner, 2026-12-16)", () => {
-  const ids = (count: number) => Array.from({ length: count }, (_, index) => `photo-${String(index + 1).padStart(3, "0")}`);
-  // Long notes per photo, so the later prompts would pass their size bound if every note went in.
-  const notes = (photoId: string) => Array.from({ length: 6 }, (_, index) => `${photoId} note ${index + 1}: ${"dented and scraped panel ".repeat(8)}`.trim());
-
-  it("gives each further group of ten one more call and 45 more seconds", () => {
-    expect([0, 1, 5, 6, 20].map(salvageCallLimit)).toEqual([14, 14, 14, 15, 29]);
-    expect(salvageDeadlineMs(5)).toBe(15 * 60_000);
-    expect(salvageDeadlineMs(20)).toBe(15 * 60_000 + 15 * 45_000);
-    const checkpoint = newSalvageResearchCheckpoint("hash", 20);
-    expect(Date.parse(checkpoint.deadlineAt) - Date.parse(checkpoint.startedAt)).toBe(15 * 60_000 + 15 * 45_000);
-  });
-
-  it("reads all 200 photos in 20 groups, four at a time, in photo order, within every prompt bound", async () => {
-    let inFlight = 0, mostAtOnce = 0;
+describe("Salvage search safeguards", () => {
+  it("redacts identifiers in search text and maps estimated prices to the original lines", async () => {
+    const vin = "1B3LC56B49N537773";
     const original = mocks.create.getMockImplementation()!;
     mocks.create.mockImplementation(async (params: any) => {
-      if (params.text.format.name !== "salvage_photo_observations") return original(params);
-      inFlight++; mostAtOnce = Math.max(mostAtOnce, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 2));
-      inFlight--;
-      const batch = params.input[0].content.filter((part: any) => part.type === "input_text" && /^photo-\d{3}$/.test(part.text)).map((part: any) => part.text);
-      return response({ photos: batch.map((photoId: string) => ({ photoId, caption: `Photo ${photoId}`, observations: notes(photoId), facts: [], uncertainties: [] })),
-        repairSuggestions: [{ description: `Repair panel seen in ${batch[0]}`, photoIds: [batch[0]], needsPart: true, quantity: 1, labourTask: "Repair panel", labourHours: 1 }] });
+      if (params.text.format.name === "salvage_photo_observations") return response({ photos: [
+        { photoId: "photo-001", observations: [`Dented hood ${vin} 555-111-2222`], facts: [], uncertainties: [] }
+      ], repairSuggestions: [] });
+      if (params.text.format.name === "salvage_software_estimates") {
+        const parts = JSON.parse(params.input).needed.parts;
+        expect(parts[0]).not.toEqual(parts[1]);
+        return response({ parts: [{ description: parts[1], unitPrice: 75, rationale: "Retail quote" }] });
+      }
+      return original(params);
     });
-    let checkpoint: any;
-    const urls = ids(200).map((id) => `https://photos.example.test/${id}.jpg`);
-    const result: any = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls: urls, onCheckpoint: async (saved) => { checkpoint = saved; } });
-    const requests = mocks.create.mock.calls.map(([params]) => params as any);
-    const photoRequests = requests.filter((params) => params.text.format.name === "salvage_photo_observations");
-    expect(photoRequests).toHaveLength(20);
-    expect(mostAtOnce).toBeGreaterThan(1);
-    expect(mostAtOnce).toBeLessThanOrEqual(4);
-    expect(photoRequests.flatMap((params) => params.input[0].content.filter((part: any) => part.type === "input_text" && /^photo-\d{3}$/.test(part.text)).map((part: any) => part.text)).sort()).toEqual(ids(200));
-    expect(checkpoint.calls.length).toBeLessThanOrEqual(salvageCallLimit(20));
-    expect(result.assessment.photoFindings.map((photo: any) => photo.photoId)).toEqual(ids(200));
-    expect(result.assessment.photoFindings.every((photo: any) => photo.status === "analyzed")).toBe(true);
-    expect(result.analysis_warning || "").not.toMatch(/call limit|bounded request|deadline/i);
-    // Repairs drafted in photo order, whatever order the groups finished in.
-    expect(result.assessment_inputs.repairItems.slice(0, 3).map((item: any) => item.description)).toEqual(["Repair panel seen in photo-001", "Repair panel seen in photo-011", "Repair panel seen in photo-021"]);
-    for (const name of ["salvage_quality_review", "salvage_report_drafts"]) {
-      const sent = requests.find((params) => params.text.format.name === name);
-      expect(sent, name).toBeDefined();
-      expect(Buffer.byteLength(String(sent.input))).toBeLessThan(180_000);
-    }
-    const drafts = JSON.parse(requests.find((params) => params.text.format.name === "salvage_report_drafts").input);
-    expect(drafts.photos[0]).toEqual({ photoId: "photo-001", observations: expect.any(Array) });
-    expect(drafts.photos.length).toBeGreaterThan(50);
+    const rows = [`Hood ${vin}`, "Hood test@example.org"].map(description => ({ description, quantity: 1 }));
+    const result = await runEnterpriseSalvageAssessment({ snapshot: { claim_number: "ZC-001",
+      insured_name: "Person (Test)", assessment_inputs: { ...subject, vin, repairItems: rows, labourItems: [{ description: "Fit hood Person (Test) ZC-001", hours: 1 }] } },
+      imageUrls: ["a"], onCheckpoint: vi.fn() });
+    const searches = mocks.create.mock.calls.filter(([params]) => params.tools?.length);
+    expect(searches).toHaveLength(4);
+    for (const value of [vin, "555-111-2222", "test@example.org", "ZC-001", "Person (Test)"]) expect(JSON.stringify(searches)).not.toContain(value);
+    const lines = (result.assessment as any).inputs.repairItems;
+    expect(lines[0]).toMatchObject({ description: rows[0].description, unitPrice: null });
+    expect(lines[1]).toMatchObject({ description: rows[1].description, unitPrice: 75, estimate: "software" });
   });
 
-  it("keeps a 50-photo report on the old allowance with the same notes as before", async () => {
-    let checkpoint: any;
-    await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: subject }, imageUrls: ids(50).map((id) => `https://photos.example.test/${id}.jpg`), onCheckpoint: async (saved) => { checkpoint = saved; } });
-    expect(Date.parse(checkpoint.deadlineAt) - Date.parse(checkpoint.startedAt)).toBe(15 * 60_000);
-    const sent = mocks.create.mock.calls.map(([params]) => params as any);
-    const drafts = JSON.parse(sent.find((params) => params.text.format.name === "salvage_report_drafts").input);
-    expect(drafts.photos).toEqual(ids(50).map((photoId) => ({ photoId, observations: ["Front bumper visible."] })));
-    const review = JSON.parse(sent.find((params) => params.text.format.name === "salvage_quality_review").input);
-    expect(review.findings).toHaveLength(50);
-    expect(review.findings[0]).toMatchObject({ photoId: "photo-001", status: "analyzed", facts: [], uncertainties: [] });
+  it("keeps the last review slot when estimates run and reuses completed optional work", async () => {
+    const checkpoint = newSalvageResearchCheckpoint("test");
+    const execution = new SalvageResearchExecution(checkpoint, vi.fn());
+    for (let i = 0; i < 11; i++) await execution.json(`step-${i}`, request);
+    await execution.json("software-estimates", request);
+    await execution.json("quality-review", request);
+    await execution.json("report-drafts", request);
+    await execution.json("software-estimates", request);
+    await expect(execution.json("one-more", request)).rejects.toThrow("call limit");
+    expect(mocks.create).toHaveBeenCalledTimes(14);
+  });
+});
+
+describe("large Salvage inspections", () => {
+  const urls = Array.from({ length: 500 }, (_, i) => `https://r2.example.invalid/salvage/000000000000000000000001/originals/${i + 1}-${"f".repeat(64)}.jpg`);
+  const ids = urls.map((_, i) => "photo-" + String(i + 1).padStart(3, "0"));
+  it("inspects 500 photos with Terra, resumes once, and uses the last photo in review, captions, estimates and VIN", async () => {
+    const normal = mocks.create.getMockImplementation()!;
+    const vin = "2CNALDEC1B6123456";
+    const clock = Date.now();
+    let inspected = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock + inspected * 5 * 60_000);
+    mocks.create.mockImplementation(async (params: any) => {
+      if (params.text.format.name !== "salvage_photo_observations") return normal(params);
+      inspected++;
+      const photoIds: string[] = params.input[0].content.filter((part: any) => /^photo-\d{3}$/.test(part.text)).map((part: any) => part.text);
+      return response({ photos: photoIds.map(photoId => ({
+        photoId, caption: "View " + photoId, uncertainties: [],
+        observations: [photoId + " damaged headlight", ("Éraflures on panel. " + vin + " ").repeat(16)],
+        facts: photoId === "photo-500" ? [{ field: "vin", value: vin, evidence: "VIN plate reads " + vin }] : [],
+      })), repairSuggestions: photoIds.includes("photo-500") ? [
+        { description: "Replace broken right headlight", photoIds: ["photo-500"], needsPart: true, quantity: 1, labourHours: 1, labourTask: "Replace lamp" }
+      ] : [] });
+    });
+    let checkpoint: any, interrupted = false;
+    const options = { imageUrls: urls, snapshot: { assessment_inputs: subject }, onCheckpoint: async (saved: any) => {
+      checkpoint = saved;
+      if (!interrupted && saved.calls.some((call: any) => call.stage === "photos-100" && call.status === "complete")) {
+        interrupted = true;
+        throw new Error("Simulated worker restart");
+      }
+    } };
+    await expect(runEnterpriseSalvageAssessment(options)).rejects.toThrow("Simulated worker restart");
+    const deadline = checkpoint.deadlineAt;
+    const result: any = await runEnterpriseSalvageAssessment({ ...options, checkpoint });
+    expect(checkpoint.deadlineAt).toBe(deadline);
+    expect(inspected).toBe(5);
+    expect(checkpoint.photoBatchSize).toBe(100);
+    expect(mocks.prepare.mock.calls.flatMap(([batch]) => batch)).toEqual(urls);
+    const requests = mocks.create.mock.calls.map(([p]) => p);
+    expect(requests.every(p => p.model === "gpt-6.1-terra" && p.reasoning.effort === "xhigh")).toBe(true);
+    const photos = requests.filter(p => p.text.format.name === "salvage_photo_observations");
+    expect(photos.flatMap(p => p.input[0].content.filter((part: any) => part.type === "input_text" && /^photo-/.test(part.text)).map((part: any) => part.text))).toEqual(ids);
+    expect(photos.every(p => p.input[0].content.filter((part: any) => part.type === "input_image").length === 100)).toBe(true);
+    for (const name of ["salvage_software_estimates", "salvage_quality_review", "salvage_report_drafts"]) {
+      const request = requests.find(p => p.text.format.name === name);
+      expect(request?.input, name).toContain("photo-500");
+      expect(request?.input, name).toContain("photo-001");
+      expect(request.input).not.toContain("data:image/");
+      expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThan(180_000);
+    }
+    for (const p of requests.filter(p => p.tools?.length)) expect(p.input).not.toContain(vin);
+    expect(result.imageUrls).toEqual(urls);
+    expect(result.assessment.research).toMatchObject({ status: "complete", uploadedPhotos: 500, analyzedPhotos: 500 });
+    expect(result.assessment.inputs.vin).toBe(vin);
+    expect(result.assessment.references.some((ref: any) => ref.kind === "photo" && ref.photoIds.includes("photo-500"))).toBe(true);
+    expect(result.assessment.photoFindings.map((p: any) => p.photoId)).toEqual(ids);
+    expect(result.software_drafts.photo_captions[499]).toBe("View photo-500");
+    expect(validateSalvageAssessment(result.assessment)).toEqual({ valid: true, errors: [] });
+    expect(refreshSalvageAssessment(result.assessment, result.assessment.inputs).photoFindings[499].photoId).toBe("photo-500");
+    expect(JSON.stringify(checkpoint)).not.toContain("data:image/");
+    expect(result.aiExtractedDetails.photoFindings).toBeUndefined();
+    // Measure the BSON shape of each path, including duplicate root/preview
+    // data and the completed recovery checkpoint, well below the document cap.
+    const { default: mongoose } = await import("mongoose");
+    const { normalizeSalvageReportData } = await import("../src/service/salvageReportData.js");
+    const { mergeSalvageUnitResearch } = await import("../src/service/salvageUnitResearch.js");
+    const snapshot = normalizeSalvageReportData(result);
+    const unit = mergeSalvageUnitResearch({ id: "unit-2", research: true, imageUrls: urls }, result);
+    const size = mongoose.mongo.BSON.calculateObjectSize;
+    const reportBytes = size({ ...snapshot, preview_data: snapshot, research_checkpoint: checkpoint });
+    const unitBytes = size({ additional_units: [unit], preview_data: { additional_units: [unit] }, unit_research_checkpoints: { "unit-2": checkpoint } });
+    expect(reportBytes).toBeLessThan(8 * 1024 * 1024);
+    expect(unitBytes).toBeLessThan(8 * 1024 * 1024);
+    expect(await runEnterpriseSalvageAssessment({ ...options, checkpoint })).toEqual(result);
+    expect(mocks.create).toHaveBeenCalledTimes(requests.length);
+  }, 30_000);
+});
+
+it("continues inspecting later batches after an incomplete answer, marking the affected photos for review", async () => {
+  mocks.create.mockImplementationOnce(async () => response({}, { status: "incomplete", output_text: "{" }));
+  let checkpoint: any;
+  const options = { snapshot: { assessment_inputs: subject }, imageUrls: Array.from({ length: 201 }, (_, i) => "fixture-" + i),
+    onCheckpoint: async (value: any) => { checkpoint = value; } };
+  const result: any = await runEnterpriseSalvageAssessment(options);
+  expect(result.assessment.research).toMatchObject({ status: "partial", analyzedPhotos: 101, uploadedPhotos: 201 });
+  expect(result.assessment.photoFindings[0].status).toBe("not_analyzed");
+  expect(result.assessment.photoFindings[200].status).toBe("analyzed");
+  expect(checkpoint.calls.filter((call: any) => call.stage.startsWith("photos-"))).toHaveLength(3);
+  const total = mocks.create.mock.calls.length;
+  await runEnterpriseSalvageAssessment({ ...options, checkpoint });
+  expect(mocks.create).toHaveBeenCalledTimes(total);
+});
+
+it("does not give unplanned calls the extra slots reserved for large photo sets", async () => {
+  const checkpoint = newSalvageResearchCheckpoint("fixture", 50);
+  const plans = new Set(Array.from({ length: 50 }, (_, index) => "photos-" + index * 10));
+  const execution = new SalvageResearchExecution(checkpoint, async () => {}, plans);
+  for (let i = 0; i < 12; i++) await execution.json("text-" + i, request);
+  await expect(execution.json("text-13", request)).rejects.toThrow("call limit");
+  expect(mocks.create).toHaveBeenCalledTimes(12);
+});
+
+describe("100-input Salvage repair continuity", () => {
+  const imageUrls = Array.from({ length: 200 }, (_, i) => "fixture-" + i);
+  const options = { imageUrls, snapshot: { assessment_inputs: subject } };
+  const ids = imageUrls.map((_, i) => "photo-" + String(i + 1).padStart(3, "0"));
+  // Raw terminal events have output[].content[] and no SDK output_text alias.
+  function inspection(n: number) {
+    const current = ids.slice(n * 100, n * 100 + 100);
+    const left = { description: "Replace cracked left headlight", labourTask: "Fit left headlight",
+      photoIds: current, priorRepairId: n === 1 ? "repair-001" : null, needsPart: true, quantity: 1, labourHours: 2 };
+    const payload = {
+      photos: current.map(photoId => ({ photoId, observations: ["Left light cracked"], facts: [], uncertainties: [], caption: "Angle " + photoId })),
+      repairSuggestions: n === 0 ? [left] : [
+        left,
+        { ...left, description: "Replace cracked right headlight", labourTask: "Fit right headlight", priorRepairId: null, photoIds: ["photo-200"] },
+        { ...left, description: "Unrelated old repair", priorRepairId: null, photoIds: ["photo-002"] },
+      ],
+    };
+    return (async function* () {
+      yield { type: "response.output_text.delta", delta: "ignore intermediate text" };
+      yield { type: "response.completed", response: response(null, { output_text: undefined,
+        output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(payload) }] }] }) };
+    })();
+  }
+  it("rebuilds the repair index after a restart, keeps evidence on both sides of the boundary and drafts each cost once", async () => {
+    mocks.create.mockImplementationOnce(async () => inspection(0)).mockImplementationOnce(async () => inspection(1));
+    const progress = vi.fn();
+    let first: any;
+    await expect(runEnterpriseSalvageAssessment({ ...options, onProgress: progress, onCheckpoint: async saved => {
+      if (saved.calls[0]?.status === "complete") { first = saved; throw new Error("restart"); }
+    } })).rejects.toThrow("restart");
+    const result: any = await runEnterpriseSalvageAssessment({ ...options, onProgress: progress, checkpoint: first, onCheckpoint: async () => {} });
+    expect(progress.mock.calls.map(([label]) => label).filter(label => label.startsWith("Inspecting photos"))).toEqual([
+      "Inspecting photos 1–100 of 200 · Batch 1 of 2", "Inspecting photos 101–200 of 200 · Batch 2 of 2",
+    ]);
+    expect(mocks.prepare.mock.calls.flatMap(([batch]) => batch)).toEqual(imageUrls);
+    const requests = mocks.create.mock.calls.filter(([r]) => r.text.format.name === "salvage_photo_observations");
+    expect(requests).toHaveLength(2);
+    const [second, opts] = requests[1];
+    expect(second).toMatchObject({ stream: true, store: false, model: "gpt-6.1-terra", reasoning: { effort: "xhigh" } });
+    expect(opts).toMatchObject({ maxRetries: 0, timeout: 900_000 });
+    expect(second.input[0].content[0].text).toContain('["repair-001","Replace cracked left headlight"');
+    const schema = second.text.format.schema.properties;
+    expect(schema.photos).toMatchObject({ minItems: 100, maxItems: 100 });
+    expect(schema.repairSuggestions.items.properties.photoIds.items.enum).toEqual(ids.slice(100));
+    expect(second.input[0].content.filter((part: any) => part.type === "input_image")).toHaveLength(100);
+    const { assessment } = result;
+    expect(assessment.research.analyzedPhotos).toBe(200);
+    expect(assessment.inputs.repairItems.map((i: any) => i.description)).toEqual(["Replace cracked left headlight", "Replace cracked right headlight"]);
+    expect(assessment.inputs.repairItems.map((i: any) => i.quantity)).toEqual([1, 1]);
+    expect(assessment.inputs.labourItems.map((i: any) => i.hours)).toEqual([2, 2]);
+    expect(assessment.references.filter((r: any) => r.kind === "photo").map((r: any) => r.photoIds)).toEqual([ids, ["photo-200"]]);
+    expect(validateSalvageAssessment(assessment)).toEqual({ valid: true, errors: [] });
+  });
+  it("retains completed evidence and earlier repairs if a stream breaks, without retrying an uncertain request", async () => {
+    mocks.create.mockImplementationOnce(async () => inspection(0)).mockImplementationOnce(async () =>
+      (async function* () { yield { type: "response.output_text.delta", delta: "{}" }; })());
+    let saved: any;
+    const result: any = await runEnterpriseSalvageAssessment({ ...options, onCheckpoint: async c => { saved = c; } });
+    expect(saved.calls.map((call: any) => call.status)).toEqual(["complete", "uncertain"]);
+    expect(result.assessment.research).toMatchObject({ status: "partial", analyzedPhotos: 100, uploadedPhotos: 200 });
+    expect(result.assessment.inputs.repairItems).toHaveLength(1);
+    expect(result.assessment.inputs.labourItems).toHaveLength(1);
+    expect(result.assessment.photoFindings[100].status).toBe("not_analyzed");
+    expect(result.assessment.references.find((r: any) => r.kind === "photo").photoIds).toEqual(ids.slice(0, 100));
+    await runEnterpriseSalvageAssessment({ ...options, checkpoint: saved, onCheckpoint: async () => {} });
+    expect(mocks.create).toHaveBeenCalledTimes(2);
+  });
+  it("rejects 101 inputs in a planned batch and keeps the guard for unplanned calls", async () => {
+    const checkpoint = newSalvageResearchCheckpoint("test", 1);
+    const execution = new SalvageResearchExecution(checkpoint, vi.fn(), new Set(["photos-0"]));
+    for (const args of [{ imageCount: 101 }, { imageCount: 99, closeUpCount: 2 }]) {
+      await expect(execution.json("photos-0", request, args)).rejects.toThrow("bounded image count");
+    }
+    await expect(execution.json("other", request, { imageCount: 100 })).rejects.toThrow("bounded image count");
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 });

@@ -120,3 +120,35 @@ export async function readInitialPreviewRetryRequest(request: Request): Promise<
   }
   return { baseRevision: body.baseRevision };
 }
+
+export async function readAssetWorkflowReminderRequest(request: Request): Promise<{ stage: "approval" | "release"; expectedManagerId: string }> {
+  const body = await readPreviewMutationJson(request);
+  const { stage, expectedManagerId } = body;
+  if (Object.keys(body).length !== 2 || (stage !== "approval" && stage !== "release")
+    || typeof expectedManagerId !== "string" || !/^[a-f\d]{24}$/i.test(expectedManagerId)) {
+    throw new PreviewResubmitRequestError("Refresh the report before sending a reminder to its assigned manager.", 400);
+  }
+  return { stage, expectedManagerId };
+}
+
+/** Only the action the operator reviewed can be forwarded. The API owns the
+ * report link, lot identity, claimant and contract completion policy. */
+export async function readAuctioneerRecoveryRequest(request: Request) {
+  const body = await readPreviewMutationJson(request, 12_288);
+  const { action, reportType, revision, destination, opTaskDescription } = body;
+  const count = Object.keys(body).length;
+  if (reportType === "lotListing" || reportType === "asset") {
+    if (action === "check" && count === 2) return { reportType, action };
+    if (typeof revision === "string" && /^[a-f0-9]{64}$/.test(revision)) {
+      if (action === "reconnect" && count === 3) return { reportType, action, revision };
+      if (action === "send") {
+        if (destination === "LottingBoard" && count === 4) return { reportType, action, revision, destination };
+        if (destination === "OpToDoBoard" && count === 5 && typeof opTaskDescription === "string"
+          && opTaskDescription.trim() && opTaskDescription.length <= 2_000 && !opTaskDescription.includes("\u0000")) {
+          return { reportType, action, revision, destination, opTaskDescription: opTaskDescription.trim() };
+        }
+      }
+    }
+  }
+  throw new PreviewResubmitRequestError("Check the Auctioneer assignment and review the transfer details again.", 400);
+}

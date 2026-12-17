@@ -223,4 +223,5 @@ it('labels a value filled from the VIN (2026-12-12)', async () => {
   );
   expect(screen.getByLabelText('Vehicle Model').props.value).toBe('Avenger');
   expect(screen.getByText('From the VIN (NHTSA decoder)')).toBeTruthy();
+  expect(screen.getByText(/The VIN decoder can fill gaps/)).toBeTruthy();
 });

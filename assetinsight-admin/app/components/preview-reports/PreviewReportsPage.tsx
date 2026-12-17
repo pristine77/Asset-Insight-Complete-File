@@ -48,6 +48,7 @@ import type {
   PreviewReportSummary,
   PreviewWorkflowStage,
 } from "./previewReportTypes";
+import { AssetReportManagers } from "@/app/components/reports/AssetReportWorkflow";
 
 const PreviewReportDrawer = dynamic(() => import("./PreviewReportDrawer"), {
   ssr: false,
@@ -137,6 +138,9 @@ function WorkflowBadge({ report }: { report: PreviewReportSummary }) {
       <Typography sx={{ mt: 0.55, color: report.workflowStage === "error" ? "error.main" : "text.secondary", fontSize: 11.5, lineHeight: 1.35 }}>
         {report.jobError || report.workflowMessage}
       </Typography>
+      {report.reportType === "Asset" ? (
+        <Box sx={{ mt: 0.75 }}><AssetReportManagers report={report} /></Box>
+      ) : null}
     </Box>
   );
 }

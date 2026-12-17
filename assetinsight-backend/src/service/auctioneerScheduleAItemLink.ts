@@ -28,6 +28,7 @@ type ScheduleAWorkItem = Pick<IAuctioneerWorkItem, "kind"> & {
   contract?: { hasScheduleA?: boolean } | null;
   scheduleAChoices?: IAuctioneerScheduleAChoice[] | null;
   proposalList?: unknown;
+  scheduleAConfirmed?: boolean;
 };
 
 function clean(value: unknown): string {
@@ -46,7 +47,9 @@ function clean(value: unknown): string {
  */
 export function requiresScheduleAItem(workItem: ScheduleAWorkItem | null | undefined): boolean {
   return Boolean(
-    workItem && workItem.kind === "unknown" && workItem.contract?.hasScheduleA === true && !workItem.proposalList
+    workItem && workItem.kind === "unknown" && !workItem.proposalList &&
+    (workItem.contract?.hasScheduleA === true || (workItem.contract?.hasScheduleA === undefined &&
+      workItem.scheduleAConfirmed === true))
   );
 }
 

@@ -26,7 +26,7 @@ async function answer(res: Response, what: string, work: () => Promise<unknown>)
   } catch (e: any) {
     if (e instanceof CrmLeadMoveError) return res.status(e.statusCode).json({ message: e.message });
     console.error(`${what} error`, e);
-    return res.status(500).json({ message: e?.message || `Failed to ${what}` });
+    return res.status(500).json({ message: `Unable to ${what}. Review the current state before retrying.` });
   }
 }
 
@@ -44,6 +44,7 @@ export const moveCrmLeadsForAdmin = (req: AdminAuthRequest, res: Response) =>
     fromUserId: req.body?.fromUserId,
     toUserId: req.body?.toUserId,
     filters: req.body?.filters,
+    revision: req.body?.revision,
     notify: req.body?.notify,
   }, adminId(req)));
 

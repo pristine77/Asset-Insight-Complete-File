@@ -51,7 +51,11 @@ function VehicleChoice({
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const choices = field.options.filter((option) =>
+  // Stored assessments can still carry the options from before hour meters were supported.
+  const options = field.key === 'odometerUnit' && !field.options.includes('hr')
+    ? [...field.options, 'hr']
+    : field.options;
+  const choices = options.filter((option) =>
     option.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
   );
   const close = () => {
@@ -86,7 +90,7 @@ function VehicleChoice({
                 <Text style={styles.link}>Close</Text>
               </TouchableOpacity>
             </View>
-            {field.options.length > 8 ? (
+            {options.length > 8 ? (
               <TextInput
                 accessibilityLabel={`Search ${field.label} options`}
                 value={search}
@@ -311,11 +315,10 @@ export default function SalvageVehicleDetailsEditor({
   const groupProps = { styles, overrides, disabled, photos, onChange: change };
   return (
     <View style={styles.panel}>
-      <Text style={styles.title}>Vehicle details from photos</Text>
+      <Text style={styles.title}>Vehicle details</Text>
       <Text style={styles.muted}>
-        Only readable uploaded-image evidence is filled in. Workbook specifications define the
-        fields, not the values. Add or correct missing details below; your edits are marked
-        user-entered.
+        Photos provide vehicle details. The VIN decoder can fill gaps. Your edits take
+        priority and are marked as user-entered.
       </Text>
       {details.warnings.map((warning, index) => (
         <Text key={`${index}-${warning}`} style={styles.warning}>

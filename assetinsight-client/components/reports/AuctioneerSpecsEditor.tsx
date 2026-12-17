@@ -272,8 +272,10 @@ export default function AuctioneerSpecsEditor({
         );
         return;
       }
+      // Use the same aliases as the save path so a typed name can't replace an existing value.
+      const fieldKey = previewSpecFieldKey(fieldName, fields);
       const existingField = visibleFields.find(
-        (field) => normalizeKey(field) === normalizeKey(fieldName)
+        (field) => previewSpecFieldKey(field, fields) === fieldKey
       );
       if (existingField) {
         setExpandedEditor({
@@ -373,7 +375,7 @@ export default function AuctioneerSpecsEditor({
                                   setExpandedEditor((prev) => prev ? { ...prev, draftFieldName: field, error: undefined, notice: undefined } : prev);
                                   valueInputRef.current?.focus();
                                 }}
-                                className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition ${picked
+                                className={`max-w-full rounded-full border px-2.5 py-1 text-xs font-semibold wrap-anywhere transition ${picked
                                   ? "border-transparent bg-blue-600 text-white"
                                   : "border-[var(--app-border)] bg-[var(--app-panel-alt)] text-[var(--app-text)] hover:border-[var(--app-control-border)]"}`}>
                                 {field}
@@ -381,7 +383,7 @@ export default function AuctioneerSpecsEditor({
                             })}
                           </div>
                         ) : (
-                          <p className="text-[11px] text-[var(--app-text-muted)]">No category field matches; it will be added as a new field.</p>
+                          <p className="text-[11px] text-[var(--app-text-muted)]">No matching fields to suggest. You can enter a new field name.</p>
                         )}
                       </div>;
                     })() : null}

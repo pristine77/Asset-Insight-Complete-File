@@ -5,6 +5,7 @@
  * failure cannot silently alter calculated values.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 export type ValuationMethod = "FML" | "TKV" | "OLV" | "FLV";
 
@@ -131,7 +132,7 @@ Return ONLY a JSON object with the following structure (no markdown, no explanat
 The percentages must be realistic numbers within the typical ranges specified above.`;
 
     const response = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL_TEXT || process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       messages: [{ role: "user", content: prompt }],
     });
 
@@ -274,10 +275,10 @@ Return ONLY valid JSON (no markdown formatting):
 Make the content professional, specific to this asset, and production-ready for client distribution.`;
 
     const response = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL_TEXT || "gpt-4o-mini",
+      model: OPENAI_MODEL,
       messages: [{ role: "user", content: prompt }],
-      temperature: 0.7,
-      max_tokens: 1000,
+      reasoning_effort: "none",
+      max_completion_tokens: 1000,
     });
 
     const content = response.choices[0]?.message?.content?.trim() || "{}";
@@ -386,10 +387,10 @@ async function generateBriefExplanation(
 Provide ONLY the 2-3 sentence explanation (no JSON, no labels, just the text). Make it specific to this asset and professional for client reports. DO NOT mention percentages or % in your explanation.`;
 
     const response = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL_TEXT || "gpt-4o-mini",
+      model: OPENAI_MODEL,
       messages: [{ role: "user", content: prompt }],
-      temperature: 0.7,
-      max_tokens: 200,
+      reasoning_effort: "none",
+      max_completion_tokens: 200,
     });
 
     return response.choices[0]?.message?.content?.trim() || 

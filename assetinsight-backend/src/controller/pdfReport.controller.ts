@@ -493,9 +493,9 @@ export const downloadReport = async (req: AuthRequest, res: Response) => {
 // @desc    Get structured preview data for a specific report
 // @route   GET /api/reports/:id/preview
 // @access  Private
-export const getReportPreview = async (req: AuthRequest, res: Response) => {
+async function sendReportPreview(req: AuthRequest, res: Response, adminRoute = false) {
   try {
-    const preview = await getReportPreviewPayloadById(req.params.id);
+    const preview = await getReportPreviewPayloadById(req.params.id, adminRoute ? { adminWorkflowActor: req.user } : undefined);
     if (!preview) {
       return res.status(404).json({ message: "Report not found" });
     }
@@ -515,7 +515,10 @@ export const getReportPreview = async (req: AuthRequest, res: Response) => {
   } catch (error) {
     res.status(500).json({ message: "Server error", error });
   }
-};
+}
+
+export const getReportPreview = (req: AuthRequest, res: Response) => sendReportPreview(req, res);
+export const getAdminReportPreview = (req: AuthRequest, res: Response) => sendReportPreview(req, res, true);
 
 function redirectToCrPdf(res: Response, url: string, generated: boolean) {
   res.setHeader("Cache-Control", generated ? "no-store" : "private, max-age=30");
@@ -1115,6 +1118,10 @@ export const deleteReport = async (req: Request, res: Response) => {
 export const getAllReports = async (req: AuthRequest, res: Response) => {
   try {
     const filter: Record<string, any> = req.user?.isReviewAccount === true ? { user: req.userId } : await productionReportOwnerFilter();
+    if (req.user?.role !== "admin" && req.user?.role !== "superadmin") {
+      // The broad legacy feed populates raw file URLs. Owners use the gated My Reports and Salvage endpoints.
+      Object.assign(filter, { reportType: { $ne: "Salvage" }, reportModel: { $ne: "SalvageReport" } });
+    }
     const reports = await PdfReport.find(filter)
       .populate("user", "name email")
       .populate("report");

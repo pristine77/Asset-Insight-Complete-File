@@ -72,11 +72,11 @@ describe('Capture mode panel', () => {
 
   it('tells an Offline capture that switching to Online backs up its photos', async () => {
     await render(<OfflineCapturePanel {...props} mode="offline" />);
-    expect(screen.getByText(/Photos are not backed up to the cloud until you switch to Online\./)).toBeTruthy();
+    expect(screen.getByText(/Switch to Online to back up this draft to the report workspace\./)).toBeTruthy();
   });
 
   it('tells a draft still marked Offline under Online to tap Online to start the backup', async () => {
     await render(<OfflineCapturePanel {...props} mode="online" manualSubmissionRequired />);
-    expect(screen.getByText(/its photos are not backed up to the cloud yet\. Tap Online to start the backup\./)).toBeTruthy();
+    expect(screen.getByText(/Tap Online to back it up as an Online draft\./)).toBeTruthy();
   });
 });

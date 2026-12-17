@@ -30,16 +30,18 @@ describe("Express edge contract", () => {
     expect(response.headers["x-frame-options"]).toBe("DENY");
   });
 
-  it("answers preflight requests for an established browser origin", async () => {
+  it.each([
+    "http://localhost:3000",
+    "https://assetinsightvaluator.com",
+    "https://app.assetinsightvaluator.com",
+  ])("answers preflight requests from %s", async (origin) => {
     const response = await request(app)
       .options("/api/health")
-      .set("Origin", "http://localhost:3000")
+      .set("Origin", origin)
       .set("Access-Control-Request-Method", "GET");
 
     expect(response.status).toBe(204);
-    expect(response.headers["access-control-allow-origin"]).toBe(
-      "http://localhost:3000"
-    );
+    expect(response.headers["access-control-allow-origin"]).toBe(origin);
     expect(response.headers["access-control-allow-credentials"]).toBe("true");
   });
 

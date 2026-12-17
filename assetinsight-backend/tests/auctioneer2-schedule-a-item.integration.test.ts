@@ -204,6 +204,40 @@ describe.sequential("Schedule A item on a Schedule A contract's extra lots", () 
     expect((await Work.findById(work._id).lean())?.delivery.status).toBe("sent");
   });
 
+  it("blocks a saved legacy retry before creating an extra lot on a single-lot Schedule A line", async () => {
+    const contract = { id: "legacy-tractor", contractNo: "legacy", eventId: "event-1" };
+    const parent = await workItem({ kind: "scheduleA", contract, snapshot: { capturedAt: new Date(),
+      lots: [{ sourceKey: "tractor", lotId: "lot-tractor", scheduleALineId: "tractor-line" }] } });
+    const lots = [{ lot_id: "lot-001", auctioneer_source_key: "truck", title: "Truck", image_indexes: [] }];
+    const { work, report } = await linkedAsset(lots, { contract, continuationOfWorkItemId: parent._id,
+      scheduleAChoices: undefined, delivery: { status: "failed", attempts: 1, completeContract: false,
+        destination: "LottingBoard", manifest: { previewData: { lots }, destination: "LottingBoard" },
+        lots: [{ sourceKey: "truck", step: "pending", status: "failed", lastError: "Auctioneer 2.0 rejected the request with status 409." }] } });
+    upstream.getContractScheduleAItems.mockResolvedValue({ contractId: contract.id, hasScheduleA: true,
+      items: [{ lineId: "tractor-line", parentLotId: "lot-tractor", severalLots: false }] });
+    await expect(integration.queueAuctioneerDelivery(String(work._id), String(ownerId), { destination: "LottingBoard" }))
+      .rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining("no Schedule A item that accepts additional lots") });
+    expect((await Work.findById(work._id).lean())?.delivery).toMatchObject({ attempts: 1, status: "failed", manifest: { previewData: { lots } } });
+    expect(upstream.submitLot).not.toHaveBeenCalled();
+    expect(await integration.getAuctioneerWorkItemSetup(String(work._id), String(ownerId)))
+      .toMatchObject({ requiresScheduleAItem: true, scheduleAChoices: [] });
+
+    // The approved lot must explicitly identify an eligible line. An edit
+    // elsewhere in the report does not replace its original delivery content.
+    const edited = { ...lots[0], title: "Changed after Send", schedule_a_parent_lot_id: "truck-parent" };
+    await Asset.collection.updateOne({ _id: report._id }, { $set: { "preview_data.lots": [edited] } });
+    await expect(integration.queueAuctioneerDelivery(String(work._id), String(ownerId), { destination: "LottingBoard" }))
+      .rejects.toMatchObject({ code: "AUCTIONEER_SCHEDULE_A_ITEM_REQUIRED" });
+    upstream.getContractScheduleAItems.mockResolvedValue({ contractId: contract.id, hasScheduleA: true,
+      items: [{ lineId: "truck-line", parentLotId: "truck-parent", severalLots: true }] });
+    await integration.queueAuctioneerDelivery(String(work._id), String(ownerId), { destination: "LottingBoard" });
+    const queued = await Work.findById(work._id).lean();
+    expect((queued?.delivery.manifest?.previewData as any).lots).toEqual([{ ...lots[0], schedule_a_parent_lot_id: "truck-parent" }]);
+    await delivery.runAuctioneerDeliveryJob(String(work._id));
+    expect(upstream.submitLot).toHaveBeenCalledTimes(1);
+    expect(upstream.submitLot.mock.calls[0][0].scheduleAParentRef).toBe("truck-parent");
+  });
+
   it("does not add a parent to an Unknown Lot on a contract without a Schedule A", async () => {
     const lots = [{ lot_id: "lot-001", auctioneer_source_key: "k1", title: "Trailer", image_indexes: [], schedule_a_parent_lot_id: "lot-tools" }];
     const { work } = await linkedAsset(lots, { contract: { id: "contract-plain", contractNo: "C-PLAIN", eventId: "event-plain", hasScheduleA: false } });

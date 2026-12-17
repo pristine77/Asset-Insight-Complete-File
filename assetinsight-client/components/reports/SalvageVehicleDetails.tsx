@@ -20,7 +20,7 @@ function photoIndex(photoId: string, count: number): number | null {
   return Number.isInteger(index) && index >= 0 && index < count ? index : null;
 }
 
-/** Workbook labels define the field list; only saved evidence or owner edits supply values. */
+/** Workbook labels define the field list. Saved evidence, VIN decoding and owner edits supply values. */
 export default function SalvageVehicleDetails({ details, overrides = {}, disabled, onChange, onViewPhoto, photoCount = 0 }: Props) {
   const prefix = useId();
   const effective = (field: SalvageVehicleField) => Object.hasOwn(overrides, field.key) ? overrides[field.key] : field.value;
@@ -72,8 +72,8 @@ export default function SalvageVehicleDetails({ details, overrides = {}, disable
   const core = details.fields.filter((field) => !field.key.startsWith("spec:"));
   const specific = details.fields.filter((field) => field.key.startsWith("spec:"));
   return <section className={styles.section} aria-labelledby={`${prefix}-heading`}>
-    <div className={styles.sectionHeading}><h2 id={`${prefix}-heading`}>Vehicle details from photos</h2><span className={styles.muted}>{missing} of {details.fields.length} fields not established</span></div>
-    <p className={`${styles.muted} mb-3`}>Only readable photo evidence is filled automatically. Check the VIN / serial plate, engine and odometer or hour-meter details. Add missing values or correct a reading here; your changes are labelled “User entered”.</p>
+    <div className={styles.sectionHeading}><h2 id={`${prefix}-heading`}>{details.fields.some((field) => field.status === "decoded") ? "Vehicle details from photos and VIN" : "Vehicle details from photos"}</h2><span className={styles.muted}>{missing} of {details.fields.length} fields not established</span></div>
+    <p className={`${styles.muted} mb-3`}>The VIN decoder can fill details missing from photos. Check the VIN or serial plate, engine and odometer or hour-meter readings. Your corrections appear as “User entered”.</p>
     {details.warnings.length ? <ul className={`${styles.notice} mb-3`} aria-label="Vehicle evidence warnings">{details.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
     <div className={styles.vehicleFields}>{core.map(renderField)}</div>
     {specific.length ? <div className={styles.vehicleSpecs}><h3>Vehicle-type specifications{details.category ? ` · ${details.category}` : ""}</h3>

@@ -1,8 +1,9 @@
+import { SALVAGE_MULTIPART_MAX_PHOTOS } from "../service/salvagePhotoLimits.js";
+import { startSalvageUpload, finishSalvageUpload } from "../service/salvageUploadService.js";
 import type { Response } from "express";
 import { previewQueueSummary } from "../utils/previewQueueSummary.js";
 import type { AuthRequest } from "../middleware/auth.middleware.js";
 import { salvageReportUpload } from "../utils/multerStorage.js";
-import { SALVAGE_MAX_PHOTOS } from "../service/salvagePhotoLimits.js";
 import SalvageReport from "../models/salvage.model.js";
 import { cleanupReportJobSourceFiles } from "../utils/reportTempFiles.js";
 import { addSalvageAppendix, updateSalvageAppendices } from "../service/salvageAppendixService.js";
@@ -19,17 +20,7 @@ function failure(res: Response, error: unknown) {
   console.error("Salvage workflow request failed", error instanceof Error ? error.name : "UnknownError");
   return res.status(500).json({ message: "Unable to process the report. Please retry." });
 }
-// Unit 1's photos as "images"; units 2 onward's as "unit_images", in unit order (owner, 2026-11-01).
-// 200 photos per report, shared by the units (owner, 2026-12-16); multer caps the total.
-export const uploadMiddleware = salvageReportUpload.fields([{ name: "images", maxCount: SALVAGE_MAX_PHOTOS }, { name: "unit_images", maxCount: SALVAGE_MAX_PHOTOS }]);
-export const createSalvageReport = async (req: AuthRequest, res: Response) => {
-  const uploaded = (req.files || {}) as Record<string, Express.Multer.File[]> | Express.Multer.File[];
-  const images = Array.isArray(uploaded) ? uploaded : uploaded.images || [];
-  const unitImages = Array.isArray(uploaded) ? [] : uploaded.unit_images || [];
-  let cleanupSources = true;
-  try {
-    let details: unknown;
-    try { details = JSON.parse(req.body.details || "{}"); } catch { throw new SalvageWorkflowError(400, "Report details must be valid JSON."); }
+async function validateSalvageWorkItem(owner: string, details: unknown) {
     /*
        Owner 2026-12-03: a Salvage Appraisal pushed from Auctioneer 2.0 is
        worked here, and its approved PDF "comes back to the contract as
@@ -43,22 +34,55 @@ export const createSalvageReport = async (req: AuthRequest, res: Response) => {
       throw new SalvageWorkflowError(400, "The Incoming work item is invalid. Reopen the Appraisal from Incoming.");
     }
     const workItemId = typeof rawWorkItemId === "string" && rawWorkItemId ? rawWorkItemId : undefined;
-    if (workItemId) await assertSalvageAppraisalWorkForReport(workItemId, userId(req), (details as any)?.client_submission_id);
+    if (workItemId) await assertSalvageAppraisalWorkForReport(workItemId, owner, (details as any)?.client_submission_id);
+    return workItemId;
+}
+
+async function salvageReceipt(owner: string, workItemId: string | undefined, result: Awaited<ReturnType<typeof acceptSalvageReport>>) {
+    if (workItemId) {
+      // The report already names its work item, so a link lost here is
+      // repaired when the report is approved; the report itself is accepted.
+      await linkSalvageReportToWorkItem(workItemId, owner, String(result.report._id)).catch((error) => {
+        console.warn("Salvage report not yet linked to its Incoming work item", error instanceof Auctioneer2ClientError ? error.code : "unknown");
+      });
+    }
+    return { accepted: true, message: "Report accepted. Review the preview when analysis is complete.",
+      reportId: String(result.report._id), jobId: result.report.legacy_progress_id || result.report.job_id, phase: "processing" };
+}
+
+export async function createSalvageUploadSession(req: AuthRequest, res: Response) {
+  try {
+    const data = await startSalvageUpload(userId(req), req.body, validateSalvageWorkItem);
+    return res.set("Cache-Control", "no-store").json({ data });
+  } catch (error) { return failure(res, error); }
+}
+export async function completeSalvageUploadSession(req: AuthRequest, res: Response) {
+  try {
+    const owner = userId(req);
+    const { result, workItemId } = await finishSalvageUpload(owner, String(req.params.sessionId), validateSalvageWorkItem);
+    return res.status(202).json(await salvageReceipt(owner, workItemId, result));
+  } catch (error) { return failure(res, error); }
+}
+
+// Legacy mobile clients retain their existing bounded multipart route.
+// Unit 1's photos as "images"; units 2 onward's as "unit_images", in unit order (owner, 2026-11-01).
+export const uploadMiddleware = salvageReportUpload.fields([{ name: "images", maxCount: SALVAGE_MULTIPART_MAX_PHOTOS }, { name: "unit_images", maxCount: SALVAGE_MULTIPART_MAX_PHOTOS }]);
+export const createSalvageReport = async (req: AuthRequest, res: Response) => {
+  const uploaded = (req.files || {}) as Record<string, Express.Multer.File[]> | Express.Multer.File[];
+  const images = Array.isArray(uploaded) ? uploaded : uploaded.images || [];
+  const unitImages = Array.isArray(uploaded) ? [] : uploaded.unit_images || [];
+  let cleanupSources = true;
+  try {
+    let details: unknown;
+    try { details = JSON.parse(req.body.details || "{}"); } catch { throw new SalvageWorkflowError(400, "Report details must be valid JSON."); }
+    const workItemId = await validateSalvageWorkItem(userId(req), details);
     // Once persistence starts, an unknown write outcome may have committed the
     // durable outbox. Never remove its originals merely because the ACK was lost.
     cleanupSources = false;
     const result = await acceptSalvageReport(userId(req), details, images, unitImages,
       workItemId ? { auctioneerWorkItem: workItemId } : {});
     cleanupSources = result.reused;
-    if (workItemId) {
-      // The report already names its work item, so a link lost here is
-      // repaired when the report is approved; the report itself is accepted.
-      await linkSalvageReportToWorkItem(workItemId, userId(req), String(result.report._id)).catch((error) => {
-        console.warn("Salvage report not yet linked to its Incoming work item", error instanceof Auctioneer2ClientError ? error.code : "unknown");
-      });
-    }
-    return res.status(202).json({ message: "Report accepted. Review the preview when analysis is complete.",
-      reportId: String(result.report._id), jobId: result.report.legacy_progress_id || result.report.job_id, phase: "processing" });
+    return res.status(202).json(await salvageReceipt(userId(req), workItemId, result));
   } catch (error) {
     if (error instanceof SalvageWorkflowError || error instanceof Auctioneer2ClientError) cleanupSources = true;
     return failure(res, error);

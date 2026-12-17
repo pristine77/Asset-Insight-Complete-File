@@ -44,7 +44,7 @@ import { UPLOAD_WAITING_FOR_CONNECTION } from '../../services/uploadResumePolicy
 import { useUploadAutoResume } from './useUploadAutoResume';
 import { canResumeDraftSnapshot, uploadResumeDraftKey } from '../../services/uploadResumeDraft';
 import UploadWaitingForSignal from './UploadWaitingForSignal';
-import { needsExplicitUploadResume, setDraftCaptureMode } from '../../services/offlineDraftPolicy';
+import { isCurrentDraftOnlineSwitch, needsExplicitUploadResume, prepareDraftOnlineSwitch, setDraftCaptureMode, type DraftOnlineSwitch } from '../../services/offlineDraftPolicy';
 import { confirmLeaveOffline } from './leaveOfflineCapture';
 import CameraScreen from '../camera/NativeAuctionCameraScreen';
 import { MixedLot, createNewLot } from '../camera/types';
@@ -77,7 +77,7 @@ import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValid
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
 import ProposalListPanel, { useProposalList } from './ProposalListPanel';
 import { proposalLotPresentation, proposalLotsWithoutMedia, proposalLotsWithoutMediaPrompt } from './proposalListPolicy';
-import { alertStartedUploadMedia, guardStartedUploadMedia } from './startedUploadMedia';
+import { alertStartedUploadMedia, blockMissingIncomingMedia, guardStartedUploadMedia } from './startedUploadMedia';
 
 interface LotListingFormSheetProps {
   visible: boolean;
@@ -213,7 +213,10 @@ const LotListingFormSheet = ({
   const compactAuctioneerActions = Boolean(auctioneer && captureMode !== 'offline');
   const [localSavedAt, setLocalSavedAt] = useState<string>();
   const [localSaveError, setLocalSaveError] = useState<string>();
-  const [uploadPaused, setUploadPaused] = useState(false);
+  const [localUploadPaused, setUploadPaused] = useState(false);
+  // An earlier app or restored backup may lack the local status even though
+  // the server has the original submission waiting for its files.
+  const uploadPaused = localUploadPaused || auctioneer?.canResumeUpload === true;
   // An unfinished Incoming upload must finish with the photos and video it
   // started with; the lot editor and camera refuse changes until then
   // (startedUploadMedia.ts).
@@ -228,7 +231,7 @@ const LotListingFormSheet = ({
   );
   // Set by an explicit switch from Offline to Online and sent with the next save:
   // the only save allowed to clear this draft's Offline mark, so its photos back up.
-  const switchToOnlineRef = useRef<object | null>(null);
+  const switchToOnlineRef = useRef<DraftOnlineSwitch | null>(null);
   const changeCaptureMode = (mode: 'online' | 'offline') => {
     const id = currentDraftId || draftIdentityRef.current;
     if (mode === 'offline') {
@@ -244,14 +247,19 @@ const LotListingFormSheet = ({
       setCaptureMode(mode);
       return;
     }
+    const owner = OfflineCaptureStore.getOwnerId();
+    if (!owner) return;
+    const scope = recoveryScopeRef.current;
+    const request = prepareDraftOnlineSwitch(id, owner);
     confirmLeaveOffline({
       contractNo,
       photos: lots.reduce((sum, lot) => sum + lot.files.length + (lot.extraFiles?.length || 0), 0),
       videos: countFormLotVideos(lots),
       savedOffline: reviewingSavedDraft,
       onConfirm: () => {
-        switchToOnlineRef.current = {};
-        setDraftCaptureMode(id, 'online');
+        if (arrivalPhotosRef.current || scope !== recoveryScopeRef.current || switchToOnlineRef.current ||
+          !isCurrentDraftOnlineSwitch(request, draftIdentityRef.current, OfflineCaptureStore.getOwnerId())) return;
+        switchToOnlineRef.current = request;
         setManualSubmissionRequired(false);
         setCaptureMode('online');
       },
@@ -783,11 +791,12 @@ const LotListingFormSheet = ({
     if (!hasValidAuctioneerLotStructure(auctioneer, lotsSnapshot)) throw new Error('Schedule A lots cannot be added, removed, reordered or regrouped.');
     if (!arrivalPhotosRef.current && captureMode !== 'offline' && (!hasDraftableWork(lotsSnapshot) || !contractNo.trim())) return null;
 
-    const switchToken = captureMode === 'online' ? switchToOnlineRef.current : null;
+    const saveDraftId = draftIdOverride || currentDraftId || draftIdentityRef.current;
+    const switchToken = captureMode === 'online' && switchToOnlineRef.current?.draftId === saveDraftId ? switchToOnlineRef.current : null;
     const savePromise = AutoSaveService.saveDraft({
       explicitActivitySave,
-      ...(switchToken ? { switchToOnline: true } : {}),
-      id: draftIdOverride || currentDraftId || draftIdentityRef.current,
+      ...(switchToken ? { switchToOnline: switchToken } : {}),
+      id: saveDraftId,
       captureMode,
       type: 'lotListing',
       title: arrivalPhotosRef.current ? 'Arrival Photos' : contractNo.trim() || 'Lot Listing',
@@ -1037,6 +1046,7 @@ const LotListingFormSheet = ({
 
   // Create a new lot and return its index
   const handleCreateLot = useCallback(() => {
+    if (startedUploadMediaLockedRef.current) { alertStartedUploadMedia(); return -1; }
     if (auctioneer?.kind === 'scheduleA') return -1;
     if (!requireContractNumberForDraft()) return -1;
     const newLot = createNewLot();
@@ -1074,6 +1084,7 @@ const LotListingFormSheet = ({
       return;
     } finally { openingCameraRef.current = false; }
     if (OfflineCaptureStore.getOwnerId() !== owner || recoveryScopeRef.current !== scope) return;
+    if (startedUploadMediaLockedRef.current) { alertStartedUploadMedia(); return; }
     setActiveLotIdx(lotIdx >= 0 ? lotIdx : 0);
     setCameraOpen(true);
   }, [cameraOpen, requireContractNumberForDraft, saveCurrentDraftNow]);
@@ -1182,6 +1193,8 @@ const LotListingFormSheet = ({
       return;
     }
     if (auctioneer && (options.forceNew || !hasValidAuctioneerLotStructure(auctioneer, lots))) return;
+    if (auctioneer && (proposalList.busy || openingCameraRef.current || cameraOpen)) return;
+    if (auctioneer && !uploadPaused && blockMissingIncomingMedia(lots)) return;
     if (options.replaceSubmissionId && (auctioneer || submissionIdRef.current !== options.replaceSubmissionId)) return;
     if (options.newSubmissionFromId && (auctioneer || submissionIdRef.current !== options.newSubmissionFromId)) return;
     if (!validateForm()) {
@@ -1207,7 +1220,7 @@ const LotListingFormSheet = ({
       Alert.alert('Lots without photos', proposalLotsWithoutMediaPrompt(auctioneer, lots, proposalList.items), [
         { text: 'Keep capturing', style: 'cancel' },
         { text: 'Remove them', style: 'destructive', onPress: () => {
-          setLots((previous) => previous.filter((lot) => !emptyIds.has(lot.id)));
+          editLots((previous) => previous.filter((lot) => !emptyIds.has(lot.id)));
           setActiveLotIdx((index) => Math.max(0, Math.min(index, remaining - 1)));
         } },
       ]);
@@ -1927,7 +1940,7 @@ const LotListingFormSheet = ({
 
           <ScheduleAItemPicker item={scheduleAItem} disabled={submitting || savingDraftPreview}
             style={styles.servicesSection} titleStyle={[styles.sectionTitle, styles.scheduleAItemTitle]} />
-          <ProposalListPanel list={proposalList} disabled={submitting || savingDraftPreview}
+          <ProposalListPanel list={proposalList} disabled={submitting || savingDraftPreview || startedUploadMediaLocked}
             style={styles.servicesSection} titleStyle={[styles.sectionTitle, styles.scheduleAItemTitle]} />
 
           {/* Details Section - Collapsible */}
@@ -2119,6 +2132,7 @@ const LotListingFormSheet = ({
               listedItemLots={proposalLots?.listed}
               lots={lots}
               setLots={editLots}
+              startedUploadMediaLocked={startedUploadMediaLocked}
               activeLotIdx={activeLotIdx}
               setActiveLotIdx={setActiveLotIdx}
               onOpenCamera={handleOpenCamera}

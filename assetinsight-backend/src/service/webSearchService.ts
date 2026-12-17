@@ -5,6 +5,7 @@
  * and report-generation code.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 interface PropertyDetails {
   address: string;
@@ -99,10 +100,10 @@ If a value is not available, use "Not Found".`;
 
   try {
     const response = await openai.responses.create({
-      model: "gpt-4.1",
+      model: OPENAI_MODEL,
       tools: [
         {
-          type: "web_search_preview",
+          type: "web_search",
           search_context_size: "high",
         },
       ],
@@ -174,10 +175,10 @@ If a value is not available, use reasonable estimates based on the area.`;
 
   try {
     const response = await openai.responses.create({
-      model: "gpt-4.1",
+      model: OPENAI_MODEL,
       tools: [
         {
-          type: "web_search_preview",
+          type: "web_search",
           search_context_size: "high",
         },
       ],
@@ -253,10 +254,10 @@ Return as **raw JSON array** with this structure:
 
   try {
     const response = await openai.responses.create({
-      model: "gpt-4.1",
+      model: OPENAI_MODEL,
       tools: [
         {
-          type: "web_search_preview",
+          type: "web_search",
           search_context_size: "high",
         },
       ],

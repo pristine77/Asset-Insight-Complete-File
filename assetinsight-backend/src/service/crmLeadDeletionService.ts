@@ -4,6 +4,7 @@ import CrmLead from "../models/crmLead.model.js";
 export const CRM_CALENDAR_DELETE_CONFLICT = "Clear the follow-up and confirm its Outlook removal before deleting this lead or batch. Pending calendar changes and existing data have been retained.";
 
 const calendarClear = {
+  crmLeadMovePending: { $exists: false },
   followUpAt: { $exists: false },
   followUpDate: { $exists: false },
   "followUpOutlook.eventId": { $exists: false },

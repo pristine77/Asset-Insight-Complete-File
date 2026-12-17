@@ -1,6 +1,6 @@
 import type React from 'react';
 import { Alert } from 'react-native';
-import type { MixedLot } from '../camera/types';
+import type { MixedLot, PhotoFile } from '../camera/types';
 import { getPhotoUploadUri } from '../../utils/photoFileUtils';
 
 /*
@@ -13,6 +13,16 @@ import { getPhotoUploadUri } from '../../utils/photoFileUtils';
  * walkthrough video that would not send, and every Resume was then refused.
  * While such an upload is unfinished, the form refuses those edits and says why.
  */
+
+// A failed missing-file check must not turn an editable, never-sent draft
+// into a paused upload whose missing markers can no longer be replaced.
+export function blockMissingIncomingMedia(lots: MixedLot[]): boolean {
+  const missing = (file: PhotoFile) => file.availability === 'missing' || file.missing === true;
+  if (!lots.some(lot => lot.files.some(missing) || lot.extraFiles?.some(missing) ||
+    (lot.videoFile && missing(lot.videoFile)))) return false;
+  Alert.alert('Missing media', 'Remove or replace the missing photos or video before submitting. Your draft is still editable.');
+  return true;
+}
 
 /** Every file the upload sends, in order, as the server's manifest sees it. */
 export function uploadMediaSignature(lots: MixedLot[]): string {

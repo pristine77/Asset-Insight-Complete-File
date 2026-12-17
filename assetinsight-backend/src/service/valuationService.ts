@@ -4,6 +4,7 @@
  * builders consume one stable result rather than raw model response shapes.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 export interface ValuationResult {
   fair_market_value: string;
@@ -143,7 +144,7 @@ export async function calculateFairMarketValue(
 
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       input: prompt, // your appraisal prompt here
       reasoning: { effort: "high" },
       text: {

@@ -24,7 +24,7 @@ vi.mock("../src/service/salvagePdfLayout.js", async (importOriginal) => ({
   renderSalvagePdfWithContents: browser.pdf,
 }));
 
-import { generateIllustratedSalvagePdf } from "../src/service/salvagePdfService.js";
+import { generateIllustratedSalvagePdf, generateSalvagePdfFromReport } from "../src/service/salvagePdfService.js";
 import { generateSalvageDocx } from "../src/service/docx/salvageDocxBuilder.js";
 import { generateSalvageXlsx } from "../src/service/xlsx/salvageXlsxService.js";
 import { prepareSalvagePhotos } from "../src/service/salvageImagePreparation.js";
@@ -310,6 +310,22 @@ describe("Salvage output consistency", () => {
     expect(browser.intercept).toHaveBeenCalledWith(true);
     expect(browser.media).toHaveBeenCalledWith("print");
     expect(browser.close).toHaveBeenCalledOnce();
+  });
+
+  it("serves large galleries from the current render in small requests without permitting external photo URLs", async () => {
+    const imageUrls = Array.from({ length: 500 }, (_, i) => `https://assetinsight.test/input-${i}.png`);
+    await generateSalvagePdfFromReport({ ...fixture(), imageUrls });
+    const html = browser.content.mock.calls[0][0];
+    expect(html.match(/<figure><img src="https:\/\/salvage-photos\.invalid\/\d+\.jpg"/g)).toHaveLength(500);
+    expect(html).not.toContain("https://assetinsight.test/input-");
+    const serve = browser.on.mock.calls.find(([event]) => event === "request")![1];
+    const respond = vi.fn().mockResolvedValue(undefined);
+    const abort = vi.fn().mockResolvedValue(undefined);
+    serve({ url: () => "https://salvage-photos.invalid/500.jpg", respond, abort });
+    expect(respond).toHaveBeenCalledWith({ status: 200, contentType: "image/jpeg", body: expect.any(Buffer) });
+    serve({ url: () => "https://salvage-photos.invalid/9999.jpg", respond, abort });
+    expect(abort).toHaveBeenCalledOnce();
+    expect(respond).toHaveBeenCalledOnce();
   });
 
   it("permits embedded renderer assets but blocks all remote page requests", async () => {

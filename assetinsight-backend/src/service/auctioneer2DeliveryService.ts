@@ -66,6 +66,12 @@ import { resolveScheduleAMapping } from "./auctioneerScheduleAMapping.js";
 import { requiresScheduleAItem, scheduleAParentLotId } from "./auctioneerScheduleAItemLink.js";
 import { assertAuctioneerVideoReceipt } from "./auctioneer2VideoManifest.js";
 import { isSaleEventPendingWorkItem } from "./auctioneerSaleEventPending.js";
+import {
+  assertAuctioneerRecoveryLot,
+  normalizeRecoverySerial,
+  recoverySerialMatches,
+  verifyAuctioneerRecoveryIdentity,
+} from "./auctioneerRecoveryIdentity.js";
 
 /*
    Moved to its own module so the photo service can throw it too. It used to be
@@ -246,6 +252,38 @@ function approvedLots(report: any, manifest: any): any[] {
   if (Array.isArray(previewData?.lots)) return previewData.lots;
   if (Array.isArray(report?.lots)) return report.lots;
   return [];
+}
+
+// A recovered assignment is permission to return one released report to
+// one existing lot. Never let an edited or stale alias turn this into a
+// positional match, split, new lot or Proposal return.
+function assertRecoveredDeliveryScope(work: IAuctioneerWorkItem, report: any, manifest: any) {
+  const link = work.reportRecovery;
+  if (!link) return;
+  const source = work.snapshot?.lots?.[0];
+  const checkpoint = work.delivery.lots?.[0];
+  const owner = clean(work.claimedBy);
+  const matches = (rows: any) => Array.isArray(rows) && rows.length === 1 &&
+    rows[0]?.auctioneer_source_key === link.sourceKey && !clean(rows[0]?.auctioneer_source_parent_key) &&
+    !clean(rows[0]?.schedule_a_parent_lot_id) && recoverySerialMatches(rows[0], link.serial);
+  if (work.kind !== "scheduleA" || isProposalWorkItem(work) || !owner || clean(work.assignmentUserId) !== owner ||
+      !["asset", "lotListing"].includes(work.selectedReportType) ||
+      work.snapshot?.lots?.length !== 1 || !source || source.severalLots || !link.lotId || !link.sourceKey ||
+      work.linkedReportModel !== (work.selectedReportType === "asset" ? "AssetReport" : "LotListing") ||
+      work.delivery.lots?.length !== 1 || checkpoint?.sourceKey !== link.sourceKey ||
+      checkpoint.sourceLotId !== link.lotId || checkpoint.sourceSubmissionId !== source.submissionId ||
+      checkpoint.createdLotId || checkpoint.createdSubmissionId || manifest.destination !== work.delivery.destination ||
+      source.lotId !== link.lotId || source.sourceKey !== link.sourceKey || clean(source.lotNumber) !== link.lotNumber ||
+      normalizeRecoverySerial(source.serialNumber) !== link.serial ||
+      clean(link.reportId) !== clean(report._id) || clean(report.auctioneerWorkItem) !== clean(work._id) ||
+      clean(report.user) !== owner || clean(report.contract_no) !== clean(work.contract.contractNo) ||
+      report.status !== "approved" || report.release_status !== "released" || report.adminArchivedAt ||
+      report.is_draft_preview || report.report_type_change?.replaced_by_report_id ||
+      clean(manifest.workItemId) !== clean(work._id) || clean(manifest.reportId) !== clean(link.reportId) ||
+      manifest.reportType !== work.selectedReportType || !matches(manifest.previewData?.lots) ||
+      !matches(report.lots) || !matches(report.preview_data?.lots)) {
+    throw new AuctioneerDeliveryError("This recovered report no longer matches the approved Schedule A assignment. Review the link before sending.");
+  }
 }
 
 function resolveSourceLot(
@@ -509,6 +547,9 @@ async function uploadApprovedPhotos(input: {
         "Unable to construct a valid Auctioneer photo upload batch."
       );
     }
+    // Loading a batch may take time. Confirm the same push is still active
+    // before recording an in-flight write, including after a worker restart.
+    if (workItem.reportRecovery) await verifyAuctioneerRecoveryIdentity(workItem);
     checkpoint.status = "processing";
     checkpoint.step = `uploading_photos:${offset}:${end}`;
     checkpoint.lastError = undefined;
@@ -615,11 +656,24 @@ async function storeLotConditionReportPdf(input: {
   checkpoint.status = "processing";
   checkpoint.step = "storing_condition_report_pdf";
   await persistDelivery(workItem);
-  const pdf = await buildLotConditionReportPdf({ report, manifest, lotIndex, contractNo: workItem.contract.contractNo });
+  const pdf = await buildLotConditionReportPdf({
+    report, manifest, lotIndex, contractNo: workItem.contract.contractNo,
+    ...(workItem.reportRecovery ? { auctioneerLotNumber: workItem.reportRecovery.lotNumber } : {}),
+  });
   if (!pdf) {
     checkpoint.step = "condition_report_pdf_unavailable";
     await persistDelivery(workItem);
     return;
+  }
+  if (workItem.reportRecovery) {
+    // The task may already have left Incoming, but the PDF must still go
+    // to the same completed lot, never to a subsequent reinspection.
+    const remote = await getLot(lotId);
+    assertAuctioneerRecoveryLot(workItem, remote);
+    if (!isFinalRemoteState(remote, manifest.destination) || remote.conditionReportDone !== true ||
+        remote.awaitingAssetInsightReinspection !== false) {
+      throw new AuctioneerDeliveryError("Auctioneer has not confirmed completion of this recovered lot. Check its status before retrying the PDF.");
+    }
   }
   assertSuccessfulResponse(
     await uploadConditionReportPdf(lotId, pdf, completedBy),
@@ -661,12 +715,32 @@ async function deliverScheduleALot(input: {
     );
   }
 
-  if (!checkpoint.conditionReportCompletedAt) {
+  const recovered = workItem.reportRecovery;
+  const keepNumber = !!recovered || isSaleEventPendingWorkItem(workItem);
+  if (recovered || !checkpoint.conditionReportCompletedAt) {
     // The provider may have committed a previous completion whose response was lost.
     // Remote final state is stronger evidence than the missing local timestamp.
     const remote = await getLot(lotId);
-    if (isFinalRemoteState(remote, destination)) {
-      await reconcileCompletedLotNumber(lotId, lot, remote, isSaleEventPendingWorkItem(workItem));
+    const final = isFinalRemoteState(remote, destination);
+    if (recovered) {
+      if (final) {
+        // Only our own complete-cr attempt can consume this assignment. A
+        // completed task may legitimately have disappeared from Incoming.
+        assertAuctioneerRecoveryLot(workItem, remote);
+        if (!checkpoint.patchedAt || !checkpoint.photosUploadedAt ||
+            (!checkpoint.conditionReportCompletedAt && checkpoint.step !== "completing_condition_report") ||
+            remote.conditionReportDone !== true || remote.awaitingAssetInsightReinspection !== false) {
+          throw new AuctioneerDeliveryError("Auctioneer already shows this recovered lot as finished. Verify the existing delivery before retrying.");
+        }
+      } else {
+        if (checkpoint.conditionReportCompletedAt) {
+          throw new AuctioneerDeliveryError("The recovered lot changed after completion. Verify the existing delivery before retrying.");
+        }
+        await verifyAuctioneerRecoveryIdentity(workItem, remote);
+      }
+    }
+    if (final && !checkpoint.conditionReportCompletedAt) {
+      await reconcileCompletedLotNumber(lotId, lot, remote, keepNumber);
       checkpoint.conditionReportCompletedAt = new Date();
       await storeLotConditionReportPdf({ workItem, checkpoint, report, manifest, lotIndex, lotId, completedBy });
       checkpoint.status = "sent";
@@ -686,6 +760,13 @@ async function deliverScheduleALot(input: {
       sourceLotForMapping(source),
       { useSourceFallbacks: false }
     );
+    if (recovered) {
+      // These fields establish identity and may not be replaced with local
+      // capture labels or differently formatted serials.
+      delete patch.serialNumber;
+      delete patch.lotNumber;
+      delete patch.lot_number;
+    }
     if (Object.keys(patch).length > 0) {
       assertSuccessfulResponse(
         await patchLot(lotId, patch),
@@ -709,6 +790,7 @@ async function deliverScheduleALot(input: {
   await uploadApprovedVideo({ workItem, checkpoint, report, manifest, lot, lotId, lotIndex });
 
   if (!checkpoint.conditionReportCompletedAt) {
+    if (recovered) await verifyAuctioneerRecoveryIdentity(workItem);
     checkpoint.status = "processing";
     checkpoint.step = "completing_condition_report";
     await persistDelivery(workItem);
@@ -721,7 +803,7 @@ async function deliverScheduleALot(input: {
           opTaskDescription,
           completedBy,
           submissionGuid: checkpoint.sourceSubmissionId || source.submissionId,
-          keepAuctioneerLotNumber: isSaleEventPendingWorkItem(workItem),
+          keepAuctioneerLotNumber: keepNumber,
         })
       ),
       "completing a Schedule A condition report"
@@ -1057,6 +1139,7 @@ async function uploadApprovedVideo(input: {
   const receiptId = manifest.videoReceiptIdsByLot?.[lotIndex];
   // A Salvage Appraisal is never queued as a lot delivery (queueAuctioneerDelivery refuses it).
   if (receiptId) await assertAuctioneerVideoReceipt(report, workItem.selectedReportType as AuctioneerLotReportType, receiptId, url);
+  if (workItem.reportRecovery) await verifyAuctioneerRecoveryIdentity(workItem);
   checkpoint.step = "setting_video";
   await persistDelivery(workItem);
   // Photos are checkpointed separately; same-link retries are idempotent upstream.
@@ -1412,6 +1495,7 @@ export async function runAuctioneerDeliveryJob(
       );
     }
     const lots = approvedLots(report, manifest);
+    assertRecoveredDeliveryScope(workItem, report, manifest);
     // Synchronize and persist the complete checkpoint set before the first outbound
     // action so every later attempt has the same lot ordering and source mapping.
     workItem.delivery.lots = synchronizeCheckpoints(workItem, lots);

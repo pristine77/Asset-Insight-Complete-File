@@ -372,7 +372,7 @@ describe('Continue capture on a claimed contract', () => {
     id, type: 'asset', title: 'Imported customer', contractNo: '93530', submissionState: 'local',
     createdAt: updatedAt, updatedAt, activeLotIdx: 0,
     formData: { auctioneerWorkItemId: 'work-1', clientSubmissionId: 'submission-1', contractNo: '93530' },
-    lots: [{ id: 'lot', mainImages: Array.from({ length: photos }, (_, i) => `photo-${i}`), extraImages: [], videoFiles: [], coverIndex: 0 }],
+    lots: [{ id: 'auctioneer-work-1-1', mode: 'single_lot', mainImages: Array.from({ length: photos }, (_, i) => `photo-${i}`), extraImages: [], videoFiles: [], coverIndex: 0 }],
     ...extra,
   });
   let spies: jest.SpyInstance[];
@@ -423,13 +423,38 @@ describe('Continue capture on a claimed contract', () => {
     expect(screen.getByText('Saved draft none')).toBeTruthy();
   });
 
+  it.each(['discarded', 'accepted', 'submitted'])('skips the %s Continue draft and opens the saved capture', async (state) => {
+    spies.push(
+      jest.spyOn(OfflineCaptureStore, 'listContinuations').mockResolvedValue([
+        { id: 'continue-1', setup, successorDraftId: 'next-lot', successorCaptureId: 'next-capture' },
+      ] as any),
+      jest.spyOn(OfflineCaptureStore, 'getDraft').mockResolvedValue(
+        draft('next-lot', 0, '2026-12-16T10:00:00Z', { captureId: 'next-capture', submissionState: state }) as any
+      ),
+      jest.spyOn(OfflineCaptureStore, 'listDrafts').mockResolvedValue([
+        draft('capture', 40, '2026-12-15T21:09:51Z'),
+      ] as any)
+    );
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Open contract 93530' }));
+    expect(await screen.findByText('Saved draft capture')).toBeTruthy();
+  });
+
+  it('keeps the form closed if the local draft lookup fails', async () => {
+    spies.push(jest.spyOn(OfflineCaptureStore, 'listDrafts').mockRejectedValue(new Error('Cannot read local drafts.')));
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Open contract 93530' }));
+    expect(await screen.findByText('Cannot read local drafts.')).toBeTruthy();
+    expect(screen.queryByText('Saved draft none')).toBeNull();
+  });
+
   it('opens a Continue request’s next lot before any other saved draft', async () => {
     spies.push(
       jest.spyOn(OfflineCaptureStore, 'listContinuations').mockResolvedValue([
         { id: 'continue-1', setup: { workItemId: 'work-1' }, successorDraftId: 'next-lot', successorCaptureId: 'next-capture' },
       ] as any),
       jest.spyOn(OfflineCaptureStore, 'getDraft').mockResolvedValue({
-        id: 'next-lot', captureId: 'next-capture', formData: { auctioneerWorkItemId: 'work-1' },
+        ...draft('next-lot', 0, '2026-12-16T10:00:00Z'), captureId: 'next-capture',
       } as any)
     );
     const list = jest.spyOn(OfflineCaptureStore, 'listDrafts').mockResolvedValue([draft('capture', 1284, '2026-12-15T21:09:51Z')] as any);

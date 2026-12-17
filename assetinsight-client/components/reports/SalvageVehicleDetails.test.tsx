@@ -17,12 +17,13 @@ function fixture(): VehicleDetails {
   ] };
 }
 
-describe("Salvage image-only vehicle detail review", () => {
+describe("Salvage vehicle detail review", () => {
   it("labels a value filled from the VIN (2026-12-12)", () => {
     const details = fixture();
     details.fields.push({ key: "model", label: "Model", value: "Avenger", status: "decoded", evidence: [] });
     render(<SalvageVehicleDetails details={details} disabled={false} onChange={vi.fn()} />);
     expect(screen.getByLabelText("Model")).toHaveValue("Avenger");
+    expect(screen.getByRole("heading", { name: "Vehicle details from photos and VIN" })).toBeVisible();
     expect(screen.getByText("From the VIN (NHTSA decoder)")).toBeInTheDocument();
   });
   it("uses catalogue categories and unknown-first checkbox controls without assuming false", () => {
@@ -72,11 +73,18 @@ describe("Salvage image-only vehicle detail review", () => {
     expect(changed.mock.lastCall?.[0].odometerUnit).toBe("km");
   });
 
-  it("offers Hours for equipment with an hour meter", () => {
+  it("offers Hours even when saved vehicle details list only distance units", () => {
     const changed = vi.fn();
-    render(<SalvageVehicleDetails details={fixture()} disabled={false} overrides={{}} onChange={changed} />);
-    expect(screen.getByRole("option", { name: "Hours (hr)" })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Odometer unit"), { target: { value: "hr" } });
+    const details = fixture();
+    details.fields = details.fields.map(field => field.key === "odometerUnit"
+      ? { ...field, type: "select", options: ["km", "mi"] }
+      : field);
+    render(<SalvageVehicleDetails details={details} disabled={false} onChange={changed} />);
+    const usageUnit = screen.getByRole("combobox", { name: "Odometer unit" });
+    expect(within(usageUnit).getAllByRole("option").map(option => option.textContent)).toEqual([
+      "Cannot find from image", "Kilometres (km)", "Miles (mi)", "Hours (hr)",
+    ]);
+    fireEvent.change(usageUnit, { target: { value: "hr" } });
     expect(changed.mock.lastCall?.[0].odometerUnit).toBe("hr");
   });
 

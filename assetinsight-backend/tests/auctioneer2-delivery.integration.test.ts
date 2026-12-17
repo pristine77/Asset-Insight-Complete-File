@@ -13,6 +13,7 @@ import {
 
 const upstream = vi.hoisted(() => ({
   getLot: vi.fn(),
+  listIncomingTasks: vi.fn(),
   patchLot: vi.fn(),
   uploadLotPhotos: vi.fn(),
   setLotVideo: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("../src/service/auctioneer2Client.js", async (importOriginal) => {
   return {
     ...actual,
     getLot: upstream.getLot,
+    listIncomingTasks: upstream.listIncomingTasks,
     patchLot: upstream.patchLot,
     uploadLotPhotos: upstream.uploadLotPhotos,
     setLotVideo: upstream.setLotVideo,
@@ -278,6 +280,197 @@ beforeEach(async () => {
       sourceUrl,
     })
   );
+});
+
+describe("reconnected Schedule A deliveries", () => {
+  async function recovered(reportType: "asset" | "lotListing" = "lotListing") {
+    const user = await createUser();
+    const serial = "V-123456789";
+    const sourceKey = "original-push";
+    const lots = [{
+      lot_id: "local-report-row", lot_number: "82", title: "Reviewed vehicle", auctioneer_source_key: sourceKey, serial_number: serial,
+      image_urls: ["https://images.sellsnap.store/first.jpg"],
+    }];
+    const report = reportType === "asset" ? await createReport(user._id, lots) : await createLotListingReport(user._id, lots);
+    const work = await createLinkedScheduleAWorkItem({
+      userId: user._id, assignmentUserId: user._id, reportId: report._id, reportType,
+      lots, cycleKey: "recovered", deliveryStatus: "queued",
+    });
+    const remote = {
+      id: "upstream-1", contractId: work.contract.id, eventId: work.contract.eventId, scheduleALineId: "line-1",
+      lotNumber: "1411", serialNumber: serial, status: "OpToDo", conditionReportDone: false,
+      awaitingAssetInsightReinspection: true, photos: [],
+    };
+    const task = {
+      id: remote.id, assignedTo: String(user._id), contractNumber: report.contract_no, saleEventPending: false,
+      assetInsightAssignedAt: "2026-12-12T17:00:00.000Z", submission: { id: "submission-1" }, lot: remote,
+    };
+    const collection = reportType === "asset" ? AssetReport.collection : LotListing.collection;
+    await collection.updateOne({ _id: report._id }, { $set: {
+      auctioneerWorkItem: work._id, status: "approved", release_status: "released",
+    } });
+    await AuctioneerWorkItem.collection.updateOne({ _id: work._id }, { $set: {
+      "contract.contractNo": report.contract_no, "snapshot.tasks": [task],
+      "snapshot.lots.0.lotNumber": remote.lotNumber, "snapshot.lots.0.serialNumber": serial,
+      "snapshot.lots.0.scheduleALineId": remote.scheduleALineId,
+      "delivery.manifest.reportId": String(report._id), "delivery.manifest.workItemId": String(work._id),
+      "delivery.manifest.reportType": reportType, "delivery.manifest.photoOrderVersion": 2,
+      "delivery.manifest.photoUrlsByLot": [lots[0].image_urls],
+      reportRecovery: {
+        previousReportId: new mongoose.Types.ObjectId(), reportId: report._id, sourceKey, lotId: remote.id,
+        serial, lotNumber: remote.lotNumber, actor: "admin", at: new Date(),
+        sendRequestedBy: "admin", sendRequestedAt: new Date(),
+      },
+    } });
+    const done = { ...remote, status: "Lotting", conditionReportDone: true, awaitingAssetInsightReinspection: false };
+    upstream.getLot.mockResolvedValue(remote);
+    upstream.listIncomingTasks.mockResolvedValue([task]);
+    upstream.completeConditionReport.mockImplementation(async () => {
+      upstream.getLot.mockResolvedValue(done);
+      upstream.listIncomingTasks.mockResolvedValue([]);
+      return { success: true, newStatus: "Lotting" };
+    });
+    crPdf.buildLotConditionReportPdf.mockResolvedValue({ filename: "lot-1411-condition-report.pdf", bytes: Buffer.from("%PDF-1.7") });
+    return { work, report, remote, task, done, run: () => runAuctioneerDeliveryJob(String(work._id)) };
+  }
+
+  function expectNoWrites() {
+    for (const [name, mock] of Object.entries(upstream)) {
+      if (!["getLot", "listIncomingTasks"].includes(name)) expect(mock).not.toHaveBeenCalled();
+    }
+  }
+
+  it.each(["lotListing", "asset"] as const)("keeps Auctioneer's number and the local number on a %s", async type => {
+    const { work, task, run } = await recovered(type);
+    await run();
+    expect(upstream.listIncomingTasks).toHaveBeenCalledWith(task.assignedTo, work.contract.id);
+    expect(upstream.patchLot).toHaveBeenCalledExactlyOnceWith(task.id, expect.any(Object));
+    expect(upstream.patchLot.mock.calls[0][1]).not.toHaveProperty("lotNumber");
+    expect(upstream.patchLot.mock.calls[0][1]).not.toHaveProperty("serialNumber");
+    expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
+    expect(upstream.completeConditionReport).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      submissionGuid: task.submission.id, destination: "LottingBoard",
+    }));
+    expect(upstream.completeConditionReport.mock.calls[0][1]).not.toHaveProperty("lotNumber");
+    expect(upstream.submitLot).not.toHaveBeenCalled();
+    expect(upstream.closeContractPartForUser).not.toHaveBeenCalled();
+    expect(crPdf.buildLotConditionReportPdf).toHaveBeenCalledWith(expect.objectContaining({ auctioneerLotNumber: "1411" }));
+    expect(upstream.uploadConditionReportPdf).toHaveBeenCalledTimes(1);
+    const saved = await AuctioneerWorkItem.findById(work._id).lean();
+    expect(saved?.delivery).toMatchObject({ status: "sent", manifest: { previewData: { lots: [{ lot_number: "82" }] } } });
+  });
+
+  it.each([
+    { serialNumber: "DIFFERENT" }, { serialNumber: "Not Found" }, { lotNumber: "82" }, { id: "another-lot" },
+    { scheduleALineId: "other-line" }, { contractId: "other-contract" }, { eventId: "other-event" },
+    { status: "Lotting", conditionReportDone: true, awaitingAssetInsightReinspection: false },
+  ])("refuses a changed or already completed live lot %o", async changed => {
+    const { run, remote } = await recovered();
+    upstream.getLot.mockResolvedValue({ ...remote, ...changed });
+    await expect(run()).rejects.toThrow(/Auctioneer/i);
+    expectNoWrites();
+  });
+
+  it.each([
+    { assignedTo: "another-user" }, { contractNumber: "other" }, { assetInsightAssignedAt: "2026-12-15T17:00:00.000Z" },
+    { submission: { id: "other" } }, { saleEventPending: true }, { lot: { id: "other" } },
+  ])("refuses a changed assignment %o", async changed => {
+    const { run, task } = await recovered();
+    upstream.listIncomingTasks.mockResolvedValue([{ ...task, ...changed }]);
+    await expect(run()).rejects.toThrow(/same assignment/);
+    expectNoWrites();
+  });
+
+  it.each([0, 2])("refuses %i matching live assignments", async count => {
+    const { run, task } = await recovered();
+    upstream.listIncomingTasks.mockResolvedValue(Array(count).fill(task));
+    await expect(run()).rejects.toThrow(/same assignment/);
+    expectNoWrites();
+  });
+
+  it.each([
+    { kind: "unknown" }, { "delivery.manifest.previewData.lots.0.auctioneer_source_parent_key": "parent" },
+    { "delivery.lots.0.sourceKey": "stale" }, { "delivery.lots.0.sourceLotId": "another-lot" },
+    { "delivery.manifest.previewData.lots.0.serial_number": "different" },
+    { "delivery.manifest.previewData.lots.0.auctioneer_source_key": "another-lot" },
+    { "reportRecovery.lotNumber": "82" }, { "reportRecovery.lotId": "other" },
+  ])("refuses changed or split work %o", async changed => {
+    const { run, work } = await recovered();
+    await AuctioneerWorkItem.collection.updateOne({ _id: work._id }, { $set: changed });
+    await expect(run()).rejects.toThrow(/recovered report/);
+    expectNoWrites();
+  });
+
+  it.each([
+    { "lots.0.serial_number": "DIFFERENT" }, { "preview_data.lots.0.auctioneer_source_key": "different" },
+    { "preview_data.lots.0.condition_report_specs_reviewed": true, "preview_data.lots.0.condition_report_specs": [] },
+    { user: new mongoose.Types.ObjectId() }, { adminArchivedAt: new Date() }, { release_status: "pending" },
+  ])("refuses stale or edited report %o", async changed => {
+    const { run, report } = await recovered();
+    await LotListing.collection.updateOne({ _id: report._id }, { $set: changed });
+    await expect(run()).rejects.toThrow(/recovered report/);
+    expectNoWrites();
+  });
+
+  it("stops before uploading photos when the assignment is withdrawn during processing", async () => {
+    const { run, task } = await recovered();
+    upstream.listIncomingTasks.mockResolvedValueOnce([task]).mockResolvedValue([]);
+    await expect(run()).rejects.toThrow(/same assignment/);
+    expect(upstream.patchLot).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadLotPhotos).not.toHaveBeenCalled();
+    expect(upstream.completeConditionReport).not.toHaveBeenCalled();
+  });
+
+  it("checks the assignment again after the photo upload and before completing", async () => {
+    const { run, task } = await recovered();
+    upstream.listIncomingTasks.mockResolvedValueOnce([task]).mockResolvedValueOnce([task]).mockResolvedValue([]);
+    await expect(run()).rejects.toThrow(/same assignment/);
+    expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
+    expect(upstream.completeConditionReport).not.toHaveBeenCalled();
+    expect(upstream.uploadConditionReportPdf).not.toHaveBeenCalled();
+  });
+
+  it("holds the PDF if the lot changes during generation, then retries only the PDF", async () => {
+    const { run, done, work } = await recovered();
+    crPdf.buildLotConditionReportPdf.mockImplementationOnce(async () => {
+      upstream.getLot.mockResolvedValue({ ...done, serialNumber: "ANOTHER" });
+      return { filename: "lot-1411-condition-report.pdf", bytes: Buffer.from("%PDF-1.7") };
+    });
+    await expect(run()).rejects.toThrow(/serial/);
+    expect(upstream.uploadConditionReportPdf).not.toHaveBeenCalled();
+    await AuctioneerWorkItem.collection.updateOne({ _id: work._id }, { $set: { "delivery.status": "queued" } });
+    upstream.getLot.mockResolvedValue(done);
+    await run();
+    expect(upstream.patchLot).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
+    expect(upstream.completeConditionReport).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadConditionReportPdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects placeholder serials and keeps real punctuation and leading zeros", async () => {
+    const { normalizeRecoverySerial, recoverySerialMatches } = await import("../src/service/auctioneerRecoveryIdentity.js");
+    for (const serial of ["", "Not Found", "n/a", "000000", "00-00", "unknown", "XXXX"]) {
+      expect(normalizeRecoverySerial(serial)).toBe("");
+      expect(recoverySerialMatches({ serial_number: serial }, serial)).toBe(false);
+    }
+    expect(recoverySerialMatches({ serial_number: " 00-vAbcd " }, "00-VABCD")).toBe(true);
+    expect(recoverySerialMatches({ serial_number: "00-VABCD" }, "00VABCD")).toBe(false);
+  });
+
+  it("reconciles a lost completion response without replaying or renumbering", async () => {
+    const { run, done, work } = await recovered();
+    upstream.completeConditionReport.mockRejectedValueOnce(new Error("lost response"));
+    await expect(run()).rejects.toThrow();
+    await AuctioneerWorkItem.collection.updateOne({ _id: work._id }, { $set: { "delivery.status": "queued" } });
+    upstream.getLot.mockResolvedValue(done);
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    await run();
+    expect(upstream.patchLot).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
+    expect(upstream.completeConditionReport).toHaveBeenCalledTimes(1);
+    expect(upstream.uploadConditionReportPdf).toHaveBeenCalledTimes(1);
+    expect((await AuctioneerWorkItem.findById(work._id).lean())?.delivery.status).toBe("sent");
+  });
 });
 
 describe("Auctioneer CR lot numbers", () => {

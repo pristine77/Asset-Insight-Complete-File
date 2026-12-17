@@ -12,6 +12,13 @@ export type DirectUploadFile = {
   role?: "main" | "extra" | "video";
 };
 
+type ReportUploadEndpoint = "/asset" | "/lot-listing" | "/salvage";
+type SalvagePhoto = Omit<DirectUploadFile, "fieldname"> & {
+  fieldname: "images" | "unit_images";
+  contentType: string;
+  sha256?: string;
+};
+
 type UploadSession = {
   sessionId: string;
   reportId?: string;
@@ -25,6 +32,7 @@ type UploadSession = {
     fileId: string;
     uploadUrl: string;
     method: "PUT";
+    uploaded?: boolean;
     contentType: string;
     headers?: Record<string, string>;
   }>;
@@ -40,11 +48,11 @@ const UPLOAD_SESSION_UNSUPPORTED_CODE = "UPLOAD_SESSION_UNSUPPORTED";
 
 export class UploadSessionUnsupportedError extends Error {
   readonly code = UPLOAD_SESSION_UNSUPPORTED_CODE;
-  readonly endpoint: "/asset" | "/lot-listing";
+  readonly endpoint: ReportUploadEndpoint;
   readonly originalError: unknown;
 
   constructor(
-    endpoint: "/asset" | "/lot-listing",
+    endpoint: ReportUploadEndpoint,
     originalError: unknown
   ) {
     super(`Upload sessions are unsupported for ${endpoint}.`);
@@ -231,7 +239,7 @@ const isRetryableServerUploadError = (error: unknown) => {
 };
 
 async function completeUploadSessionWithRetry(
-  endpoint: "/asset" | "/lot-listing",
+  endpoint: ReportUploadEndpoint,
   sessionId: string,
   signal?: AbortSignal,
   authSession = captureAuthSession()
@@ -269,7 +277,8 @@ export function putFileWithProgress(
   onDelta?: (delta: number) => void,
   headers?: Record<string, string>,
   signal?: AbortSignal,
-  authSession = captureAuthSession()
+  authSession = captureAuthSession(),
+  verifyExistingOnComplete = false
 ) {
   return new Promise<void>((resolve, reject) => {
     assertAuthSessionCurrent(authSession);
@@ -309,6 +318,10 @@ export function putFileWithProgress(
       }
     };
     xhr.open("PUT", url);
+    if (verifyExistingOnComplete) {
+      xhr.timeout = 5 * 60 * 1000;
+      xhr.ontimeout = () => rejectOnce(new Error(`The upload timed out for ${file.name}. Retry this upload.`));
+    }
     let hasSignedContentType = false;
     for (const [name, value] of Object.entries(headers || {})) {
       if (name.toLowerCase() === "content-type") {
@@ -330,7 +343,11 @@ export function putFileWithProgress(
     };
     xhr.onload = () => {
       if (!canContinue()) return;
-      if (xhr.status >= 200 && xhr.status < 300) {
+      // A lost PUT response can lead to a conditional retry. Salvage verifies
+      // the stored object at completion before it can accept the report.
+      const alreadyStored = verifyExistingOnComplete && xhr.status === 412 &&
+        Object.entries(headers || {}).some(([key, value]) => key.toLowerCase() === "if-none-match" && value === "*");
+      if ((xhr.status >= 200 && xhr.status < 300) || alreadyStored) {
         const delta = Math.max(0, file.size - lastLoaded);
         if (delta) onDelta?.(delta);
         resolveOnce();
@@ -424,7 +441,7 @@ export async function verifyUploadSessionFile(
 }
 
 export async function uploadFileToReportSession(args: {
-  endpoint: "/asset" | "/lot-listing";
+  endpoint: ReportUploadEndpoint;
   sessionId: string;
   fileId: string;
   uploadUrl: string;
@@ -438,6 +455,13 @@ export async function uploadFileToReportSession(args: {
   const authSession = args.authSession || captureAuthSession();
   assertAuthSessionCurrent(authSession);
   throwIfAborted(args.signal);
+  if (args.endpoint === "/salvage") {
+    // Salvage uses the bucket's PUT CORS policy. Never relay these photos
+    // through the application server, even on a network or preflight error.
+    await putFileWithRetry(args.uploadUrl, args.file, args.contentType, args.onDelta,
+      args.headers, args.signal, authSession, true);
+    return { transport: "direct" as const };
+  }
   if (
     !canUseDirectBrowserUpload(args.uploadUrl) ||
     directUploadIsUnavailable(args.uploadUrl)
@@ -528,7 +552,8 @@ export async function putFileWithRetry(
   onDelta?: (delta: number) => void,
   headers?: Record<string, string>,
   signal?: AbortSignal,
-  authSession = captureAuthSession()
+  authSession = captureAuthSession(),
+  verifyExistingOnComplete = false
 ) {
   let lastError: unknown;
   for (let attempt = 0; attempt <= DIRECT_UPLOAD_RETRIES; attempt += 1) {
@@ -542,7 +567,8 @@ export async function putFileWithRetry(
         onDelta,
         headers,
         signal,
-        authSession
+        authSession,
+        verifyExistingOnComplete
       );
       return;
     } catch (error) {
@@ -587,10 +613,11 @@ export async function mapWithConcurrency<T>(
   if (failed) throw firstError;
 }
 
-export async function uploadReportFilesDirectToR2(args: {
-  endpoint: "/asset" | "/lot-listing";
+export async function uploadReportFilesDirectToR2(args: (
+  | { endpoint: "/asset" | "/lot-listing"; files: DirectUploadFile[] }
+  | { endpoint: "/salvage"; files: SalvagePhoto[] }
+) & {
   details: Record<string, any>;
-  files: DirectUploadFile[];
   onUploadProgress?: (fraction: number) => void;
   signal?: AbortSignal;
   authSession?: AuthSessionSnapshot;
@@ -604,7 +631,8 @@ export async function uploadReportFilesDirectToR2(args: {
     // Keep file ids deterministic so create/complete can be retried safely.
     fileId: `${item.fieldname || "images"}-${index}`,
     name: item.file.name || `${item.fieldname || "image"}-${index + 1}`,
-    type: item.file.type || "application/octet-stream",
+    type: "contentType" in item ? item.contentType : item.file.type || "application/octet-stream",
+    ...("sha256" in item && item.sha256 ? { sha256: item.sha256 } : {}),
     size: item.file.size,
     lastModified: Number.isFinite(item.file.lastModified)
       ? Math.max(0, Math.trunc(item.file.lastModified))
@@ -656,6 +684,25 @@ export async function uploadReportFilesDirectToR2(args: {
   }
   throwIfAborted(args.signal);
   const targetById = new Map(session.files.map((file) => [file.fileId, file]));
+  if (args.endpoint === "/salvage") {
+    const valid = session.readyToComplete || (
+      targetById.size === manifest.length && session.files.length === manifest.length &&
+      manifest.every(({ fileId }) => {
+        const target = targetById.get(fileId);
+        if (target?.uploaded === true) return true;
+        if (!target?.uploadUrl || (target.method && target.method !== "PUT")) return false;
+        try {
+          const url = new URL(target.uploadUrl);
+          return url.protocol === "https:" && url.hostname.endsWith(CLOUDFLARE_R2_HOST_SUFFIX);
+        } catch {
+          return false;
+        }
+      })
+    );
+    if (!valid || !/^[a-zA-Z0-9_-]+$/.test(session.sessionId || "")) {
+      throw new Error("The photo upload could not be prepared. Please retry this upload.");
+    }
+  }
 
   if (!session.readyToComplete) {
     const uploadController = new AbortController();
@@ -665,13 +712,18 @@ export async function uploadReportFilesDirectToR2(args: {
     args.signal?.addEventListener("abort", forwardCallerAbort, { once: true });
     try {
       throwIfAborted(args.signal);
-      await mapWithConcurrency(args.files, async (item, index) => {
+      await mapWithConcurrency<DirectUploadFile | SalvagePhoto>(args.files, async (item, index) => {
         const target = targetById.get(manifest[index].fileId);
         if (!target) {
           const error = new Error(`Missing upload target for ${item.file.name}`);
           terminalUploadError = error;
           uploadController.abort(error);
           throw error;
+        }
+        if (args.endpoint === "/salvage" && target.uploaded === true) {
+          uploadedBytes += item.file.size;
+          args.onUploadProgress?.(Math.min(0.9, uploadedBytes / totalBytes));
+          return;
         }
         let fileLoaded = 0;
         try {

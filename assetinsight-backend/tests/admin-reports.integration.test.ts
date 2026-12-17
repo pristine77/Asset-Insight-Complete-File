@@ -119,6 +119,78 @@ describe.sequential("approved report creator search", () => {
 });
 
 describe.sequential("admin report download state", () => {
+  it("shows assigned Asset approval managers while preserving each admin's approval scope", async () => {
+    const superadmin = await createAccount("approvals-super@example.test", "Supervisor", "Asset Insight", "superadmin");
+    const approvalManager = await createAccount("approval-manager@example.test", "Assigned Approver", "Asset Insight", "admin");
+    const otherAdmin = await createAccount("approvals-other@example.test", "Other Admin", "Asset Insight", "admin");
+    const releaseManager = await createAccount("release-manager@example.test", "Configured Releaser", "Asset Insight");
+    const owner = await createAccount("approvals-owner@example.test", "Report Owner", "Northstar");
+    await User.updateOne({ _id: owner._id }, { $set: { releaseManager: releaseManager._id } });
+    const asset = await AssetReport.create({
+      user: owner._id,
+      grouping_mode: "single_lot",
+      status: "pending_approval",
+      contract_no: "PENDING-CURRENT-MANAGER",
+      approval_assigned_to: approvalManager._id,
+      preview_data: { client_name: "Needs approval" },
+      preview_files: {
+        docx: "https://files.example/report.docx",
+        excel: "https://files.example/report.xlsx",
+        images: "https://files.example/images.zip",
+      },
+    });
+    const loadQueue = (id: mongoose.Types.ObjectId) => request(app).get("/api/admin/reports/pending")
+      .set(adminHeaders(String(id)));
+    const [globalQueue, ownQueue, unrelatedQueue] = await Promise.all([
+      loadQueue(superadmin._id), loadQueue(approvalManager._id), loadQueue(otherAdmin._id),
+    ]);
+    for (const response of [globalQueue, ownQueue]) {
+      expect(response.status).toBe(200);
+      expect(response.body.items).toContainEqual(expect.objectContaining({
+        _id: String(asset._id),
+        contract_no: "PENDING-CURRENT-MANAGER",
+        approval_manager_id: String(approvalManager._id),
+        approval_manager_name: "Assigned Approver",
+        release_manager_id: null,
+        release_manager_name: "Configured Releaser",
+        release_manager_assignment: "configured",
+        workflow_reminder_stage: "approval",
+      }));
+    }
+    expect(unrelatedQueue.status).toBe(200);
+    expect(unrelatedQueue.body.items).toEqual([]);
+
+    await AssetReport.updateOne({ _id: asset._id }, { $set: { job_status: "processing" } });
+    const regenerating = await loadQueue(superadmin._id);
+    expect(regenerating.body.items[0]).toMatchObject({
+      approval_manager_name: "Assigned Approver",
+      workflow_reminder_stage: null,
+      workflow_stage: "generating_files",
+    });
+
+    const legacy = await PdfReport.create({
+      user: owner._id,
+      filename: "queued.pdf",
+      address: "Legacy Pending",
+      fairMarketValue: "N/A",
+      reportType: "RealEstate",
+      reportModel: "RealEstateReport",
+      report: new mongoose.Types.ObjectId(),
+      fileType: "pdf",
+      filePath: "https://files.example/queued.pdf",
+      approvalStatus: "pending",
+      approval_assigned_to: approvalManager._id,
+    });
+    const [firstPage, secondPage] = await Promise.all([
+      loadQueue(approvalManager._id).query({ page: 1, limit: 1 }),
+      loadQueue(approvalManager._id).query({ page: 2, limit: 1 }),
+    ]);
+    expect([firstPage.status, secondPage.status]).toEqual([200, 200]);
+    expect([firstPage.body.total, secondPage.body.total]).toEqual([2, 2]);
+    expect(firstPage.body.items.map((row: any) => row._id)).toEqual([String(legacy._id)]);
+    expect(secondPage.body.items).toMatchObject([{ _id: String(asset._id), approval_manager_name: "Assigned Approver" }]);
+  });
+
   it("returns a stable assigned-approver reason for pending reports", async () => {
     const superadmin = await createAccount(
       "workflow-superadmin@example.test",
@@ -163,6 +235,8 @@ describe.sequential("admin report download state", () => {
     expect(response.body.items[0]).toMatchObject({
       _id: String(report._id),
       approvalStatus: "pending",
+      approval_manager_name: "workflow-superadmin",
+      workflow_reminder_stage: "approval",
       downloadable: false,
       download_access: {
         allowed: false,
@@ -186,6 +260,9 @@ describe.sequential("admin report download state", () => {
       "release-owner",
       "Ridgeview"
     );
+    const releaser = await createAccount("assigned-releaser@example.test", "Assigned Releaser", "Asset Insight");
+    // A later change on the owner's profile must not supersede the saved manager.
+    await User.updateOne({ _id: creator._id }, { $set: { releaseManager: admin._id } });
     await AssetReport.create({
       user: creator._id,
       grouping_mode: "single_lot",
@@ -193,6 +270,8 @@ describe.sequential("admin report download state", () => {
       lots: [],
       status: "approved",
       release_status: "pending_release",
+      approval_assigned_to: admin._id,
+      release_assigned_to: releaser._id,
       contract_no: "PENDING-RELEASE-001",
       preview_data: {
         client_name: "Pending release",
@@ -215,6 +294,12 @@ describe.sequential("admin report download state", () => {
 
     expect(response.status).toBe(200);
     expect(response.body.items[0]).toMatchObject({
+      approval_manager_id: String(admin._id),
+      approval_manager_name: "release-admin",
+      release_manager_id: String(releaser._id),
+      release_manager_name: "Assigned Releaser",
+      release_manager_assignment: "assigned",
+      workflow_reminder_stage: "release",
       downloadable: false,
       preview_files: {},
       download_access: {

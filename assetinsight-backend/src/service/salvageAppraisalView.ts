@@ -30,6 +30,7 @@
  */
 import { buildSalvageMarketView, type SalvageMarketView } from "./salvageMarketView.js";
 import { salvageCurrencyName, salvageReportCurrency } from "./salvageReportCurrency.js";
+import { localizedSalvageSystemMessage } from "./salvageReportLanguage.js";
 import { refreshReviewedSalvageUnitIdentity } from "./salvageUnitResearch.js";
 
 type Lang = "en" | "fr" | "es";
@@ -118,6 +119,7 @@ export interface UnitView {
   valueNote: string;
   /** "Software estimate — low confidence…" when the printed value is the research's estimate (2026-12-12). */
   valueEstimateNote: string;
+  confidence: { level: string; reasons: string } | null;
   references: string;
   reserve: number | null;
   reserveText: string;
@@ -129,7 +131,7 @@ export interface UnitView {
   researched: boolean;
   photoCount: number;
   /** The value on the other basis, when known (Replacement Cost beside an ACV opinion, or the reverse). */
-  otherValue: { label: string; amount: number } | null;
+  otherValue: { label: string; amount: number; estimateNote?: string } | null;
   itemized: ItemizedView | null;
   repairNotes: string;
   acvWorksheet: AcvWorksheetView | null;
@@ -189,7 +191,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     marketAnalysis: "Market Analysis", photographs: "Photographs", definitions: "Definitions", limitations: "Limiting Conditions",
     certification: "Appraiser's Certification", cv: "Appraiser Profile", appendices: "Appendices", appendix: "Appendix",
     pages: "pages", page: "page", signed: "Signed", date: "Date", notEstablished: "Not established", preparedFor: "Prepared for",
-    softwareEstimateNote: "Software estimate — low confidence; verify before relying on it.", limitedEvidenceNote: "Based on fewer than three comparables — low confidence.",
+    confidence: "Confidence level", High: "High", Medium: "Medium", Low: "Low",
+    softwareEstimateNote: "Software estimate — low confidence. Verify before relying on it.", limitedEvidenceNote: "Based on fewer than three comparables — low confidence.",
     preparedBy: "Prepared by", claim: "Claim", file: "Our file", reportDate: "Report date", lossDate: "Date of loss", units_count: "units",
     seeAppendix: "See Appendix", photo: "Photo", noPhotos: "No photographs supplied", vehicle: "Vehicle",
     coverEyebrow: "Salvage Valuation", claimNo: "Claim No.", location: "Location", appraiserLabel: "Appraiser",
@@ -218,7 +221,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     marketAnalysis: "Analyse du marché", photographs: "Photographies", definitions: "Définitions", limitations: "Conditions limitatives",
     certification: "Attestation de l'évaluateur", cv: "Profil de l'évaluateur", appendices: "Annexes", appendix: "Annexe",
     pages: "pages", page: "page", signed: "Signé", date: "Date", notEstablished: "Non établi", preparedFor: "Préparé pour",
-    softwareEstimateNote: "Estimation du logiciel — confiance faible; à vérifier avant de s'y fier.", limitedEvidenceNote: "Fondé sur moins de trois comparables — confiance faible.",
+    confidence: "Niveau de confiance", High: "Élevé", Medium: "Moyen", Low: "Faible",
+    softwareEstimateNote: "Estimation du logiciel — confiance faible. À vérifier avant de s'y fier.", limitedEvidenceNote: "Fondé sur moins de trois comparables — confiance faible.",
     preparedBy: "Préparé par", claim: "Sinistre", file: "Notre dossier", reportDate: "Date du rapport", lossDate: "Date du sinistre", units_count: "unités",
     seeAppendix: "Voir l'annexe", photo: "Photo", noPhotos: "Aucune photographie fournie", vehicle: "Véhicule",
     coverEyebrow: "Évaluation de récupération", claimNo: "N° de sinistre", location: "Emplacement", appraiserLabel: "Évaluateur",
@@ -247,7 +251,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     marketAnalysis: "Análisis de mercado", photographs: "Fotografías", definitions: "Definiciones", limitations: "Condiciones limitantes",
     certification: "Certificación del tasador", cv: "Perfil del tasador", appendices: "Anexos", appendix: "Anexo",
     pages: "páginas", page: "página", signed: "Firmado", date: "Fecha", notEstablished: "No establecido", preparedFor: "Preparado para",
-    softwareEstimateNote: "Estimación del software — confianza baja; verifíquela antes de confiar en ella.", limitedEvidenceNote: "Basado en menos de tres comparables — confianza baja.",
+    confidence: "Nivel de confianza", High: "Alto", Medium: "Medio", Low: "Bajo",
+    softwareEstimateNote: "Estimación del software — confianza baja. Verifíquela antes de confiar en ella.", limitedEvidenceNote: "Basado en menos de tres comparables — confianza baja.",
     preparedBy: "Preparado por", claim: "Reclamación", file: "Nuestro expediente", reportDate: "Fecha del informe", lossDate: "Fecha de la pérdida", units_count: "unidades",
     seeAppendix: "Ver el anexo", photo: "Foto", noPhotos: "No se aportaron fotografías", vehicle: "Vehículo",
     coverEyebrow: "Valoración de salvamento", claimNo: "N.º de reclamación", location: "Ubicación", appraiserLabel: "Tasador",
@@ -503,8 +508,15 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   // A value taken from the research (nothing typed) says when it is an estimate.
   const estimateNote = (status: unknown) => status === "software_estimate" ? L.softwareEstimateNote : status === "limited_evidence" ? L.limitedEvidenceNote : "";
   const researchedStatus = (key: "preLoss" | "asIs") => object(object(assessment.valuations)[key]).status;
-  const valueEstimateNote = valueBasis === "acv" && valueAmount !== null && valueAmount === preLoss && explicitAmount("actual_cash_value", null) === null
+  // The first unit's actual_cash_value is projected from the assessment by
+  // normalizeSalvageReportData. Additional units can have a separately typed ACV.
+  const acvEstimateNote = preLoss !== null && acvAmount === preLoss && (index === 0 || !Object.prototype.hasOwnProperty.call(unit, "actual_cash_value"))
     ? estimateNote(researchedStatus("preLoss")) : "";
+  const rating = object(assessment.confidence);
+  const confidence = researched && ["High", "Medium", "Low"].includes(rating.level) ? {
+    level: L[rating.level],
+    reasons: list(rating.reasons).map((reason) => localizedSalvageSystemMessage(reason, lang)).filter(Boolean).join(" "),
+  } : null;
   const sources = [...new Set(market.comparables.map((c) => c.source).filter(Boolean))];
   const references = first(unit.replacement_cost_references,
     sources.length ? `Comparable market evidence: ${sources.join(", ")} (see the market analysis for this unit).` : "");
@@ -523,11 +535,12 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
     heading: `${L.unit} ${index + 1}${unitLabel ? ` — ${unitLabel}` : ""}`,
     // The vehicle name prints under the label only when it adds something.
     label: unitLabel, name: name.toLowerCase().replace(/\s+/g, " ") === unitLabel.toLowerCase().replace(/\s+/g, " ") ? "" : name, status, detailsRows, inspectionRows, damageRows, repairable, repairLines, repairNote,
-    valueBasis, valueAmount, valueNote, valueEstimateNote, references,
+    valueBasis, valueAmount, valueNote, valueEstimateNote: valueBasis === "acv" ? acvEstimateNote : "", confidence, references,
     reserve, reserveText: reserve === null ? L.notEstablished : "",
     salvage, salvageText: salvage === null ? first(unit.salvage_value, "N/A") : "", salvageEstimateNote,
     market, researched, photoCount,
-    otherValue: otherAmount !== null && otherAmount > 0 ? { label: valueBasis === "replacement" ? L.acv : L.replacement, amount: otherAmount } : null,
+    otherValue: otherAmount !== null && otherAmount > 0 ? { label: valueBasis === "replacement" ? L.acv : L.replacement, amount: otherAmount,
+      ...(valueBasis === "replacement" && acvEstimateNote ? { estimateNote: acvEstimateNote } : {}) } : null,
     itemized,
     repairNotes: first(unit.repair_notes),
     acvWorksheet,

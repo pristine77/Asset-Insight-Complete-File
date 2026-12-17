@@ -5,6 +5,7 @@
  */
 import axios from "axios";
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 export type MarketIndicators = {
   bullets: string[];
@@ -138,7 +139,7 @@ function detectPrimaryRegion(reportData: any): string {
 }
 
 /**
- * Fetch market indicators using OpenAI Responses API with web_search_preview.
+ * Fetch market indicators using OpenAI Responses API with web_search.
  * Falls back to safe, sample values when unavailable or on any errors.
  */
 export async function fetchMarketIndicators(
@@ -185,7 +186,7 @@ export async function fetchMarketIndicators(
     series: { years: [2021, 2022, 2023, 2024, 2025], values: [3.6, 4.0, 4.2, 4.1, 4.3] },
   };
 
-  // Use OpenAI web_search_preview to retrieve sources and insights
+  // Use OpenAI web_search to retrieve sources and insights
   try {
     const yearNow = new Date().getFullYear();
     const prompt = `You are a market analyst. Using web search, produce:
@@ -205,10 +206,10 @@ Context terms from the appraisal results (use to refine the search and make insi
       .join(", ")}.`;
 
     const response = await openai.responses.create({
-      model: "gpt-4.1",
+      model: OPENAI_MODEL,
       tools: [
         {
-          type: "web_search_preview",
+          type: "web_search",
           search_context_size: "high",
         },
       ],

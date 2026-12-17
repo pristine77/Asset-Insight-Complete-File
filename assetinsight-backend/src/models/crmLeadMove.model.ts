@@ -3,7 +3,7 @@
  * 2026-11-20: "Tanner has 15,000 leads from Winnipeg but he is now the sales
  * person in Edmonton"). Leads keep no history of their owners, so every move
  * is recorded here: who moved how many and which leads, from whom to whom,
- * under which filters. Written once, never changed.
+ * under which filters. Created before moving, then records completed batches.
  */
 import mongoose, { Document, Schema } from "mongoose";
 
@@ -16,6 +16,8 @@ export interface ICrmLeadMove extends Document {
   filters: Record<string, unknown>;
   leadIds: mongoose.Types.ObjectId[];
   count: number;
+  plannedCount: number;
+  state: "pending" | "completed" | "partial";
   createdAt: Date;
 }
 
@@ -27,8 +29,10 @@ const crmLeadMoveSchema = new Schema<ICrmLeadMove>(
     toLabel: { type: String, required: true, immutable: true },
     movedBy: { type: Schema.Types.ObjectId, ref: "User", required: true, immutable: true },
     filters: { type: Schema.Types.Mixed, default: {}, immutable: true },
-    leadIds: { type: [Schema.Types.ObjectId], default: [], immutable: true },
-    count: { type: Number, required: true, immutable: true },
+    leadIds: { type: [Schema.Types.ObjectId], default: [] },
+    count: { type: Number, required: true },
+    plannedCount: { type: Number, required: true, immutable: true },
+    state: { type: String, enum: ["pending", "completed", "partial"], required: true },
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );

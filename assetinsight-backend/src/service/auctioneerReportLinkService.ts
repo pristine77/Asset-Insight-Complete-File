@@ -258,7 +258,7 @@ export async function applyPreviewScheduleAItemRule<T extends Record<string, any
   const workItemId = asObjectId(plainId(input.workItemId));
   if (!workItemId) return previewData;
   const item = await AuctioneerWorkItem.findById(workItemId)
-    .select("kind contract.hasScheduleA scheduleAChoices proposalList status delivery.status")
+    .select("kind scheduleAConfirmed contract.hasScheduleA scheduleAChoices proposalList status delivery.status")
     .lean();
   if (!item || !requiresScheduleAItem(item as any) ||
       item.status === "sent" || item.delivery?.status === "sent") {

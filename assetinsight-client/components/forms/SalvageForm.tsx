@@ -3,9 +3,10 @@
 import { cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAuthContext } from "@/context/AuthContext";
 import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
-import { SalvageService, SALVAGE_MAX_IMAGES, type SalvageDetails, type SalvageAssessmentInputs } from "@/services/salvage";
+import { SalvageService, SALVAGE_MAX_IMAGES, salvagePhotoError, type SalvageDetails, type SalvageAssessmentInputs } from "@/services/salvage";
 import { X, Upload, Camera, Download, LoaderCircle, CheckCircle2, Check, FileText, MapPin, MessageSquare, Users } from "lucide-react";
 import { toast } from "@/components/ui/toast";
+import SalvageThumbnail from "./salvage/SalvageThumbnail";
 import SalvageCamera from "./salvage/SalvageCamera";
 import ImageAnnotatorModal, { type AnnotatorAction, type DamageLoop } from "./salvage/ImageAnnotatorModal";
 import { salvageSystemText } from "@/lib/salvagePresentation";
@@ -168,8 +169,10 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
   const unitOneFields: readonly UnitOneField[] = prefill ? [...UNIT_ONE_IDENTITY_FIELDS, ...UNIT_ONE_FIELDS] : UNIT_ONE_FIELDS;
 
   const [images, setImages] = useState<File[]>([]);
-  const [previews, setPreviews] = useState<string[]>([]);
+  const photoCount = images.length + units.reduce((sum, unit) => sum + unit.images.length, 0);
+  const remaining = SALVAGE_MAX_IMAGES - photoCount;
   const [error, setError] = useState<string | null>(null);
+  const [photoWarning, setPhotoWarning] = useState<string | null>(null);
   // After a Create Report stopped for empty required boxes, each says "Required" until filled.
   const [showMissing, setShowMissing] = useState(false);
   const isMissing = (key: keyof SalvageDetails) => showMissing && !String(details[key] || "").trim();
@@ -177,8 +180,6 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
   const submissionInFlightRef = useRef(false);
   const submissionIdRef = useRef<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
-  // Photos shrunk to about 200 KB before the upload starts (owner, 2026-12-16).
-  const [preparing, setPreparing] = useState<{ done: number; total: number } | null>(null);
   const [acceptedMessage, setAcceptedMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -219,44 +220,19 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
     setDetails((prev) => ({ ...prev, assessment_inputs: { ...prev.assessment_inputs, [key]: value } }));
   }
 
-  // Unit 1's room: the report's 200 photos less those of units 2 onward (owner, 2026-12-16).
-  const imageRoom = Math.max(0, SALVAGE_MAX_IMAGES - units.reduce((sum, unit) => sum + unit.images.length, 0));
-
-  function handleImagesChange(files: FileList | null) {
-    if (!files || submissionInFlightRef.current) return;
-    const incoming = Array.from(files);
-    setImages((prev) => {
-      const combined = [...prev, ...incoming];
-      if (combined.length > imageRoom) {
-        setError(`A report can have up to ${SALVAGE_MAX_IMAGES} photos across all its units. Extra files were not added.`);
-      } else {
-        setError(null);
-      }
-      return combined.slice(0, imageRoom);
-    });
+  function addPhotos(files: File[]) {
+    if (!files.length || submissionInFlightRef.current) return;
+    const incoming = files.slice(0, remaining);
+    const invalid = salvagePhotoError(incoming);
+    if (invalid) {
+      setPhotoWarning(invalid);
+      return;
+    }
+    setPhotoWarning(files.length > remaining
+      ? `You can upload up to ${SALVAGE_MAX_IMAGES} photos across all units. Extra files were not added.`
+      : null);
+    setImages((prev) => [...prev, ...incoming]);
   }
-
-  function addCapturedImages(files: File[]) {
-    if (!files || files.length === 0 || submissionInFlightRef.current) return;
-    setImages((prev) => {
-      const combined = [...prev, ...files];
-      if (combined.length > imageRoom) {
-        toast.warn(
-          `Reached maximum of ${SALVAGE_MAX_IMAGES} photos for this report. Some captures were not added.`
-        );
-      }
-      return combined.slice(0, imageRoom);
-    });
-  }
-
-  useEffect(() => {
-    // Thumbnails show a marked photo with its loops; the upload stays clean.
-    const urls = images.map((file, index) => URL.createObjectURL(photoEdits[index]?.displayFile || file));
-    setPreviews(urls);
-    return () => {
-      urls.forEach((u) => URL.revokeObjectURL(u));
-    };
-  }, [images, photoEdits]);
 
   async function downloadAllImagesZip() {
     try {
@@ -286,6 +262,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
 
   function removeImage(index: number) {
     if (submissionInFlightRef.current) return;
+    setPhotoWarning(null);
     setImages((prev) => prev.filter((_, i) => i !== index));
     setPhotoEdits((prev) => prev.filter((_, i) => i !== index));
   }
@@ -326,7 +303,6 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       setSubmitting(true);
       onSubmittingChange?.(true);
       setUploadProgress(0);
-      setPreparing(null);
       setError(null);
 
       // A Salvage Appraisal's report is always its work item's one report
@@ -351,9 +327,6 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
 
       const res = await SalvageService.create(payload, images, {
         ...(auctioneer ? { authSession: owner.session } : {}),
-        onPreparingProgress: (done, total) => {
-          if (stillCurrent()) setPreparing(done < total ? { done, total } : null);
-        },
         onUploadProgress: (fraction) => {
           if (stillCurrent()) setUploadProgress(Math.round(fraction * 100));
         },
@@ -375,7 +348,6 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       } catch {}
       // Clear local form state and notify parent to close
       setImages([]);
-      setPreviews([]);
       setPhotoEdits([]);
       setUnits([]);
       onSubmittingChange?.(false);
@@ -409,14 +381,10 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       <section role="status" aria-live="polite" aria-label="Salvage upload status" className="app-surface mx-auto flex w-full max-w-lg flex-col items-center gap-4 p-6 text-center">
         <LoaderCircle className="h-8 w-8 animate-spin text-[var(--app-accent)] motion-reduce:animate-none" aria-hidden />
         <h2 className="text-lg font-semibold text-[var(--app-text)]">
-          {preparing ? "Preparing photos" : uploadProgress < 100 ? "Uploading salvage report" : "Confirming your upload"}
+          {uploadProgress < 100 ? "Uploading salvage report" : "Confirming your upload"}
         </h2>
-        {preparing ? (
-          <progress aria-label="Photo preparation progress" value={preparing.done} max={preparing.total} className="h-2 w-full accent-[var(--app-accent)]" />
-        ) : (
-          <progress aria-label="Report upload progress" value={uploadProgress} max={100} className="h-2 w-full accent-[var(--app-accent)]" />
-        )}
-        <p className="text-sm text-[var(--app-text)]">{preparing ? `${preparing.done} of ${preparing.total} photos made upload-sized` : `${uploadProgress}% uploaded`} · {images.length + units.reduce((sum, unit) => sum + unit.images.length, 0)} photo{images.length + units.reduce((sum, unit) => sum + unit.images.length, 0) === 1 ? "" : "s"}{units.length ? ` · ${units.length + 1} units` : ""}</p>
+        <progress aria-label="Report upload progress" value={uploadProgress} max={100} className="h-2 w-full accent-[var(--app-accent)]" />
+        <p className="text-sm text-[var(--app-text)]">{uploadProgress}% uploaded · {photoCount} photo{photoCount === 1 ? "" : "s"}{units.length ? ` · ${units.length + 1} units` : ""}</p>
         <p className="text-sm text-[var(--app-text-muted)]">Keep this page open until the server accepts the upload. Closing now may lose this submission. Report generation and approval continue in the background afterward.</p>
       </section>
     );
@@ -522,7 +490,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
           </div>
         </CollapsibleSection>
 
-        <CollapsibleSection step={2} title="Photos" description={`Up to ${SALVAGE_MAX_IMAGES} photos per report, shared by all its units. Choose Mark damage on a photo and draw a loop around each damaged area; the software inspects inside the loops closely.`} icon={<Camera />}>
+        <CollapsibleSection step={2} title="Photos" description={`Up to ${SALVAGE_MAX_IMAGES} photos across all units, 25 MB per photo. Use Mark damage to draw a loop around each area for closer inspection.`} icon={<Camera />}>
           <div className="grid gap-3">
             <section className="rounded-lg border border-[var(--app-info-border,var(--app-border))] bg-[var(--app-info-soft)] px-3 py-2.5" aria-labelledby="salvage-photo-details-heading">
               <h3 id="salvage-photo-details-heading" className="text-sm font-semibold text-[var(--app-text)]">Vehicle details come from your photos</h3>
@@ -535,17 +503,17 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
               accept="image/*"
               multiple
               onChange={(e) => {
-                handleImagesChange(e.target.files);
+                addPhotos(Array.from(e.target.files || []));
                 e.currentTarget.value = "";
               }}
               className="sr-only"
             />
             <div className="flex flex-wrap items-center gap-2">
-              <button type="button" onClick={() => fileInputRef.current?.click()} disabled={images.length >= imageRoom} className="app-button app-button--secondary">
+              <button type="button" onClick={() => fileInputRef.current?.click()} disabled={remaining <= 0} className="app-button app-button--secondary">
                 <Upload className="h-4 w-4" aria-hidden="true" />
                 Select Images
               </button>
-              <button type="button" onClick={() => setCameraOpen(true)} disabled={images.length >= imageRoom} className="app-button app-button--secondary">
+              <button type="button" onClick={() => setCameraOpen(true)} disabled={remaining <= 0} className="app-button app-button--secondary">
                 <Camera className="h-4 w-4" aria-hidden="true" />
                 Open Camera
               </button>
@@ -553,15 +521,16 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
                 <Download className="h-4 w-4" aria-hidden="true" />
                 Download ZIP
               </button>
-              <p className="ml-auto text-xs font-semibold tabular-nums text-[var(--app-text-muted)]">Selected: {images.length}/{imageRoom} photos</p>
+              <p className="ml-auto text-xs font-semibold tabular-nums text-[var(--app-text-muted)]">Selected: {photoCount}/{SALVAGE_MAX_IMAGES} photos</p>
             </div>
+            {photoWarning ? <p role="alert" className="text-sm text-[var(--app-danger)]">{photoWarning}</p> : null}
             {images.length > 0 ? (
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-                {previews.map((src, idx) => (
+                {images.map((file, idx) => (
                   <div key={idx} className="group relative overflow-hidden rounded-lg border border-[var(--app-border)]">
-                    <img
-                      src={src}
-                      alt={images[idx]?.name || `image-${idx + 1}`}
+                    <SalvageThumbnail
+                      file={photoEdits[idx]?.displayFile || file}
+                      alt={file.name || `image-${idx + 1}`}
                       className="h-24 w-full cursor-crosshair object-cover"
                       onClick={() => openAnnotator(idx)}
                     />
@@ -619,7 +588,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
         </CollapsibleSection>
 
         <CollapsibleSection step={4} title="More units" description="One report can cover several units, such as a truck and its trailers or a row of grain bins. Each unit gets its own pages, value and reserve, and a total on the summary." icon={<Layers />} optional>
-          <SalvageUnitsEditor units={units} onChange={setUnits} disabled={submitting} unitOnePhotos={images.length} />
+          <SalvageUnitsEditor primaryPhotoCount={images.length} units={units} onChange={setUnits} disabled={submitting} />
         </CollapsibleSection>
 
         <CollapsibleSection step={5} title="Canadian market & loss details" description="Enter verified facts; leave anything unknown blank. Market and date identify the comparable search area. A documented brand must match the registration or inspection evidence—it must not be guessed from damage." icon={<MapPin />}>
@@ -687,7 +656,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
           <button type="button" className="app-button" onClick={onCancel} disabled={submitting}>
             Cancel
           </button>
-          <span className="hidden text-xs tabular-nums text-[var(--app-text-muted)] sm:ml-auto sm:inline">{images.length} photo{images.length === 1 ? "" : "s"} selected</span>
+          <span className="hidden text-xs tabular-nums text-[var(--app-text-muted)] sm:ml-auto sm:inline">{photoCount} photo{photoCount === 1 ? "" : "s"} selected</span>
           <button type="submit" className="app-button app-button--primary min-w-36" disabled={submitting}>
             {!submitting && <Check className="size-4" aria-hidden="true" />}
             {submitting ? "Creating..." : "Create Report"}
@@ -698,13 +667,13 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
       <SalvageCamera
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}
-        onAdd={(files) => addCapturedImages(files)}
+        onAdd={addPhotos}
         downloadPrefix={(
           details.file_number ||
           details.claim_number ||
           "salvage"
         ).replace(/[^a-zA-Z0-9_-]/g, "-")}
-        maxCount={Math.max(0, imageRoom - images.length)}
+        maxCount={remaining}
       />
       {/* Annotator modal for drawing/text */}
       <ImageAnnotatorModal

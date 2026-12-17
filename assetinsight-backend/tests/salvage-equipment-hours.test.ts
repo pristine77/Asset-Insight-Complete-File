@@ -75,6 +75,18 @@ describe("Salvage equipment measured in hours", () => {
     expect(exclusionsOf(report)[0]).toContain("Missing verified odometer evidence");
   });
 
+  it.each([
+    ["Engine hours: unknown; odometer shows 5,801 km", false],
+    ["Engine hours: 5,801 km", false],
+    ["Hour meter reads 5,801", true],
+    ["5,801hrs", true],
+  ])("requires the numeric reading to be tied to hours in %s", (quote, supported) => {
+    const item = listing(1);
+    item.ref.excerpt += ` ${quote}`;
+    item.data.evidence.odometer.quote = quote;
+    expect(exclusionsOf(assess(tractor, [item]))[0].includes("Missing verified odometer evidence")).toBe(!supported);
+  });
+
   it("no longer rejects every comparable when the subject's usage is unknown", () => {
     const unknownUsage = { ...tractor, odometer: null, odometerUnit: null };
     const report = assess(unknownUsage, [listing(1), listing(2, { odometer: null, odometerUnit: null }), listing(3, { odometer: 120000, odometerUnit: "km" })]);

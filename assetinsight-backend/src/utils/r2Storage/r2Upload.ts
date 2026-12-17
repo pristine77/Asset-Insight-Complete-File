@@ -420,6 +420,9 @@ type R2WriteOptions = {
   preventOverwrite?: boolean;
   /** Optional exact-length binding for restricted native upload capabilities. */
   contentLength?: number;
+  /** Bind Salvage requests to the signed MIME type and optional browser digest. */
+  bindContentType?: boolean;
+  checksumSHA256?: string;
 };
 
 const parsePositiveInteger = (value: string | undefined, fallback: number): number => {
@@ -751,8 +754,14 @@ const signR2Put = async (bucketName: string, key: string, contentType: string, e
       ContentType: contentType,
       ...(options.preventOverwrite ? { IfNoneMatch: "*" } : {}),
       ...(options.contentLength !== undefined ? { ContentLength: options.contentLength } : {}),
+      ...(options.checksumSHA256 ? { ChecksumSHA256: options.checksumSHA256 } : {}),
     }),
-    { expiresIn: expiresInSeconds }
+    {
+      expiresIn: expiresInSeconds,
+      ...(options.bindContentType ? { signableHeaders: new Set(["content-type"]) } : {}),
+      // R2 validates this as a header. A digest only in the URL is insufficient.
+      ...(options.checksumSHA256 ? { unhoistableHeaders: new Set(["x-amz-checksum-sha256"]) } : {}),
+    }
   );
 };
 
@@ -1154,6 +1163,19 @@ export const uploadFilePathToR2 = async (
     typeof sizeBytes === "number" && Number.isSafeInteger(sizeBytes) && sizeBytes >= 0
       ? sizeBytes
       : (await fs.promises.stat(filePath)).size;
+  // A Salvage ZIP can exceed the single-PUT limit. Only immutable publications
+  // explicitly opt in. Conditional writes must remain single, create-only PUTs.
+  if (options.multipart && !options.preventOverwrite && expectedSize >= R2_BUFFER_MULTIPART_THRESHOLD_BYTES) {
+    assertCanonicalR2ObjectKey(fileName);
+    const body = fs.createReadStream(filePath);
+    try {
+      const upload = createR2StreamingUpload({ bucketName, key: fileName, body, contentType, contentLength: expectedSize });
+      await upload.done();
+    } finally {
+      body.destroy();
+    }
+    return getR2PublicUrl(fileName, storageTarget);
+  }
   await putR2ObjectWithRetry({
     bucketName,
     key: fileName,

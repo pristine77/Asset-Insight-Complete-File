@@ -1,4 +1,4 @@
-import { SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
+import { SALVAGE_MAX_PHOTOS } from "../utils/salvagePhotoLimits.js";
 /**
  * Report sections the software drafts for the appraiser to edit (owner,
  * 2026-12-05: "Any section that the software can build and user can edit?" -

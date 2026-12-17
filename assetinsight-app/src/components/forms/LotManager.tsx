@@ -23,6 +23,7 @@ import {
   withSavedPhotoEdits,
   withoutPhotoEdits,
 } from '../../utils/photoFileUtils';
+import { alertStartedUploadMedia } from './startedUploadMedia';
 import { countFormLotVideos } from '../../utils/videoCounts';
 
 interface ImageInfo {
@@ -64,6 +65,7 @@ interface LotManagerProps {
   /** Invalidates an open picker when the form or Arrival request changes. */
   photoPickerContextKey?: string;
   photoPickerDisabled?: boolean;
+  startedUploadMediaLocked?: boolean;
 }
 
 const MAX_ASSET_LOT_PHOTOS = 200;
@@ -135,6 +137,7 @@ const LotManager = ({
   photosOnly = false,
   photoPickerContextKey = '',
   photoPickerDisabled = false,
+  startedUploadMediaLocked = false,
 }: LotManagerProps) => {
   const [expandedLot, setExpandedLot] = useState<number | null>(
     activeLotIdx >= 0 ? activeLotIdx : null
@@ -148,6 +151,10 @@ const LotManager = ({
   const editClipboardRef = useRef<ImageAdjustments | null>(null);
   const lotsRef = useRef(lots);
   lotsRef.current = lots;
+  // These actions can delete an edited file before setLots runs. Recheck at
+  // confirmation time in case the upload started while a dialog was open.
+  const mediaLockedRef = useRef(startedUploadMediaLocked);
+  mediaLockedRef.current = startedUploadMediaLocked;
   const pickerMountedRef = useRef(true);
   const pickerBusyRef = useRef(false);
   const [pickingPhotos, setPickingPhotos] = useState(false);
@@ -337,6 +344,7 @@ const LotManager = ({
 
   const removeImage = useCallback(
     async (lotIdx: number, imgIdx: number) => {
+      if (mediaLockedRef.current) { alertStartedUploadMedia(); return; }
       const target = lots[lotIdx]?.files?.[imgIdx];
       await ImageEditService.deleteEditedImage(target?.editedUri);
 
@@ -355,6 +363,7 @@ const LotManager = ({
   const deleteCurrentViewerImage = useCallback(() => {
     if (viewerLotIdx === null) return;
     
+    if (mediaLockedRef.current) { alertStartedUploadMedia(); return; }
     Alert.alert('Delete Image', 'Are you sure you want to delete this image?', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -391,6 +400,7 @@ const LotManager = ({
   };
 
   const removeVideo = (lot: MixedLot, label: string) => {
+    if (mediaLockedRef.current) { alertStartedUploadMedia(); return; }
     const video = lot.videoFile;
     if (!video) return;
     const missing = isMissingMedia(video);
@@ -413,6 +423,7 @@ const LotManager = ({
   };
 
   const removeMissingPhoto = (lot: MixedLot, file: PhotoFile, slot: 'files' | 'extraFiles') => {
+    if (mediaLockedRef.current) { alertStartedUploadMedia(); return; }
     Alert.alert('Remove missing photo?', 'This removes the marker from this draft. You can add the original again if you find it.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Remove', style: 'destructive', onPress: () => {
@@ -538,6 +549,7 @@ const LotManager = ({
 
   const openEditor = useCallback(() => {
     if (!currentViewerPhoto) return;
+    if (mediaLockedRef.current) { alertStartedUploadMedia(); return; }
     setEditorVisible(true);
   }, [currentViewerPhoto]);
 
@@ -549,6 +561,7 @@ const LotManager = ({
     async ({ adjustments, editedUri }: { adjustments?: ImageAdjustments; editedUri?: string | null }) => {
       if (viewerLotIdx === null || !currentViewerPhoto) return;
 
+      if (mediaLockedRef.current) { alertStartedUploadMedia(); return; }
       const previousEditedUri = currentViewerPhoto.editedUri;
 
       if (!adjustments || !editedUri) {

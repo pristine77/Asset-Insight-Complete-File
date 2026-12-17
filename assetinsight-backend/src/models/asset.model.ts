@@ -138,6 +138,7 @@ export type ReportStatus = 'draft' | 'processing' | 'preview' | 'pending_approva
 
 export interface IAssetReport extends Document {
   user: mongoose.Schema.Types.ObjectId;
+  updatedAt?: Date;
   grouping_mode: AssetGroupingMode;
   imageUrls: string[];
   videoUrls: string[];
@@ -256,6 +257,15 @@ export interface IAssetReport extends Document {
   release_assigned_source?: string;
   release_assignment_email_sent_at?: Date | null;
   release_assignment_email_claim_token?: string | null;
+  workflow_reminders?: Partial<Record<"approval" | "release", {
+    recipient: mongoose.Schema.Types.ObjectId;
+    token: string;
+    payloadHash: string;
+    requestedAt: Date;
+    attemptedAt: Date;
+    sentAt?: Date;
+    sentBy?: mongoose.Schema.Types.ObjectId;
+  }>>;
   released_by?: mongoose.Schema.Types.ObjectId | null;
   released_at?: Date | null;
   decline_reason?: string;
@@ -582,6 +592,7 @@ const AssetReportSchema: Schema<IAssetReport> = new Schema(
     release_assigned_source: { type: String },
     release_assignment_email_sent_at: { type: Date, default: null },
     release_assignment_email_claim_token: { type: String, select: false },
+    workflow_reminders: { type: Schema.Types.Mixed, select: false },
     released_by: { type: Schema.Types.ObjectId, ref: "User", default: null },
     released_at: { type: Date, default: null },
     decline_reason: { type: String },

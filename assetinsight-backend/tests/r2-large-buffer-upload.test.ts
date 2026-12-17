@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { S3Client } from "@aws-sdk/client-s3";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { R2_BUFFER_MULTIPART_THRESHOLD_BYTES, uploadBufferToR2 } from "../src/utils/r2Storage/r2Upload.js";
+import { R2_BUFFER_MULTIPART_THRESHOLD_BYTES, uploadBufferToR2, uploadFilePathToR2 } from "../src/utils/r2Storage/r2Upload.js";
 
 const envNames = ["R2_BUCKET_NAME", "R2_BUCKET", "R2_PUBLIC_URL", "R2_CUSTOM_DOMAIN", "R2_LEGACY_BUCKET_NAME", "R2_LEGACY_PUBLIC_URL"] as const;
 const originalEnvironment = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
@@ -52,6 +55,28 @@ function install(handler?: (command: any) => Promise<any> | any) {
 const ofType = (name: string) => commands.filter(command => command.constructor.name === name);
 
 describe("large R2 buffer publication", () => {
+  it("streams an immutable Salvage ZIP from disk in ordered bounded parts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "salvage-parts-"));
+    const file = join(dir, "photos.zip");
+    try {
+      await writeFile(file, bytes);
+      install();
+      const url = await uploadFilePathToR2(file, "application/zip", "asset-insight", key, undefined, { multipart: true });
+      expect(url).toBe(`https://assetinsight.test/${key}`);
+      expect(ofType("PutObjectCommand")).toHaveLength(0);
+      expect(ofType("CompleteMultipartUploadCommand")).toHaveLength(1);
+      const parts = ofType("UploadPartCommand").sort((a, b) => a.input.PartNumber - b.input.PartNumber);
+      expect(parts).toHaveLength(Math.ceil(bytes.length / partSize));
+      const digest = createHash("sha256");
+      for (const { input } of parts) {
+        expect(input.Body.length).toBeLessThanOrEqual(partSize);
+        digest.update(input.Body);
+      }
+      expect(digest.digest("hex")).toEqual(createHash("sha256").update(bytes).digest("hex"));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it("retains single PUT below the threshold and conditional flags for small uploads", async () => {
     install();
     const small = bytes.subarray(0, R2_BUFFER_MULTIPART_THRESHOLD_BYTES - 1);

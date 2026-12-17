@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SalvageService, type CreateOptions, type SalvageCreateResponse } from "@/services/salvage";
 import SalvageForm from "./SalvageForm";
@@ -42,8 +42,7 @@ describe("Salvage form upload/acceptance workflow", () => {
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
   });
 
-  // 200 photos per report (owner, 2026-12-16; it was 50).
-  it("keeps all 200 selected photos, locks same-tick duplicate submits and shows preparing, upload then accepted state", async () => {
+  it("keeps all 500 selected photos, locks same-tick duplicate submits and shows upload then accepted state", async () => {
     let resolve!: (value: SalvageCreateResponse) => void;
     let options: CreateOptions | undefined;
     vi.mocked(SalvageService.create).mockImplementation((_details, _images, createOptions) => {
@@ -55,10 +54,11 @@ describe("Salvage form upload/acceptance workflow", () => {
     const onCancel = vi.fn();
     render(<SalvageForm onSuccess={onSuccess} onCancel={onCancel} onSubmittingChange={onSubmittingChange} />);
     fillForm();
-    const files = addPhotos(200);
-    expect(screen.getByText("Selected: 200/200 photos")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Select Images" })).toBeDisabled();
+    const select = screen.getByRole("button", { name: "Select Images" });
     const form = screen.getByRole("button", { name: "Create Report" }).closest("form")!;
+    const files = addPhotos(500);
+    expect(screen.getByText("Selected: 500/500 photos")).toBeVisible();
+    expect(select).toBeDisabled();
     act(() => {
       fireEvent.submit(form);
       fireEvent.submit(form);
@@ -72,12 +72,6 @@ describe("Salvage form upload/acceptance workflow", () => {
     const leavingDuringUpload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(leavingDuringUpload);
     expect(leavingDuringUpload.defaultPrevented).toBe(true);
-    act(() => options?.onPreparingProgress?.(40, 200));
-    expect(screen.getByRole("status")).toHaveTextContent("Preparing photos");
-    expect(screen.getByRole("status")).toHaveTextContent("40 of 200 photos made upload-sized");
-    expect(screen.getByRole("progressbar", { name: "Photo preparation progress" })).toHaveAttribute("value", "40");
-    act(() => options?.onPreparingProgress?.(200, 200));
-    expect(screen.getByRole("status")).toHaveTextContent("Uploading salvage report");
     act(() => options?.onUploadProgress?.(0.5));
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "50");
     act(() => options?.onUploadProgress?.(1));
@@ -103,7 +97,7 @@ describe("Salvage form upload/acceptance workflow", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create Report" })));
     expect(screen.getByRole("alert")).toHaveTextContent("Upload failed");
     expect(screen.getByDisplayValue("Important damage notes")).toBeVisible();
-    expect(screen.getByText("Selected: 11/200 photos")).toBeVisible();
+    expect(screen.getByText("Selected: 11/500 photos")).toBeVisible();
     expect(screen.getAllByRole("img")).toHaveLength(11);
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create Report" })));
     expect(SalvageService.create).toHaveBeenCalledTimes(2);
@@ -155,11 +149,36 @@ describe("Salvage form upload/acceptance workflow", () => {
     fetchSpy.mockRestore();
   });
 
-  it("warns clearly when a selection would exceed the backend's 200-photo limit", () => {
+  it("warns clearly when a selection would exceed the backend's 500-photo limit", () => {
     render(<SalvageForm />);
-    addPhotos(201);
+    addPhotos(501);
     expect(screen.getByRole("alert")).toHaveTextContent("Extra files were not added");
-    expect(screen.getByText("Selected: 200/200 photos")).toBeVisible();
+    expect(screen.getByText("Selected: 500/500 photos")).toBeVisible();
+  });
+
+  it("shares the remaining space between the camera, main selection and additional units", () => {
+    render(<SalvageForm />);
+    fireEvent.click(screen.getByRole("button", { name: "Add another unit" }));
+    const input = screen.getByLabelText("Photos for this unit");
+    const camera = screen.getByRole("button", { name: "Open Camera" });
+    const select = screen.getByRole("button", { name: "Select Images" });
+    const add = screen.getByRole("button", { name: "Add photos" });
+    addPhotos(499);
+    expect(camera).toBeEnabled();
+    const file = new File(["image"], "unit.jpg", { type: "image/jpeg" });
+    fireEvent.change(input, { target: { files: [file, file] } });
+    const unit = within(input.parentElement!);
+    expect(unit.getByText(/Extra files were not added/)).toBeVisible();
+    expect(screen.getByText("Selected: 500/500 photos")).toBeVisible();
+    expect(select).toBeDisabled();
+    expect(camera).toBeDisabled();
+    expect(add).toBeDisabled();
+    expect(unit.getByAltText("Unit photo 1")).toHaveAttribute("loading", "lazy");
+    fireEvent.click(unit.getByLabelText("Remove unit photo 1"));
+    expect(select).toBeEnabled();
+    expect(camera).toBeEnabled();
+    expect(add).toBeEnabled();
+    expect(screen.getByText("Selected: 499/500 photos")).toBeVisible();
   });
 
   // Owner 2026-12-05: every box the report needs is mandatory; the rest may stay blank.

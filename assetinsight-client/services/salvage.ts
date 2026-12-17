@@ -1,15 +1,41 @@
 import API, { type RetriableAxiosConfig } from "@/lib/api";
-import type { AuthSessionSnapshot } from "@/lib/auth-storage";
+import { assertAuthSessionCurrent, captureAuthSession, type AuthSessionSnapshot } from "@/lib/auth-storage";
+import { uploadReportFilesDirectToR2 } from "./directUpload";
 import type { AxiosProgressEvent } from "axios";
 import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import { editableSalvageReportContext, type SalvageReportContext, type SalvageReportEnrichment } from "@/lib/salvageReportEnrichment";
 import type { SalvageSoftwareDrafts, SalvageUnitSoftwareDrafts } from "@/lib/salvageSoftwareDrafts";
-import { shrinkSalvagePhotos } from "@/lib/salvagePhotoShrink";
 export type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence, SalvageReference } from "@/lib/salvageAssessment";
 
-// Matches the shared web/mobile backend limit: 200 photos per report, shared by
-// all its units (owner, 2026-12-16; it was 50, plus 150 for units 2 onward).
-export const SALVAGE_MAX_IMAGES = 200;
+// One budget shared by the primary and additional units.
+export const SALVAGE_MAX_IMAGES = 500;
+const MAX_PHOTO_BYTES = 25 * 1024 * 1024;
+const IMAGE_TYPES = new Map([
+  ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["png", "image/png"], ["webp", "image/webp"],
+  ["heic", "image/heic"], ["heif", "image/heif"], ["gif", "image/gif"], ["bmp", "image/bmp"],
+  ["tiff", "image/tiff"], ["tif", "image/tiff"],
+]);
+
+function photoType(file: File) {
+  const type = file.type.toLowerCase();
+  if (!type || type === "application/octet-stream") return IMAGE_TYPES.get(file.name.split(".").pop()?.toLowerCase() || "");
+  if (type === "image/jpg" || type === "image/pjpeg") return "image/jpeg";
+  return Array.from(IMAGE_TYPES.values()).includes(type) ? type : undefined;
+}
+
+export function salvagePhotoError(files: File[]): string | undefined {
+  for (const file of files) {
+    if (!file.size) return `${file.name} is empty. Select the original photo.`;
+    if (file.size > MAX_PHOTO_BYTES) return `${file.name} is too large. Choose a photo up to 25 MB.`;
+    if (!photoType(file)) return `${file.name} is not a supported photo. Choose JPEG, PNG, WebP, HEIC, HEIF, TIFF, BMP or GIF.`;
+  }
+}
+
+async function photoChecksum(file: File) {
+  if (!globalThis.crypto?.subtle || typeof file.arrayBuffer !== "function") return undefined;
+  const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export type SalvageDamageMark = {
   photoIndex: number;
@@ -26,8 +52,6 @@ export type SalvageDamageMark = {
 export type SalvageRepairSummary = Partial<Record<"parts" | "labour" | "betterment" | "shop_supplies" | "miscellaneous" | "taxes", number | null>>;
 export const SALVAGE_LOSS_STATUSES = ["Repairable", "Constructive Total Loss", "To Be Determined", "No Damage", "Not Listed on the Policy"] as const;
 export const SALVAGE_MAX_ADDITIONAL_UNITS = 9;
-/** Units 2 onward share the report's photos with unit 1. */
-export const SALVAGE_MAX_ADDITIONAL_UNIT_PHOTOS = SALVAGE_MAX_IMAGES;
 export type SalvageUnitFields = {
   unit_label?: string; licence_plate?: string; limit_of_insurance?: string; coverage?: string; deductible?: string;
   hours?: string; pre_existing_damage?: string; damage_comments?: string; loss_status?: string;
@@ -149,8 +173,6 @@ export type SalvageCreateResponse = {
 
 export type CreateOptions = {
   onUploadProgress?: (fraction: number) => void;
-  /** Photos shrunk so far before the upload starts (lib/salvagePhotoShrink.ts). */
-  onPreparingProgress?: (done: number, total: number) => void;
   authSession?: AuthSessionSnapshot;
 };
 
@@ -259,6 +281,50 @@ export function salvageEditableData(data: SalvagePreviewData): SalvagePreviewDat
     [key, key === "report_context" ? editableSalvageReportContext(data[key]) : key === "additional_units" ? editableUnits(data[key]) : data[key]]));
 }
 
+// Hundreds of annotated photos can otherwise exceed the metadata limit even
+// with all image bytes in storage. Thin only the new submission, preserving
+// each loop's bounds, point order and most pronounced turns in each interval.
+function compactCreateMarks(details: SalvageDetails): SalvageDetails {
+  const loops = [details, ...(details.additional_units || [])].flatMap(unit =>
+    (unit.damage_marks || []).flatMap(mark => mark.loops));
+  const maxPoints = 120_000; // ~1.9 MB at the editor's 4-decimal precision.
+  if (loops.reduce((sum, loop) => sum + loop.points.length, 0) <= maxPoints) return details;
+  const limit = Math.floor(maxPoints / loops.length);
+  const thin = (points: [number, number][]) => {
+    if (points.length <= limit) return points;
+    const keep = new Set([0, points.length - 1]);
+    for (const axis of [0, 1]) {
+      let min = 0, max = 0;
+      points.forEach((point, index) => {
+        if (point[axis] < points[min][axis]) min = index;
+        if (point[axis] > points[max][axis]) max = index;
+      });
+      keep.add(min);
+      keep.add(max);
+    }
+    const groups = limit - keep.size;
+    for (let group = 0; group < groups; group++) {
+      const a = Math.floor(group * (points.length - 1) / groups);
+      const b = Math.floor((group + 1) * (points.length - 1) / groups);
+      const [x, y] = points[a];
+      let best = a, offset = -1;
+      for (let i = a; i < b; i++) {
+        const distance = Math.abs((points[b][0] - x) * (points[i][1] - y) - (points[b][1] - y) * (points[i][0] - x));
+        if (distance > offset) { best = i; offset = distance; }
+      }
+      keep.add(best);
+    }
+    return points.filter((_, index) => keep.has(index));
+  };
+  const compact = <T extends { damage_marks?: SalvageDamageMark[] }>(unit: T) => ({
+    ...unit,
+    damage_marks: unit.damage_marks?.map(({ photoIndex, loops }) => ({
+      photoIndex, loops: loops.map(({ points }) => ({ points: thin(points) })),
+    })),
+  });
+  return { ...compact(details), additional_units: details.additional_units?.map(compact) };
+}
+
 export const SalvageService = {
   async getReports(view?: "previews"): Promise<{ data: SalvageReport[] }> {
     const { data } = await (view ? API.get<{ data: SalvageReport[] }>("/salvage", { params: { view }, timeout: 30000 }) : API.get<{ data: SalvageReport[] }>("/salvage"));
@@ -299,24 +365,43 @@ export const SalvageService = {
    * details.additional_units; each unit's photo_count is set from its list.
    */
   async create(details: SalvageDetails, images: File[], options?: CreateOptions, unitImages: File[][] = []): Promise<SalvageCreateResponse> {
-    if (images.length > SALVAGE_MAX_IMAGES) {
-      throw new Error(`Salvage reports support up to ${SALVAGE_MAX_IMAGES} images. Remove extra images before submitting.`);
-    }
     const units = (details.additional_units || []).map((unit, index) => ({ ...unit, photo_count: unitImages[index]?.length || 0 }));
-    const unitPhotos = units.reduce((sum, unit) => sum + (unit.photo_count || 0), 0);
-    if (images.length + unitPhotos > SALVAGE_MAX_IMAGES) {
-      throw new Error(`A Salvage report can have up to ${SALVAGE_MAX_IMAGES} photos across all its units.`);
+    if (unitImages.slice(units.length).some((files) => files.length)) {
+      throw new Error("Each photo must belong to a unit in the report.");
     }
-    // Each photo goes at about 200 KB, so 200 photos fit one upload (owner, 2026-12-16).
-    const lists = [images, ...units.map((_unit, index) => unitImages[index] || [])];
-    const shrunk = await shrinkSalvagePhotos(lists.flat(), options?.onPreparingProgress);
-    let start = 0;
-    const [photos, ...unitPhotoLists] = lists.map((list) => shrunk.slice(start, (start += list.length)));
-    const fd = new FormData();
-    fd.append("details", JSON.stringify(units.length ? { ...details, additional_units: units } : details));
-    photos.forEach((file) => fd.append("images", file));
-    unitPhotoLists.forEach((list) => list.forEach((file) => fd.append("unit_images", file)));
+    const payload = units.length ? { ...details, additional_units: units } : details;
+    const photos = [...images, ...unitImages.flat()];
+    if (photos.length > SALVAGE_MAX_IMAGES) {
+      throw new Error(`Salvage reports support up to ${SALVAGE_MAX_IMAGES} images across all units. Remove extra images before submitting.`);
+    }
+    if (photos.length) {
+      const error = salvagePhotoError(photos);
+      if (error) throw new Error(error);
+      const authSession = options?.authSession || captureAuthSession();
+      const files = [];
+      // Hash one file at a time so hundreds of full-resolution photos never
+      // share an ArrayBuffer. Only the manifest and report fields go to the API.
+      for (const [index, file] of photos.entries()) {
+        assertAuthSessionCurrent(authSession);
+        const fieldname: "images" | "unit_images" = index < images.length ? "images" : "unit_images";
+        files.push({ file, fieldname, contentType: photoType(file)!, sha256: await photoChecksum(file) });
+        options?.onUploadProgress?.(0.1 * (index + 1) / photos.length);
+      }
+      const receipt = await uploadReportFilesDirectToR2({
+        endpoint: "/salvage",
+        details: { ...compactCreateMarks(payload), client_submission_id: payload.client_submission_id || crypto.randomUUID() },
+        files, authSession,
+        onUploadProgress: (fraction) => options?.onUploadProgress?.(0.1 + 0.9 * fraction),
+      });
+      if (!receipt?.reportId || receipt.phase !== "processing") {
+        throw new Error("The upload receipt could not be confirmed. Retry this same upload.");
+      }
+      return receipt;
+    }
 
+    // Existing reports with no photos need no storage session.
+    const fd = new FormData();
+    fd.append("details", JSON.stringify(payload));
     const { data } = await API.post<SalvageCreateResponse>("/salvage", fd, {
       ...(options?.authSession ? { _authSession: options.authSession, _retry: true } : {}),
       onUploadProgress: (e: AxiosProgressEvent) => {

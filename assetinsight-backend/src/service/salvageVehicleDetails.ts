@@ -1,5 +1,5 @@
+import { isSalvagePhotoId as validPhotoId, SALVAGE_MAX_PHOTOS } from "../utils/salvagePhotoLimits.js";
 import { assetCategorySpecs } from "../utils/assetCategorySpecs.js";
-import { isSalvagePhotoId, SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 
 /** Workbook entries describe questions, never this vehicle's specifications. */
 export interface SalvageVehicleFieldSchema {
@@ -53,7 +53,6 @@ const text = (value: unknown, limit = 1200): string | null => {
 };
 const normalized = (value: string) => value.normalize("NFKC").toLocaleLowerCase("en-CA").replace(/[^\p{L}\p{N}]/gu, "");
 const has = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
-const validPhotoId = (value: unknown): value is string => isSalvagePhotoId(value);
 const supportedParents = new Set(["Vehicles", "Vocational Trucks", "Trailers"]);
 const catalogue = assetCategorySpecs.filter(item => supportedParents.has(item.parentCategory));
 const categoryNames = new Map(catalogue.map(item => [normalized(item.childCategory), item.childCategory]));

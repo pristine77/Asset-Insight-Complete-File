@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Braces, FileText } from "lucide-react";
+import { ArrowLeft, Braces, ExternalLink, FileText } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { ADMIN_SESSION_EVENT, ADMIN_SESSION_STORAGE } from "@/lib/adminSession";
 import {
@@ -10,6 +10,7 @@ import {
   Box,
   Button,
   CircularProgress,
+  Pagination,
   Stack,
   Tab,
   Tabs,
@@ -19,9 +20,11 @@ import AssetScheduleSheet, {
   type AssetSheetPreviewOrigin,
   type AssetSheetSaveOutcome,
 } from "@/app/components/reports/AssetScheduleSheet";
+import { AssetReportManagers } from "@/app/components/reports/AssetReportWorkflow";
 import ReportLotNavigationControls from "@/app/components/reports/ReportLotNavigationControls";
 import { lotPreviewDisplay, usesLotTitleDescription } from "@/lib/lotPreviewDisplay";
 import SalvageReportEnrichment from "@/app/components/reports/SalvageReportEnrichment";
+import { type SalvagePhoto, salvagePhotoPage, salvagePhotos } from "@/lib/salvagePhotos";
 import { isSalvageReportEnrichment } from "@/lib/salvageReportEnrichment";
 import { ADMIN_MOBILE_TITLEBAR_HEIGHT } from "@/app/components/common/adminLayout.constants";
 import type {
@@ -35,7 +38,7 @@ type ReportDataPageProps = {
   pvOnly?: boolean;
 };
 
-type PreviewTab = "data" | "schedule" | "raw";
+type PreviewTab = "photos" | "data" | "schedule" | "raw";
 
 const HIDDEN_REPORT_DATA_KEYS = new Set(["conditionreportspecsdeleted", "marketcheck"]);
 const IMAGE_FIELD = /(image|photo|thumbnail|picture|media)/i;
@@ -68,6 +71,72 @@ function getImageUrl(value: unknown, fieldName: string) {
     return String((value as { url: unknown }).url);
   }
   return null;
+}
+
+function SalvagePhotoCard({ photo }: { photo: SalvagePhoto }) {
+  const [failed, setFailed] = useState(false);
+  const label = `Photo ${photo.number} · Unit ${photo.unit}`;
+  return (
+    <Box
+      component={photo.url ? "a" : "div"}
+      href={photo.url ?? undefined}
+      target={photo.url ? "_blank" : undefined}
+      rel="noopener noreferrer"
+      aria-label={photo.url ? `Open original ${label}` : undefined}
+      sx={{
+        display: "block", minWidth: 0, borderRadius: 1.5, overflow: "hidden", border: "1px solid",
+        borderColor: "divider", color: "text.primary", textDecoration: "none",
+        "&:any-link:hover, &:focus-visible": { borderColor: "primary.main", color: "primary.main" },
+      }}
+    >
+      <Box sx={{ position: "relative", aspectRatio: "4 / 3", bgcolor: "action.hover", display: "grid", placeItems: "center" }}>
+        {photo.url && !failed ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={photo.url} alt={label} loading="lazy" decoding="async" referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain" }} />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            {photo.url ? "Preview unavailable" : "Original unavailable"}
+          </Typography>
+        )}
+      </Box>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 1.5, py: 1.25 }}>
+        <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{label}</Typography>
+        {photo.url ? <ExternalLink aria-hidden size={15} /> : null}
+      </Stack>
+    </Box>
+  );
+}
+
+function SalvagePhotoGallery({ photos }: { photos: SalvagePhoto[] }) {
+  const [page, setPage] = useState(1);
+  const { current, pages, items } = salvagePhotoPage(photos, page);
+  const top = useRef<HTMLDivElement>(null);
+  return (
+    <Box component="section" aria-label="Salvage photos" sx={{ px: { xs: 2, sm: 3, lg: 4 }, pb: 3 }}>
+      <div ref={top} />
+      <Stack direction={{ xs: "column", sm: "row" }} alignItems={{ sm: "center" }} justifyContent="space-between"
+        spacing={1} sx={{ position: "sticky", top: 0, bgcolor: "background.paper", py: 1.5, zIndex: 1 }}>
+        <Typography role="status" sx={{ color: "text.secondary", fontSize: 13, fontWeight: 600 }}>
+          Photos {items[0]?.number}–{items.at(-1)?.number} of {photos.length}
+        </Typography>
+        {pages > 1 ? (
+          <Pagination aria-label="Photo pages" size="small" color="primary" siblingCount={0}
+            count={pages} page={current} onChange={(_, next) => {
+              setPage(next);
+              top.current?.scrollIntoView({ block: "start" });
+            }} />
+        ) : null}
+      </Stack>
+      <Box sx={{
+        display: "grid", gap: 2,
+        gridTemplateColumns: { xs: "1fr", sm: "repeat(2, minmax(0, 1fr))", md: "repeat(3, minmax(0, 1fr))", xl: "repeat(4, minmax(0, 1fr))" },
+      }}>
+        {items.map(photo => <SalvagePhotoCard key={photo.number} photo={photo} />)}
+      </Box>
+    </Box>
+  );
 }
 
 function ImageGallery({ values }: { values: string[] }) {
@@ -531,6 +600,7 @@ export default function ReportDataPage({ reportId, returnTo, pvOnly = false }: R
   const [assetSheetSaveError, setAssetSheetSaveError] = useState<string | null>(null);
   const [assetSheetSaveSuccess, setAssetSheetSaveSuccess] = useState<string | null>(null);
   const [assetSheetSaveWarning, setAssetSheetSaveWarning] = useState<string | null>(null);
+  const reportContent = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<PreviewTab>("data");
   const [selectedLot, setSelectedLot] = useState(0);
 
@@ -634,10 +704,19 @@ export default function ReportDataPage({ reportId, returnTo, pvOnly = false }: R
       }
       if (!response.ok) throw new Error(`${String(payload.message || "The changes could not be saved").trim().replace(/[.!]?$/, ".")} Your changes are still on this page.`);
       const next = payload as ReportPreviewPayload;
-      if (!next.assetScheduleSheet || next.reportId !== previewRef.current?.reportId || typeof next.revision !== "number") {
+      const previous = previewRef.current;
+      if (!next.assetScheduleSheet || !previous || next.reportId !== previous.reportId || typeof next.revision !== "number") {
         throw new Error("The save response could not be verified. Your changes are kept; check the report before trying again.");
       }
-      showPreview(next, { kind: "own-save", submitted: assetScheduleSheet });
+      showPreview({
+        approval_manager_id: previous.approval_manager_id,
+        approval_manager_name: previous.approval_manager_name,
+        approval_manager_assignment: previous.approval_manager_assignment,
+        release_manager_id: previous.release_manager_id,
+        release_manager_name: previous.release_manager_name,
+        release_manager_assignment: previous.release_manager_assignment,
+        ...next,
+      }, { kind: "own-save", submitted: assetScheduleSheet });
       if (next.files_regeneration_warning) setAssetSheetSaveWarning(next.files_regeneration_warning);
       else setAssetSheetSaveSuccess(next.files_regeneration_coalesced ? "Changes saved. The latest edits will regenerate after the current file run."
         : next.files_regeneration_queued ? "Changes saved. Files are regenerating for My Reports." : "Changes saved.");
@@ -693,10 +772,15 @@ export default function ReportDataPage({ reportId, returnTo, pvOnly = false }: R
     [reportData]
   );
   const enrichment = useMemo(() => isSalvageReportEnrichment(reportData.report_enrichment) ? reportData.report_enrichment : null, [reportData.report_enrichment]);
+  const photos = useMemo(
+    () => salvagePhotos(reportData, preview?.meta ?? [], Boolean(enrichment)),
+    [reportData, preview?.meta, enrichment]
+  );
   const summary = useMemo(
     () => Object.fromEntries(Object.entries(reportData).filter(([key]) => key !== "lots" && !shouldHideReportDataKey(key)
+      && !(photos.length && (key === "image_urls" || key === "additional_unit_photos"))
       && !(enrichment && ["report_enrichment", "report_context", "assessment", "assessment_inputs"].includes(key)))),
-    [reportData, enrichment]
+    [reportData, enrichment, photos.length]
   );
   const hasSchedule = Boolean(preview?.assetScheduleSheet);
   const backLabel =
@@ -795,15 +879,21 @@ export default function ReportDataPage({ reportId, returnTo, pvOnly = false }: R
           >
             {pvOnly
               ? preview?.title || "Review and update the report valuation."
-              : enrichment ? "Saved report evidence, calculations and appraiser context."
+              : enrichment || photos.length ? "Saved report evidence, calculations and appraiser context."
               : "Complete saved report data, organized lot by lot."}
           </Typography>
+          {!pvOnly && preview && !loading && !error ? (
+            <Box sx={{ mt: 0.75 }}><AssetReportManagers report={preview} /></Box>
+          ) : null}
         </Box>
 
         {!pvOnly && !loading && !error && preview ? (
           <Tabs
             value={activeTab}
-            onChange={(_, value: PreviewTab) => setActiveTab(value)}
+            onChange={(_, value: PreviewTab) => {
+              if (value === "photos" || activeTab === "photos") reportContent.current?.scrollTo({ top: 0 });
+              setActiveTab(value);
+            }}
             aria-label="Report data sections"
             variant="scrollable"
             scrollButtons={false}
@@ -829,6 +919,7 @@ export default function ReportDataPage({ reportId, returnTo, pvOnly = false }: R
               iconPosition="start"
               label="Data"
             />
+            {photos.length ? <Tab value="photos" label={`Photos (${photos.length})`} /> : null}
             {hasSchedule ? <Tab value="schedule" label="Schedule A" /> : null}
             <Tab
               value="raw"
@@ -851,6 +942,7 @@ export default function ReportDataPage({ reportId, returnTo, pvOnly = false }: R
       >
         {!loading && !error && preview ? (
           <Box
+            ref={reportContent}
             sx={{
               minHeight: 0,
               flex: 1,
@@ -871,6 +963,10 @@ export default function ReportDataPage({ reportId, returnTo, pvOnly = false }: R
                 onSelectLot={setSelectedLot}
               />
             </Box>
+
+            {!pvOnly && activeTab === "photos" && photos.length ? (
+              <SalvagePhotoGallery key={reportId} photos={photos} />
+            ) : null}
 
             {hasSchedule && preview.assetScheduleSheet ? (
               <Box

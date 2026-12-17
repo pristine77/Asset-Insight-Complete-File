@@ -1,8 +1,8 @@
+import { isSalvagePhotoId as validPhotoId, SALVAGE_MAX_PHOTOS } from "../utils/salvagePhotoLimits.js";
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { buildSalvageVehicleDetails, normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides, type SalvageVehicleDetails, type SalvageVehicleOverrides } from "./salvageVehicleDetails.js";
 import { normalizeSalvageVinDecode, type SalvageVinDecode } from "./salvageVinDecode.js";
-import { isSalvagePhotoId, SALVAGE_MAX_PHOTOS } from "./salvagePhotoLimits.js";
 export type { SalvageVinDecode } from "./salvageVinDecode.js";
 
 /** Server-owned, auditable assessment. Legacy snapshots without this object stay legacy. */
@@ -253,7 +253,6 @@ const positive = (value: unknown): number | null => { const n = number(value); r
 const round = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 const normalizedText = (value: unknown): string => (string(value, 100000) || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const stableId = (prefix: string, value: string): string => `${prefix}-${createHash("sha256").update(value).digest("hex").slice(0, 16)}`;
-const validPhotoId = (id: string): boolean => isSalvagePhotoId(id);
 const PROVINCES = new Set(["AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"]);
 const PROVINCE_NAMES: Record<string, string> = { alberta: "AB", "british columbia": "BC", manitoba: "MB", "new brunswick": "NB", "newfoundland and labrador": "NL", "nova scotia": "NS", "northwest territories": "NT", nunavut: "NU", ontario: "ON", "prince edward island": "PE", quebec: "QC", québec: "QC", saskatchewan: "SK", yukon: "YT" };
 function province(value: unknown): string | null {
@@ -298,7 +297,7 @@ function normalizeReference(value: unknown): SalvageReference | null {
   if (kind === "web" && !url) return null;
   const title = string(raw.title, 500) || "Untitled evidence";
   const excerpt = string(raw.excerpt, 60000) || "";
-  const photoIds = strings(raw.photoIds, 50).filter(validPhotoId);
+  const photoIds = strings(raw.photoIds, SALVAGE_MAX_PHOTOS).filter(validPhotoId);
   const identifier = string(raw.id, 80);
   return {
     id: identifier && /^[A-Za-z][\w-]{0,79}$/.test(identifier) ? identifier : stableId("ref", `${kind}|${url || title}|${excerpt}|${photoIds.join(",")}`),
@@ -310,13 +309,15 @@ function referenceSet(values: unknown[]): { references: SalvageReference[]; alia
   const aliases = new Map<string, string>();
   const identities = new Map<string, SalvageReference>();
   const ids = new Set<string>();
-  for (const value of values.slice(0, 100)) {
+  // Keep source IDs even when a large photo set contributes many repair references.
+  for (const value of values.slice(0, 100 + SALVAGE_MAX_PHOTOS)) {
     const ref = normalizeReference(value);
     if (!ref) continue;
     const key = `${ref.kind}|${ref.url || ref.title}|${ref.kind === "web" ? "" : ref.excerpt}`;
     const prior = identities.get(key);
     if (prior) {
       if (!ids.has(ref.id)) aliases.set(ref.id, prior.id);
+      if (prior.kind === "photo") prior.photoIds = [...new Set([...prior.photoIds, ...ref.photoIds])].sort();
       // A second extraction from the same page may cover a different field.
       if (ref.excerpt && !prior.excerpt.includes(ref.excerpt)) prior.excerpt = `${prior.excerpt}\n${ref.excerpt}`.slice(0, 60000);
       continue;
@@ -392,7 +393,7 @@ function normalizeCandidate(value: unknown, aliases = new Map<string, string>())
     evidence, referenceIds: [...new Set([...refIds(raw.referenceIds), ...Object.values(evidence).map((item) => item.referenceId)])],
     adjustments: list(raw.adjustments, 20).map((value) => { const adj = object(value); return { description: string(adj.description) || "Unspecified adjustment", amount: number(adj.amount), referenceIds: refIds(adj.referenceIds), appraiserReason: string(adj.appraiserReason, 6000) }; }),
     fx: rate !== null && rate > 0 && fxDate && fxRef ? { cadPerUnit: rate, date: fxDate, referenceId: aliases.get(fxRef) || fxRef } : null,
-    appraiserReason: string(raw.appraiserReason, 6000), photoIds: strings(raw.photoIds, 50).filter(validPhotoId),
+    appraiserReason: string(raw.appraiserReason, 6000), photoIds: strings(raw.photoIds, SALVAGE_MAX_PHOTOS).filter(validPhotoId),
     eligible: false, selected: false, exclusionReasons: [], adjustedPrice: null, ageDays: null,
   };
 }
@@ -479,6 +480,14 @@ function normalizePhotos(values: unknown[]): SalvagePhotoFinding[] {
   });
 }
 
+function quotedMeterHours(quote: string, value: number): boolean {
+  const reading = String.raw`(\d{1,3}(?:[,\s]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)`;
+  const unit = "hours?|hrs?|heures?|h";
+  const after = new RegExp(String.raw`\b${reading}\s*(?:${unit})\b`, "gi");
+  const before = new RegExp(String.raw`\b(?:hour\s*meter|${unit})\b(?:\s+(?:reads|reading))?\s*[:=]?\s*${reading}(?!\d|[.,]\d|\s*(?:km|mi|kilomet(?:er|re)s?|miles?)\b)`, "gi");
+  return [after, before].some((pattern) => [...quote.matchAll(pattern)].some((match) => Number(match[1].replace(/[,\s]/g, "")) === value));
+}
+
 function hasEvidence(candidate: SalvageComparableEvidence, field: string, refs: Map<string, SalvageReference>): boolean {
   const item = candidate.evidence[field];
   if (!item) return false;
@@ -488,10 +497,9 @@ function hasEvidence(candidate: SalvageComparableEvidence, field: string, refs: 
   if (quote.length < 3 || !source.includes(quote)) return false;
   const value = candidate[field as keyof SalvageComparableEvidence];
   if (field === "price" || field === "odometer") {
+    if (field === "odometer" && candidate.odometerUnit === "hr") return typeof value === "number" && quotedMeterHours(item.quote, value);
     // A fetched page mentioning a number does not support a different model price.
     const numbers = (item.quote.match(/\d[\d, ]*(?:\.\d{1,2})?/g) || []).map((entry) => Number(entry.replace(/[, ]/g, "")));
-    // A number is not an hour-meter reading unless the page says hours.
-    if (field === "odometer" && candidate.odometerUnit === "hr" && !/\b(?:hours?|hrs?|h|heures?)\b/i.test(item.quote)) return false;
     return typeof value === "number" && numbers.includes(value);
   }
   if (["year", "make", "model", "condition", "brand", "location"].includes(field)) return value !== null && quote.includes(normalizedText(value));
@@ -869,6 +877,11 @@ function salvageConfidence(inputs: SalvageAssessmentInputs, valuations: SalvageA
   for (const [key, value] of Object.entries(valuations)) {
     const label = key === "preLoss" ? "The pre-loss value" : "The as-is salvage value";
     const count = value.comparableIds.length;
+    if (value.status === "appraiser_override") {
+      const enoughSales = count >= 3 && value.priceBasis === "sold";
+      confidence = lowered(confidence, enoughSales ? "High" : count < 3 ? "Low" : "Medium", `${label} was entered by the appraiser.`);
+      if (!enoughSales) confidence = lowered(confidence, "Medium", "Fewer than three verified sales support an appraiser value.");
+    }
     if (value.status === "provisional") confidence = lowered(confidence, "Medium", `${label} rests on asking prices, not completed sales.`);
     if (value.status === "limited_evidence") confidence = lowered(confidence, "Low", `${label} rests on ${count} comparable${count === 1 ? "" : "s"}; three or more support a firmer value.`);
     if (value.status === "software_estimate") confidence = lowered(confidence, "Low", `${label} is a software estimate; no comparable sale or listing qualified.`);

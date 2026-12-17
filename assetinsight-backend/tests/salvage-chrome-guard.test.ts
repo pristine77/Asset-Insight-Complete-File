@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import puppeteer from "puppeteer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // A Chrome that never finishes a step unless the test says so. Each page can
@@ -26,7 +27,7 @@ import { runSalvageChromeRender, salvageRenderFailureReason } from "../src/utils
 import { generateSalvagePdfFromReport } from "../src/service/salvagePdfService.js";
 import { prepareSalvagePhotos, SALVAGE_DOCUMENT_PHOTO_MAX, SALVAGE_PDF_PHOTO_MAX } from "../src/service/salvageImagePreparation.js";
 
-afterEach(() => { chrome.browsers.length = 0; chrome.options.length = 0; chrome.hang = true; vi.clearAllMocks(); });
+afterEach(() => { chrome.browsers.length = 0; chrome.options.length = 0; chrome.hang = true; vi.useRealTimers(); vi.clearAllMocks(); });
 const never = () => new Promise<never>(() => undefined);
 
 describe("Salvage Chrome renders stop when Chrome dies or runs long (94687, 2026-12-11)", () => {
@@ -57,8 +58,41 @@ describe("Salvage Chrome renders stop when Chrome dies or runs long (94687, 2026
 
   it("stops at the deadline and closes Chrome", async () => {
     const run = runSalvageChromeRender("building the PDF report", async (session) => { await session.openPage(); return never(); }, 30);
-    await expect(run).rejects.toThrow("Building the PDF report took longer than 1 minute and was stopped.");
+    await expect(run).rejects.toThrow("Building the PDF report took longer than 1 second and was stopped.");
     expect(chrome.browsers[0].closed).toBe(true);
+    expect(chrome.options[0].signal.aborted).toBe(true);
+  });
+
+  it("forces a stalled close without holding up a completed report", async () => {
+    vi.useFakeTimers();
+    const run = runSalvageChromeRender("building the PDF report", async (session) => {
+      await session.openPage();
+      chrome.browsers[0].close.mockImplementation(never);
+      return "pdf";
+    });
+    const outcome = expect(run).resolves.toBe("pdf");
+    await vi.advanceTimersByTimeAsync(2_100);
+    await outcome;
+    expect(chrome.options[0].signal.aborted).toBe(true);
+  });
+
+  it("aborts Chrome even if launch has not returned a browser", async () => {
+    vi.useFakeTimers();
+    const started = vi.fn();
+    const aborted = vi.fn();
+    vi.mocked(puppeteer.launch).mockImplementationOnce((options) => new Promise((_resolve, reject) => {
+      started();
+      options?.signal?.addEventListener("abort", () => {
+        aborted();
+        reject(options.signal!.reason);
+      }, { once: true });
+    }));
+    const outcome = expect(runSalvageChromeRender("building the PDF report", (session) => session.openPage(), 30))
+      .rejects.toThrow("took longer than");
+    await vi.advanceTimersByTimeAsync(35);
+    await outcome;
+    expect(started).toHaveBeenCalledOnce();
+    expect(aborted).toHaveBeenCalledOnce();
   });
 
   it("a render still preparing photos at the deadline never opens Chrome afterwards", async () => {
@@ -94,6 +128,25 @@ describe("Salvage Chrome renders stop when Chrome dies or runs long (94687, 2026
 });
 
 describe("Salvage PDF photo copies", () => {
+  it("cancels downloads and stops queuing photos once the render deadline is reached", async () => {
+    vi.useFakeTimers();
+    const aborted = vi.fn();
+    mocks.get.mockImplementation((_url, options: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => {
+        aborted();
+        reject(options.signal.reason);
+      }, { once: true });
+    }));
+    const urls = Array.from({ length: 8 }, (_, index) => `https://fixture.test/${index}.jpg`);
+    const outcome = expect(runSalvageChromeRender("building the PDF report", (session) => prepareSalvagePhotos(urls, { signal: session.signal }), 30))
+      .rejects.toThrow("took longer than");
+    await vi.advanceTimersByTimeAsync(35);
+    await outcome;
+    expect(mocks.get).toHaveBeenCalledTimes(4);
+    expect(aborted).toHaveBeenCalledTimes(4);
+    expect(chrome.browsers).toHaveLength(0);
+  });
+
   it("prints photo pages from smaller copies while the cover keeps a full-size clean copy", async () => {
     const original = await sharp({ create: { width: 4032, height: 3024, channels: 3, background: "#8a8a8a" } }).jpeg().toBuffer();
     mocks.get.mockResolvedValue({ data: original });
@@ -106,31 +159,4 @@ describe("Salvage PDF photo copies", () => {
     const [plain] = await prepareSalvagePhotos(["https://fixture.test/3.jpg"]);
     expect([plain!.width, plain!.height]).toEqual([1600, 1200]);
   });
-});
-
-describe("Salvage PDF with many photos (owner, 2026-12-16: up to 200)", () => {
-  const photoWidths = async (html: string) => Promise.all([...html.matchAll(/data:image\/jpeg;base64,([A-Za-z0-9+/=]+)/g)]
-    .map(async ([, data]) => (await sharp(Buffer.from(data!, "base64")).metadata()).width));
-  const pageWidths = async (count: number) => {
-    chrome.hang = true;
-    const original = await sharp({ create: { width: 2400, height: 1800, channels: 3, background: "#7a7a7a" } }).jpeg().toBuffer();
-    mocks.get.mockResolvedValue({ data: original });
-    const imageUrls = Array.from({ length: count }, (_, index) => `https://fixture.test/${index + 1}.jpg`);
-    const report = generateSalvagePdfFromReport({ language: "en", currency: "CAD", imageUrls });
-    await vi.waitFor(() => expect(chrome.browsers[0]?.page.setContent).toHaveBeenCalled(), { timeout: 20_000 });
-    const widths = await photoWidths(String(chrome.browsers[0].page.setContent.mock.calls[0][0]));
-    chrome.browsers[0].page.emit("error", new Error("Page crashed!"));
-    await expect(report).rejects.toThrow("Chrome crashed");
-    return widths;
-  };
-
-  it("keeps 1200 px photo pages up to 50 photos and uses 900 px copies past that, to stay under 25 MB", async () => {
-    const fifty = await pageWidths(50);
-    expect(fifty.filter((width) => width === 1200)).toHaveLength(50);
-    expect(fifty).not.toContain(900);
-    chrome.browsers.length = 0;
-    const many = await pageWidths(51);
-    expect(many.filter((width) => width === 900)).toHaveLength(51);
-    expect(many).not.toContain(1200);
-  }, 60_000);
 });

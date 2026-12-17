@@ -19,8 +19,7 @@ import { runEnterpriseSalvageAssessment } from "../src/service/salvageResearchPi
 import { clearSalvageModelAccessCache } from "../src/service/salvageResearchExecution.js";
 import { editableSalvageData, SALVAGE_EDITABLE_FIELDS } from "../src/service/salvageWorkflowService.js";
 
-const response = (data: unknown) => ({ id: "resp", status: "completed", output_text: JSON.stringify(data), output: [],
-  usage: { input_tokens: 1, output_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } });
+const response = (data: unknown) => ({ id: "resp", status: "completed", output_text: JSON.stringify(data), output: [] });
 /** A rough loop around the box (x, y, w, h), as fractions of the photo. */
 const r4 = (value: number) => Math.round(value * 10000) / 10000;
 const loop = (x: number, y: number, w: number, h: number) =>

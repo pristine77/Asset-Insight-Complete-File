@@ -112,10 +112,40 @@ describe('reviewed spec authority', () => {
     fireEvent.change(screen.getByLabelText('Field name'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Overall Width' }));
     expect(screen.getByLabelText('Field name')).toHaveValue('Overall Width');
+    expect(screen.getByLabelText('Field value')).toHaveFocus();
     expect(screen.getByRole('button', { name: 'Overall Width' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.change(screen.getByLabelText('Field value'), { target: { value: '9 ft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(onAdd).toHaveBeenCalledWith(0, 'Overall Width', '9 ft');
+  });
+
+  it.each(['Length', 'Overall Length (ft)'])('protects existing values when a custom name is an alias (%s)', name => {
+    const onAdd = vi.fn();
+    render(<AuctioneerSpecsEditor {...baseProps} lot={{ categories: 'Equipment', condition_report_specs_reviewed: true,
+      condition_report_specs: { 'Overall Length': '12 ft' } }} specsByCategory={categories} onAdd={onAdd} />);
+    fireEvent.click(screen.getByRole('button', { name: '+ Add field' }));
+    fireEvent.change(screen.getByLabelText('Field name'), { target: { value: name } });
+    fireEvent.change(screen.getByLabelText('Field value'), { target: { value: '9 ft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onAdd).not.toHaveBeenCalled();
+    expect(screen.getByText('This field already exists. Edit the existing value.')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Edit the full field value')).toHaveValue('12 ft');
+  });
+
+  it('keeps the current category and allows a new name when the filter finds no matches', () => {
+    const onAdd = vi.fn();
+    const specs = new Map(categories);
+    specs.set('trucks', { ...category, childCategory: 'Trucks', fields: ['Axle Count'] });
+    render(<AuctioneerSpecsEditor {...baseProps} lotIndex={3} lot={{ categories: 'Trucks', condition_report_specs_reviewed: true }}
+      specsByCategory={specs} onAdd={onAdd} />);
+    fireEvent.click(screen.getByRole('button', { name: '+ Add field' }));
+    expect(screen.queryByRole('button', { name: 'Overall Width' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Axle Count' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Field name'), { target: { value: 'Inspector notes' } });
+    expect(screen.queryByRole('group', { name: 'Fields not on this lot' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Field value'), { target: { value: 'No damage observed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onAdd).toHaveBeenCalledWith(3, 'Inspector notes', 'No damage observed');
   });
 
   it('offers nothing extra while every category field is still shown', () => {

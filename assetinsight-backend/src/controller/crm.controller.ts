@@ -35,6 +35,7 @@ import {
   snapshotCurrentCrmImportStorage,
 } from "../utils/crmImportStorage.js";
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL, OPENAI_TRANSCRIPTION_MODEL } from "../config/openAIModels.js";
 import { toFile } from "openai/uploads";
 import { sendCrmAgentAssignedEmail, sendCrmTasksAssignedEmail } from "../service/crmEmailService.js";
 import {
@@ -1167,9 +1168,9 @@ async function resolveQuadrantViaOpenAI(addressText: string): Promise<string> {
 
   try {
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      temperature: 0,
-      max_tokens: 30,
+      model: OPENAI_MODEL,
+      reasoning_effort: "none",
+      max_completion_tokens: 30,
       messages: [
         {
           role: "system",
@@ -4231,7 +4232,7 @@ export const transcribeCrmCommentAudio = async (req: AuthRequest, res: Response)
       file: await toFile(file.buffer, file.originalname || "crm-comment-audio.webm", {
         type: file.mimetype || "audio/webm",
       }),
-      model: "gpt-4o-mini-transcribe",
+      model: OPENAI_TRANSCRIPTION_MODEL,
     });
 
     return res.status(200).json({ text: toNonEmptyString((transcription as any)?.text) });
@@ -5781,7 +5782,7 @@ export const rewriteEmailWithAI = async (req: AuthRequest, res: Response) => {
       .join("\n");
 
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
+      model: OPENAI_MODEL,
       messages: [
         { role: "system", content: systemPrompt },
         {
@@ -5791,8 +5792,8 @@ export const rewriteEmailWithAI = async (req: AuthRequest, res: Response) => {
             : body,
         },
       ],
-      temperature: 0.7,
-      max_tokens: 1024,
+      reasoning_effort: "none",
+      max_completion_tokens: 1024,
     });
 
     const raw = (completion.choices?.[0]?.message?.content || "").trim();

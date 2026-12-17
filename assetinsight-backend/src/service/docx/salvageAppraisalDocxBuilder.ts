@@ -58,7 +58,7 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
   const attachments = await prepareSalvageExportAttachments(report);
   const units = salvageReportUnits(report);
   const photos = [];
-  for (const [index, unit] of units.entries()) photos.push(await prepareSalvagePhotos(unit.imageUrls || [], {
+  for (const [index, unit] of units.entries()) photos.push(await prepareSalvagePhotos(unit.imageUrls || [], { reportPhotoCount: units.reduce((total, u) => total + (u.imageUrls?.length || 0), 0),
     damageMarks: damageMarksByPhoto(unit.damage_marks || [], (unit.imageUrls || []).length), cleanCopyIndexes: index === 0 ? salvageCoverIndexes(unit) : [],
   }));
   const body: Block[] = [], contents: { title: string; anchor: string }[] = [];

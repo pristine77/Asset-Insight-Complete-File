@@ -1,3 +1,4 @@
+import { mockSalvageUploads } from "./salvage-upload";
 import { expect, test, type Page } from "@playwright/test";
 import type { SalvageReport } from "../services/salvage";
 
@@ -25,12 +26,7 @@ async function setup(page: Page, theme: "light" | "dark") {
     if (path.endsWith("/user/me")) body = { _id: "owner", username: "QA Appraiser", email: "qa@example.test", contactPhone: "1234567890", companyName: "Test Company", companyAddress: "Test address" };
     else if (path.endsWith("/notifications") || path.endsWith("/reports/myreports")) body = [];
     else if (path.endsWith("/reports/dashboard-analytics")) body = { totals: { reports: 0, lots: 0 }, series: [], leaderboard: { entries: [] } };
-    else if (path.endsWith("/salvage") && request.method() === "POST") {
-      const upload = request.postDataBuffer()!.toString();
-      expect(upload).toContain('filename="photo-1.png"'); expect(upload).toContain('filename="photo-2.png"');
-      status = 202; body = { reportId: "progress-1", jobId: snapshot.job_id, phase: "processing", message: "Upload accepted" };
-      writes.push({ path, data: { upload: true } });
-    } else if (path.endsWith("/salvage")) body = { data: [snapshot] };
+    else if (path.endsWith("/salvage")) body = { data: [snapshot] };
     else if (path.endsWith("/salvage/progress-1/preview")) {
       if (request.method() === "PATCH") {
         const data = request.postDataJSON(); expect(data.baseRevision).toBe(snapshot.revision);
@@ -53,6 +49,11 @@ async function setup(page: Page, theme: "light" | "dark") {
       status = 202; body = { data: snapshot };
     }
     await route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+  });
+  await mockSalvageUploads(page, pixel, async (names) => {
+    expect(names).toEqual(["photo-1.png", "photo-2.png"]);
+    writes.push({ path: "/salvage/upload-session", data: { upload: true } });
+    return { reportId: "progress-1", jobId: snapshot.job_id! };
   });
   return { errors, writes, completePreview: () => {
     snapshot = { ...snapshot, status: "preview", generation_state: "ready", workflow_stage: "preview_ready", workflow_message: "Preview ready to review", preview_available: true, can_cancel: false,
@@ -112,6 +113,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByRole("button", { name: "Open preview" })).toBeEnabled();
       await page.getByRole("button", { name: "Open preview" }).click();
       await expect(page.getByLabel("Appraiser comments")).toHaveValue(`Reviewed details ${cycle}\nKeep every photo`);
+      await page.getByRole("tab", { name: "Photos 2" }).click();
       await expect(page.getByRole("button", { name: /^View photo \d$/ })).toHaveCount(2);
     }
     expect(state.writes.filter((write) => write.data.upload)).toHaveLength(1);

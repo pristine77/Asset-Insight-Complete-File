@@ -155,7 +155,7 @@ describe.sequential("moving leads", () => {
     expect(preview.body.byStatus).toEqual([{ value: "contacted", count: 3 }]);
     expect(await CrmLead.countDocuments({ assignedTo: pool.id })).toBe(0);
 
-    const move = await asAdmin(api().post("/api/crm/admin/leads/move")).send({ fromUserId: String(tanner._id), toUserId: pool.id, filters });
+    const move = await asAdmin(api().post("/api/crm/admin/leads/move")).send({ fromUserId: String(tanner._id), toUserId: pool.id, filters, revision: preview.body.revision });
     expect(move.status).toBe(200);
     expect(move.body).toMatchObject({ movedCount: 3, from: "Tanner", to: "Vacant — Winnipeg" });
 
@@ -181,8 +181,10 @@ describe.sequential("moving leads", () => {
   it("hands the pool to the new salesperson in one step, with one email and one push for the lot", async () => {
     const pool = await createPool();
     await Promise.all([1, 2, 3, 4].map(() => makeLead(tanner)));
-    await asAdmin(api().post("/api/crm/admin/leads/move")).send({ fromUserId: String(tanner._id), toUserId: pool.id, filters: {} }).expect(200);
-    const handOver = await asAdmin(api().post("/api/crm/admin/leads/move")).send({ fromUserId: pool.id, toUserId: String(riley._id), filters: {} });
+    const first = await asAdmin(api().post("/api/crm/admin/leads/move/preview")).send({ fromUserId: String(tanner._id), filters: {} }).expect(200);
+    await asAdmin(api().post("/api/crm/admin/leads/move")).send({ fromUserId: String(tanner._id), toUserId: pool.id, filters: {}, revision: first.body.revision }).expect(200);
+    const second = await asAdmin(api().post("/api/crm/admin/leads/move/preview")).send({ fromUserId: pool.id, filters: {} }).expect(200);
+    const handOver = await asAdmin(api().post("/api/crm/admin/leads/move")).send({ fromUserId: pool.id, toUserId: String(riley._id), filters: {}, revision: second.body.revision });
     expect(handOver.status).toBe(200);
     expect(handOver.body).toMatchObject({ movedCount: 4, from: "Vacant — Winnipeg", to: "Riley" });
     expect(await CrmLead.countDocuments({ assignedTo: riley._id })).toBe(4);
@@ -208,6 +210,22 @@ describe.sequential("moving leads", () => {
     expect(none.status).toBe(400);
     expect(none.body.message).toMatch(/No leads match/);
     expect(await CrmLead.countDocuments({ assignedTo: tanner._id })).toBe(1);
+  });
+
+  it("rejects a changed preview and excludes leads with active Outlook events", async () => {
+    const lead = await makeLead(tanner);
+    const calendarLead = await makeLead(tanner, { followUpOutlook: { eventId: "old-calendar-event" } });
+    const body = { fromUserId: String(tanner._id), toUserId: String(riley._id), filters: { openOnly: true } };
+    const first = await asAdmin(api().post("/api/crm/admin/leads/move/preview")).send(body).expect(200);
+    expect(first.body.count).toBe(1);
+    await CrmLead.updateOne({ _id: lead._id }, { $set: { status: "won" } });
+    await makeLead(tanner);
+    await asAdmin(api().post("/api/crm/admin/leads/move")).send({ ...body, revision: first.body.revision }).expect(409);
+    expect(await CrmLeadMove.countDocuments()).toBe(0);
+    const current = await asAdmin(api().post("/api/crm/admin/leads/move/preview")).send(body).expect(200);
+    await asAdmin(api().post("/api/crm/admin/leads/move")).send({ ...body, revision: current.body.revision }).expect(200);
+    expect(String((await CrmLead.findById(calendarLead._id))?.assignedTo)).toBe(String(tanner._id));
+    expect(await CrmLead.countDocuments({ assignedTo: riley._id })).toBe(1);
   });
 
   it("is for admins only", async () => {

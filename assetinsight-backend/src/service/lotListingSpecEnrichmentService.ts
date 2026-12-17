@@ -5,6 +5,7 @@
  * per-lot diagnostics make partial success observable without discarding good work.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import {
   assetCategorySpecs,
   type AssetCategorySpec,
@@ -512,13 +513,8 @@ function buildWebPrompt(input: {
 // Deployments span both generations of the Responses web-search tool. Retry only the
 // tool-compatibility failure; authentication, quota, and model errors must remain visible.
 async function createWebSearchResponse(prompt: string, schema: any) {
-  const model =
-    process.env.AUCTIONEER_IMPORT_ENRICHMENT_MODEL ||
-    process.env.LOT_LISTING_ENRICHMENT_MODEL ||
-    process.env.OPENAI_MODEL_TEXT ||
-    "gpt-5";
   const baseRequest = {
-    model,
+    model: OPENAI_MODEL,
     reasoning: { effort: "low" },
     tool_choice: "required",
     input: prompt,

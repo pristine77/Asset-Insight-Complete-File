@@ -1,6 +1,6 @@
 "use client";
 
-import { useId } from "react";
+import { useId, useState } from "react";
 import { formatAssessmentMoney, type SalvageAssessmentInputs, type SalvageAssessmentV2,
   type SalvageComparableEvidence, type SalvageCostInput, type SalvageReference, type SalvageAdjustment, type SalvageUsageUnit } from "@/lib/salvageAssessment";
 
@@ -11,7 +11,6 @@ import SalvageVehicleDetails from "./SalvageVehicleDetails";
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import { checkedSoftwareLine, isSoftwareEstimate } from "@/lib/salvageSoftwareDrafts";
 import { SoftwareDraftTag } from "./SalvagePreviewParts";
-import { SALVAGE_MAX_IMAGES } from "@/services/salvage";
 
 export interface SalvageAssessmentEditorProps {
   assessment: SalvageAssessmentV2;
@@ -43,6 +42,23 @@ function sourceLink(url: string | null, label: string) {
   return target ? <a href={target} target="_blank" rel="noopener noreferrer" className="underline break-all">{label}</a> : <span>{label}{url ? " (unsafe or unsupported link)" : ""}</span>;
 }
 
+// Avoid mounting 500 checkboxes for every evidence source and comparable on initial load.
+function PhotoSelection({ label, selected, change, availablePhotos, disabled }: {
+  label: string; selected: string[]; change: (ids: string[]) => void; availablePhotos: string[]; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return <details className={`${styles.wide} ${styles.field}`} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer">{label} ({selected.length})</summary>
+    {open && <div className="max-h-64 overflow-y-auto">
+      {!availablePhotos.length ? <p className={styles.muted}>This report has no uploaded photos to reference.</p> : availablePhotos.map((photoId) => <label className="flex gap-2 items-center" key={photoId}>
+        <input type="checkbox" style={{ width: "auto", flexShrink: 0 }} checked={selected.includes(photoId)} disabled={disabled} aria-label={`${label}: ${photoId}`}
+          onChange={(event) => change(event.target.checked ? [...new Set([...selected, photoId])] : selected.filter((value) => value !== photoId))} />{photoId}
+      </label>)}
+    </div>}
+    {selected.some((value) => !availablePhotos.includes(value)) ? <p role="status">A selected photo is missing from this report and cannot support a value.</p> : null}
+  </details>;
+}
+
 /** Edits only canonical inputs; all displayed conclusions remain the saved server values. */
 export default function SalvageAssessmentEditor({ assessment, inputs, disabled, onChange, photos, onViewPhoto }: SalvageAssessmentEditorProps) {
   const prefix = useId();
@@ -53,12 +69,12 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
   // The research's estimates stand in for blank fields until a value is entered (2026-12-12).
   const estimatedRate = assessment.softwareEstimates?.labourRate?.amount ?? null;
   const estimatedSeller = (key: keyof SalvageAssessmentInputs["sellerCosts"]) => {
-    const guess = assessment.softwareEstimates?.sellerCosts[key];
+    const guess = assessment.softwareEstimates?.sellerCosts?.[key];
     return guess ? `Software estimate: ${formatAssessmentMoney(guess.amount)}` : null;
   };
   const previousSuppliedRefs = new Set(assessment.inputs.suppliedReferences.map((reference) => reference.id));
   const references = [...new Map([...assessment.references.filter((reference) => !previousSuppliedRefs.has(reference.id)), ...draft.suppliedReferences].map((reference) => [reference.id, reference])).values()];
-  const availablePhotos = photos ? photos.slice(0, SALVAGE_MAX_IMAGES).map((_, index) => `photo-${String(index + 1).padStart(3, "0")}`) : assessment.photoFindings.map((photo) => photo.photoId);
+  const availablePhotos = photos ? photos.map((_, index) => `photo-${String(index + 1).padStart(3, "0")}`) : assessment.photoFindings.map((photo) => photo.photoId);
   const update = <K extends keyof SalvageAssessmentInputs>(key: K, value: SalvageAssessmentInputs[K]) => { if (!disabled) onChange({ ...draft, [key]: value }); };
   const field = (label: string, value: Value, change: (value: string | number | null) => void, options: FieldOptions = {}) => {
     const fieldId = `${prefix}-${label.replace(/[^a-zA-Z0-9]/g, "-")}`;
@@ -94,20 +110,14 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
       <button className="app-button" type="button" disabled={disabled} onClick={() => change(selected.filter((id) => id !== value))}>Remove missing reference {value}</button>
     </p>)}
   </details>;
-  const photoSelection = (label: string, selected: string[], change: (ids: string[]) => void) => <details className={`${styles.wide} ${styles.field}`}>
-    <summary className="cursor-pointer">{label} ({selected.length})</summary>
-    {!availablePhotos.length ? <p className={styles.muted}>This report has no uploaded photos to reference.</p> : availablePhotos.map((photoId) => <label className="flex gap-2 items-center" key={photoId}>
-      <input type="checkbox" style={{ width: "auto", flexShrink: 0 }} checked={selected.includes(photoId)} disabled={disabled} aria-label={`${label}: ${photoId}`}
-        onChange={(event) => change(event.target.checked ? [...new Set([...selected, photoId])] : selected.filter((value) => value !== photoId))} />{photoId}
-    </label>)}
-    {selected.some((value) => !availablePhotos.includes(value)) ? <p role="status">A selected photo is not in this report; it cannot support a value.</p> : null}
-  </details>;
+  const photoSelection = (label: string, selected: string[], change: (ids: string[]) => void) =>
+    <PhotoSelection label={label} selected={selected} change={change} availablePhotos={availablePhotos} disabled={disabled} />;
   const rationale = (label: string, value: string | null, change: (reason: string | null) => void) => field(label, value, (value) => change(value === null ? null : String(value)), {
     type: "textarea", hint: "State the source or professional reasoning (at least 10 characters). A generic citation is not evidence of a specific cost."
   });
-  const costFields = (label: string, value: SalvageCostInput, change: (cost: SalvageCostInput) => void) => <div className={styles.fields}>
+  const costFields = (label: string, value: SalvageCostInput, change: (cost: SalvageCostInput) => void, blankHint = "Blank is unknown.") => <div className={styles.fields}>
     {field(`${label} description`, value.description, (next) => change({ ...value, description: text(next) }))}
-    {field(`${label} amount (CAD)`, value.amount, (next) => change({ ...value, amount: next as number | null }), { type: "number", hint: "Blank is unknown. Enter 0 only when confirmed not applicable, with a rationale." })}
+    {field(`${label} amount (CAD)`, value.amount, (next) => change({ ...value, amount: next as number | null }), { type: "number", hint: `${blankHint} If the amount is zero, enter 0 and explain why.` })}
     {rationale(`${label} rationale`, value.appraiserReason, (next) => change({ ...value, appraiserReason: next }))}
     {refSelection(`${label} evidence`, value.referenceIds, (next) => change({ ...value, referenceIds: next }))}
   </div>;
@@ -207,18 +217,20 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
         {remove(`repair charge ${index + 1}`, () => update("charges", draft.charges.filter((_, position) => position !== index)))}
       </div>)}</div>
     </section>
-    <section className={styles.section}><h2>Seller-side recovery deductions</h2><p className={`${styles.muted} mb-3`}>These are seller costs, not buyer fees. A category left blank uses the software's estimate, marked in the report; enter an amount (or 0) to replace it.</p>
+    <section className={styles.section}><h2>Seller-side recovery deductions</h2><p className={`${styles.muted} mb-3`}>Enter seller costs here. Blank amounts use a software estimate when available. The report identifies each estimate.</p>
       <div className={styles.rows}>{(["fees", "transport", "storage", "disposal"] as const).map((key) => <details className={styles.row} key={key}>
         <summary className="cursor-pointer font-semibold">{key[0].toUpperCase() + key.slice(1)} · {draft.sellerCosts[key]?.amount === null || !draft.sellerCosts[key]
           ? estimatedSeller(key) ?? "Not established" : "Entered; save to validate"}</summary>
-        <div className="mt-3">{costFields(`Seller ${key}`, draft.sellerCosts[key] || cost(key), (value) => update("sellerCosts", { ...draft.sellerCosts, [key]: value }))}</div>
+        <div className="mt-3">{costFields(`Seller ${key}`, draft.sellerCosts[key] || cost(key), (value) => update("sellerCosts", { ...draft.sellerCosts, [key]: value }),
+          estimatedSeller(key) ? "Leave blank to use the software estimate." : undefined)}</div>
         {draft.sellerCosts[key] ? remove(`seller ${key} entry`, () => update("sellerCosts", { ...draft.sellerCosts, [key]: null })) : null}
       </details>)}</div>
     </section>
     <section className={styles.section}><h2>Appraiser valuation overrides</h2><p className={`${styles.muted} mb-3`}>Overrides are identified separately from automatic evidence-based conclusions. Document the reason; an override does not manufacture comparables.</p>
       <div className={styles.rows}>{(["preLoss", "asIs"] as const).map((key) => <details key={key} className={styles.row}>
         <summary className="cursor-pointer font-semibold">{key === "preLoss" ? "Pre-loss" : "As-is salvage"} override</summary>
-        <div className="mt-3">{costFields(key === "preLoss" ? "Pre-loss override" : "As-is override", draft.overrides[key] || cost(key === "preLoss" ? "Pre-loss override" : "As-is salvage override"), (value) => update("overrides", { ...draft.overrides, [key]: value }))}</div>
+        <div className="mt-3">{costFields(key === "preLoss" ? "Pre-loss override" : "As-is override", draft.overrides[key] || cost(key === "preLoss" ? "Pre-loss override" : "As-is salvage override"), (value) => update("overrides", { ...draft.overrides, [key]: value }),
+          "Leave blank to keep the research result.")}</div>
         {draft.overrides[key] ? remove(`${key === "preLoss" ? "pre-loss" : "as-is"} override`, () => update("overrides", { ...draft.overrides, [key]: null })) : null}
       </details>)}</div>
     </section>
@@ -241,7 +253,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     </details></section>
 
     <section className={styles.section}><details><summary className="cursor-pointer font-semibold">Appraiser-supplied comparables ({draft.suppliedComparables.length})</summary>
-      <p className={`${styles.muted} my-3`}>Record the actual price basis. Current bids and reserves are not completed sales. At least three eligible distinct vehicles of one basis are needed for an automatic conclusion. Foreign currency conversion requires verified Bank of Canada evidence.</p>
+      <p className={`${styles.muted} my-3`}>Record the actual price basis. Exclude current bids and reserves from completed sales. A value based on only one or two eligible vehicles has low confidence. Foreign currency conversion requires verified Bank of Canada evidence.</p>
       <button className="app-button mb-3" type="button" disabled={disabled || draft.suppliedComparables.length >= 20} onClick={addComparable}>Add supplied comparable</button>
       <div className={styles.rows}>{draft.suppliedComparables.map((comparable, index) => {
         const label = `Comparable ${index + 1}`;

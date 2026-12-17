@@ -122,10 +122,11 @@ export async function createVacantPool(rawName: unknown, adminId: unknown) {
   if (!name || name.length < 2) throw new CrmLeadMoveError("Give the vacant pool a name of 2 to 60 characters, such as Winnipeg.");
   const taken = await User.exists({ crmVacantPool: true, crmVacantPoolName: new RegExp(`^${escapeRegExp(name)}$`, "i") });
   if (taken) throw new CrmLeadMoveError(`There is already a vacant pool called ${name}.`, 409);
-  const id = new mongoose.Types.ObjectId();
+  const id = new mongoose.Types.ObjectId(crypto.createHash("sha256").update("crm-vacant-pool\0" + name.toLowerCase()).digest("hex").slice(0, 24));
   // A secret nobody is told, hashed as a password is: the pool cannot sign in.
   const password = await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 10);
-  await User.create({
+  try {
+    await User.create({
     _id: id,
     username: vacantPoolLabel(name),
     email: `crm-vacant-pool-${id}@vacant-pool.invalid`,
@@ -139,7 +140,11 @@ export async function createVacantPool(rawName: unknown, adminId: unknown) {
     crmVacantPoolName: name,
     crmAssignedAt: new Date(),
     crmAssignedBy: mongoose.Types.ObjectId.isValid(String(adminId)) ? new mongoose.Types.ObjectId(String(adminId)) : undefined,
-  });
+    });
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) throw new CrmLeadMoveError("A vacant pool with that name already exists.", 409);
+    throw error;
+  }
   return { id: String(id), name, label: vacantPoolLabel(name) };
 }
 
@@ -177,13 +182,21 @@ export type CrmLeadMoveFilters = { openOnly: boolean; sourceBatchId?: string; re
 
 /** The filters as the admin sent them, checked. */
 export function readMoveFilters(raw: unknown): CrmLeadMoveFilters {
-  const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  return {
-    openOnly: body.openOnly === true,
-    sourceBatchId: cleanText(body.sourceBatchId, 120),
-    region: cleanText(body.region, 20),
-    city: cleanText(body.city, 80),
+  if (raw !== undefined && (!raw || typeof raw !== "object" || Array.isArray(raw))) {
+    throw new CrmLeadMoveError("Invalid move filters.");
+  }
+  const body = (raw ?? {}) as Record<string, unknown>;
+  if (Object.keys(body).some(key => !["openOnly", "sourceBatchId", "region", "city"].includes(key)) ||
+      (body.openOnly !== undefined && typeof body.openOnly !== "boolean")) {
+    throw new CrmLeadMoveError("Invalid move filters.");
+  }
+  const optional = (key: string, max: number) => {
+    if (body[key] === undefined || body[key] === "") return undefined;
+    const value = cleanText(body[key], max);
+    if (!value) throw new CrmLeadMoveError("Invalid move filter: " + key + ".");
+    return value;
   };
+  return { openOnly: body.openOnly === true, sourceBatchId: optional("sourceBatchId", 120), region: optional("region", 20), city: optional("city", 80) };
 }
 
 /**
@@ -197,6 +210,10 @@ export function moveLeadFilter(fromId: mongoose.Types.ObjectId, filters: CrmLead
     assignedTo: fromId,
     isReviewData: { $ne: true },
     crmDeletionToken: { $exists: false },
+    crmLeadMovePending: { $exists: false },
+    followUpOutlookOperation: { $exists: false },
+    "followUpOutlook.eventId": { $exists: false },
+    "followUpOutlook.syncPending": { $ne: true },
   };
   if (filters.openOnly) filter.status = { $in: CRM_OPEN_STATUSES };
   if (filters.sourceBatchId) filter.sourceBatchId = filters.sourceBatchId;
@@ -214,11 +231,30 @@ async function findOwner(id: mongoose.Types.ObjectId): Promise<OwnerUser | null>
   return (await User.findById(id).select(OWNER_FIELDS).lean()) as unknown as OwnerUser | null;
 }
 
+type MoveLead = {
+  _id: mongoose.Types.ObjectId;
+  updatedAt?: Date;
+  title?: string;
+  clientName?: string;
+  dueDate?: Date | null;
+};
+
+async function matchingLeads(match: Record<string, unknown>): Promise<MoveLead[]> {
+  return CrmLead.find(match).select("_id updatedAt title clientName dueDate")
+    .sort({ _id: 1 }).limit(CRM_LEAD_MOVE_MAX + 1).lean();
+}
+
+function selectionRevision(fromId: mongoose.Types.ObjectId, filters: CrmLeadMoveFilters, rows: MoveLead[]): string {
+  const hash = crypto.createHash("sha256").update(JSON.stringify([String(fromId), filters]));
+  for (const row of rows) hash.update(JSON.stringify([String(row._id), row.updatedAt?.toISOString() ?? null]));
+  return hash.digest("hex");
+}
+
 /** How many leads a move would take, and how they break down, before anything changes. */
 export async function previewLeadMove(rawFrom: unknown, rawFilters: unknown) {
   const fromId = objectId(rawFrom, "whose leads to move");
   const from = await findOwner(fromId);
-  if (!from) throw new CrmLeadMoveError("That owner no longer exists.", 404);
+  if (!from || from.isReviewAccount) throw new CrmLeadMoveError("That owner no longer exists.", 404);
   const filters = readMoveFilters(rawFilters);
   const match = moveLeadFilter(fromId, filters);
   const group = (field: string, limit: number) => CrmLead.aggregate([
@@ -227,8 +263,9 @@ export async function previewLeadMove(rawFrom: unknown, rawFilters: unknown) {
     { $sort: { count: -1, _id: 1 } },
     { $limit: limit },
   ]);
-  const [count, byStatus, byRegion, byCity] = await Promise.all([
+  const [count, rowsForMove, byStatus, byRegion, byCity] = await Promise.all([
     CrmLead.countDocuments(match),
+    matchingLeads(match),
     group("$status", 20),
     group("$assignmentMatchedRegion", 30),
     group("$leadGeo.city", 30),
@@ -238,7 +275,8 @@ export async function previewLeadMove(rawFrom: unknown, rawFilters: unknown) {
   return {
     from: { id: String(from._id), label: ownerLabel(from), kind: ownerKind(from) },
     filters,
-    count,
+    count: count > CRM_LEAD_MOVE_MAX ? count : rowsForMove.length,
+    revision: rowsForMove.length <= CRM_LEAD_MOVE_MAX ? selectionRevision(fromId, filters, rowsForMove) : null,
     max: CRM_LEAD_MOVE_MAX,
     byStatus: rows(byStatus),
     byRegion: rows(byRegion),
@@ -248,7 +286,7 @@ export async function previewLeadMove(rawFrom: unknown, rawFilters: unknown) {
 
 // ── The move ───────────────────────────────────────────────────────────────────
 
-export type CrmLeadMoveInput = { fromUserId: unknown; toUserId: unknown; filters: unknown; notify?: unknown };
+export type CrmLeadMoveInput = { fromUserId: unknown; toUserId: unknown; filters: unknown; revision?: unknown; notify?: unknown };
 
 /** Moves the matching leads to an active agent or a vacant pool. */
 export async function moveLeads(input: CrmLeadMoveInput, adminId: unknown) {
@@ -259,17 +297,22 @@ export async function moveLeads(input: CrmLeadMoveInput, adminId: unknown) {
   const movedBy = new mongoose.Types.ObjectId(String(adminId));
 
   const [from, to] = await Promise.all([findOwner(fromId), findOwner(toId)]);
-  if (!from) throw new CrmLeadMoveError("That owner no longer exists.", 404);
+  if (!from || from.isReviewAccount) throw new CrmLeadMoveError("That owner no longer exists.", 404);
   if (!to) throw new CrmLeadMoveError("The owner to move the leads to no longer exists.", 404);
   const toKind = ownerKind(to);
   if (toKind === "former") throw new CrmLeadMoveError(`${ownerLabel(to)} is not an active CRM agent or a vacant pool.`);
 
   const filters = readMoveFilters(input.filters);
   const match = moveLeadFilter(fromId, filters);
-  const expected = await CrmLead.countDocuments(match);
+  const selected = await matchingLeads(match);
+  const expected = selected.length;
   if (expected === 0) throw new CrmLeadMoveError("No leads match: nothing to move.");
   if (expected > CRM_LEAD_MOVE_MAX) {
     throw new CrmLeadMoveError(`${expected.toLocaleString("en-CA")} leads match; one move takes at most ${CRM_LEAD_MOVE_MAX.toLocaleString("en-CA")}. Narrow it by region, city or upload and move it in parts.`);
+  }
+
+  if (selectionRevision(fromId, filters, selected) !== input.revision) {
+    throw new CrmLeadMoveError("The leads changed. Review the current count before moving them.", 409);
   }
 
   const fromLabel = ownerLabel(from);
@@ -284,52 +327,60 @@ export async function moveLeads(input: CrmLeadMoveInput, adminId: unknown) {
   if (toKind === "agent" && to.crmGeo) set.assignedUserGeo = to.crmGeo;
   else unset.assignedUserGeo = "";
 
+  const record = await CrmLeadMove.create({
+    fromUserId: fromId, toUserId: toId, fromLabel, toLabel, movedBy, filters,
+    plannedCount: expected, count: 0, state: "pending",
+  });
+  const moveId = String(record._id);
   const movedIds: mongoose.Types.ObjectId[] = [];
   const sample: Array<{ title?: string; clientName?: string; dueDate?: Date }> = [];
-  // Each pass takes the next leads still owned by `from`; a pass that changes
-  // nothing (a lead moved or deleted meanwhile) stops the loop.
-  for (let pass = 0; pass <= Math.ceil(expected / MOVE_BATCH) + 1; pass += 1) {
-    const batch = (await CrmLead.find(match)
-      .select("_id title clientName dueDate")
-      .sort({ _id: 1 })
-      .limit(MOVE_BATCH)
-      .lean()) as unknown as Array<{ _id: mongoose.Types.ObjectId; title?: string; clientName?: string; dueDate?: Date }>;
-    if (batch.length === 0) break;
-    const ids = batch.map((lead) => lead._id);
-    const result = await CrmLead.updateMany(
-      { _id: { $in: ids }, assignedTo: fromId, crmDeletionToken: { $exists: false } },
-      { $set: set, $unset: unset },
-    );
-    if (result.modifiedCount === 0) break;
-    movedIds.push(...ids);
-    for (const lead of batch) if (sample.length < EMAIL_TASK_SAMPLE) sample.push({ title: lead.title, clientName: lead.clientName, dueDate: lead.dueDate });
-  }
-
-  // Their sender no longer owns these leads.
-  for (let i = 0; i < movedIds.length; i += 5_000) {
+  for (let offset = 0; offset < selected.length; offset += MOVE_BATCH) {
+    const receiver = await findOwner(toId);
+    if (!receiver || ownerKind(receiver) !== toKind) break;
+    const batch = selected.slice(offset, offset + MOVE_BATCH);
+    // Each updated row carries the durable move identity before audit or notification.
+    // A row changed since preview is excluded instead of silently taking its place.
+    const result = await CrmLead.updateMany({
+      ...match,
+      $and: [{ $or: batch.map(row => ({
+        _id: row._id, updatedAt: row.updatedAt ?? { $exists: false },
+      })) }],
+    }, { $set: { ...set, crmLeadMovePending: moveId }, $unset: unset });
+    if (!result.modifiedCount) continue;
+    const updated = await CrmLead.find({
+      _id: { $in: batch.map(row => row._id) }, crmLeadMovePending: moveId,
+    }).select("_id").lean();
+    const updatedIds = new Set(updated.map(row => String(row._id)));
+    if (updatedIds.size !== result.modifiedCount) {
+      throw new CrmLeadMoveError("The move needs review. Check Recent moves before trying it again.", 409);
+    }
+    const batchIds = updated.map(row => row._id);
+    movedIds.push(...batchIds);
+    await CrmLeadMove.updateOne({ _id: record._id, state: "pending" }, {
+      $push: { leadIds: { $each: batchIds } }, $inc: { count: batchIds.length },
+    });
     await CrmTaskTransferRequest.updateMany(
-      { leadId: { $in: movedIds.slice(i, i + 5_000) }, status: "pending" },
+      { leadId: { $in: batchIds }, fromUserId: fromId, status: "pending", isReviewData: { $ne: true } },
       { $set: { status: "cancelled", respondedAt: new Date(), respondedBy: movedBy } },
     );
+    for (const lead of batch) {
+      if (sample.length < EMAIL_TASK_SAMPLE && updatedIds.has(String(lead._id))) {
+        sample.push({ title: lead.title, clientName: lead.clientName, dueDate: lead.dueDate ?? undefined });
+      }
+    }
+    await CrmLead.updateMany({ _id: { $in: batchIds }, crmLeadMovePending: moveId }, { $unset: { crmLeadMovePending: "" } });
   }
-
-  const record = await CrmLeadMove.create({
-    fromUserId: fromId,
-    toUserId: toId,
-    fromLabel,
-    toLabel,
-    movedBy,
-    filters,
-    leadIds: movedIds,
-    count: movedIds.length,
+  await CrmLeadMove.updateOne({ _id: record._id, state: "pending" }, {
+    $set: { state: movedIds.length === expected ? "completed" : "partial" },
   });
 
-  if (toKind === "agent" && input.notify !== false && movedIds.length > 0) {
+  const currentAgent = movedIds.length > 0 && toKind === "agent" && input.notify !== false ? await findOwner(toId) : null;
+  if (currentAgent && ownerKind(currentAgent) === "agent") {
     await Promise.allSettled([
-      to.email ? sendCrmTasksAssignedEmail({ email: to.email, username: to.username || undefined }, sample, movedIds.length) : Promise.resolve(),
+      currentAgent.email ? sendCrmTasksAssignedEmail({ email: currentAgent.email, username: currentAgent.username || undefined }, sample, movedIds.length) : Promise.resolve(),
       sendCrmNewTaskNotification({
         userId: String(to._id),
-        tokens: (to.expoPushTokens || []) as string[],
+        tokens: (currentAgent.expoPushTokens || []) as string[],
         leadId: movedIds.length === 1 ? String(movedIds[0]) : undefined,
         clientName: sample[0]?.clientName,
         title: sample[0]?.title,
@@ -341,13 +392,13 @@ export async function moveLeads(input: CrmLeadMoveInput, adminId: unknown) {
     });
   }
 
-  return { moveId: String(record._id), movedCount: movedIds.length, from: fromLabel, to: toLabel };
+  return { moveId, movedCount: movedIds.length, skippedCount: expected - movedIds.length, from: fromLabel, to: toLabel };
 }
 
 /** The latest moves, newest first, for the admin screen's history. */
 export async function listLeadMoves(limit = 20) {
   const moves = await CrmLeadMove.find({})
-    .select("fromLabel toLabel movedBy filters count createdAt")
+    .select("fromLabel toLabel movedBy filters count plannedCount state createdAt")
     .sort({ createdAt: -1 })
     .limit(Math.min(Math.max(limit, 1), 100))
     .populate("movedBy", "username email")
@@ -357,6 +408,8 @@ export async function listLeadMoves(limit = 20) {
     from: move.fromLabel,
     to: move.toLabel,
     count: move.count,
+    plannedCount: move.plannedCount ?? move.count,
+    state: move.state ?? "completed",
     filters: move.filters,
     movedBy: move.movedBy?.username || move.movedBy?.email || "",
     createdAt: move.createdAt,

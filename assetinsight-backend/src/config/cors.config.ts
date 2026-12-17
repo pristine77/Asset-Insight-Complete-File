@@ -14,6 +14,7 @@ export class CorsOriginDeniedError extends Error {
 export const allowedOrigins = [
   "https://www.assetinsightvaluator.com",
   "https://assetinsightvaluator.com",
+  "https://app.assetinsightvaluator.com",
   "https://admin.assetinsightvaluator.com",
   "https://admin.assetinsightvaluation.com",
   "http://localhost:3000",

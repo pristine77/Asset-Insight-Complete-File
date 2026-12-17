@@ -12,6 +12,7 @@ import {
 } from "docx";
 import { goldDivider } from "./utils.js";
 import openai from "../../../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../../../config/openAIModels.js";
 import { assetValuationMethodName, resolveAssetValuationCodes, valuationRecordCode } from "../../../utils/assetValuationSelection.js";
 import { projectAssetAppraisalValues } from "../../assetAppraisalValueProjectionService.js";
 
@@ -61,10 +62,10 @@ Provide a 2-3 sentence professional recommendation on which valuation method is 
 Return ONLY the recommendation text (no labels, no JSON).`;
 
     const response = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL_TEXT || "gpt-4.1",
+      model: OPENAI_MODEL,
       messages: [{ role: "user", content: prompt }],
-      temperature: 0.7,
-      max_tokens: 200,
+      reasoning_effort: "none",
+      max_completion_tokens: 200,
     });
 
     return (

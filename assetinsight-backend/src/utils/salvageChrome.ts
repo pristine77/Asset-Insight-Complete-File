@@ -11,6 +11,7 @@ import { configurePuppeteerPageTimeouts } from "./puppeteerTimeout.js";
  * than the server's small /dev/shm.
  */
 export const SALVAGE_CHROME_ARGS = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"];
+const CHROME_CLOSE_TIMEOUT_MS = 2_000;
 
 function positiveMs(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
@@ -23,7 +24,27 @@ export const SALVAGE_RENDER_DEADLINE_MS = positiveMs(process.env.SALVAGE_RENDER_
 /** A render stopped for a reason the appraiser can read. */
 export class SalvageRenderError extends Error {}
 
-export type SalvageChromeSession = { openPage(): Promise<Page> };
+export type SalvageChromeSession = { signal: AbortSignal; openPage(): Promise<Page> };
+
+async function closeSalvageBrowser(browser: Browser, controller: AbortController): Promise<void> {
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      browser.close(),
+      new Promise<void>((resolve) => {
+        closeTimer = setTimeout(() => {
+          // The launch signal lets Puppeteer kill its own Chrome process tree.
+          controller.abort();
+          resolve();
+        }, CHROME_CLOSE_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    controller.abort();
+  } finally {
+    clearTimeout(closeTimer);
+  }
+}
 
 /**
  * Run one Salvage render. `render` opens its Chrome page through the session;
@@ -35,24 +56,31 @@ export async function runSalvageChromeRender<T>(
   render: (chrome: SalvageChromeSession) => Promise<T>,
   deadlineMs = SALVAGE_RENDER_DEADLINE_MS,
 ): Promise<T> {
+  const controller = new AbortController();
   let finished = false;
   let fail: (error: Error) => void = () => undefined;
   const failed = new Promise<never>((_resolve, reject) => {
-    fail = (error) => { if (!finished) reject(error); };
+    fail = (error) => {
+      if (finished || controller.signal.aborted) return;
+      reject(error);
+      controller.abort(error);
+    };
   });
-  failed.catch(() => undefined);
   const browsers: Browser[] = [];
-  const minutes = Math.max(1, Math.round(deadlineMs / 60000));
+  const [amount, unit] = deadlineMs >= 60_000 && deadlineMs % 60_000 === 0
+    ? [deadlineMs / 60_000, "minute"] : [Math.max(1, Math.ceil(deadlineMs / 1_000)), "second"];
   const timer = setTimeout(() => fail(new SalvageRenderError(
-    `${what.charAt(0).toUpperCase()}${what.slice(1)} took longer than ${minutes === 1 ? "1 minute" : `${minutes} minutes`} and was stopped.`)), deadlineMs);
+    `${what.charAt(0).toUpperCase()}${what.slice(1)} took longer than ${amount} ${unit}${amount === 1 ? "" : "s"} and was stopped.`)), deadlineMs);
   const lost = (event: string) => new SalvageRenderError(`Chrome ${event} while ${what}; the server may be short of memory.`);
   const stopped = () => new SalvageRenderError(`Stopped ${what}.`);
   const chrome: SalvageChromeSession = {
+    signal: controller.signal,
     async openPage() {
       if (finished) throw stopped();
-      const browser = await puppeteer.launch({ args: SALVAGE_CHROME_ARGS, timeout: 120000 });
-      if (finished) {
-        await browser.close().catch(() => undefined);
+      controller.signal.throwIfAborted();
+      const browser = await puppeteer.launch({ args: SALVAGE_CHROME_ARGS, timeout: 120_000, signal: controller.signal });
+      if (finished || controller.signal.aborted) {
+        await closeSalvageBrowser(browser, controller);
         throw stopped();
       }
       browsers.push(browser);
@@ -63,15 +91,18 @@ export async function runSalvageChromeRender<T>(
       return page;
     },
   };
-  const running = render(chrome);
-  // Once the run has failed, the abandoned render's own rejection is expected.
-  running.catch(() => undefined);
+  // The race observes any late rejection, including a synchronous render failure.
+  const running = Promise.resolve().then(() => render(chrome));
   try {
     return await Promise.race([running, failed]);
+  } catch (error) {
+    finished = true;
+    controller.abort(error);
+    throw error;
   } finally {
     finished = true;
     clearTimeout(timer);
-    await Promise.all(browsers.map((browser) => browser.close().catch(() => undefined)));
+    await Promise.all(browsers.map((browser) => closeSalvageBrowser(browser, controller)));
   }
 }
 

@@ -32,6 +32,7 @@ import {
   type FocusBoxRect,
 } from "../service/assetOpenAIService/imageUtils.js";
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import fs from "fs/promises";
 import { notifyUser } from "../service/notificationService.js";
 import { enqueueReportJob } from "../utils/reportJobQueue.js";
@@ -1387,7 +1388,7 @@ async function completeLotFmvWithAI(input: {
   };
 
   const response = await openai.responses.create({
-    model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+    model: OPENAI_MODEL,
     reasoning: { effort: "low" },
     instructions: [
       "You are an auction appraiser completing a required FMV cell for a Lot Listing Excel export.",
@@ -1474,7 +1475,7 @@ async function completeLotExportFieldsWithAI(input: {
   };
 
   const response = await openai.responses.create({
-    model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+    model: OPENAI_MODEL,
     reasoning: { effort: "low" },
     instructions: buildFocusedCompletionInstructions(input),
     input: [

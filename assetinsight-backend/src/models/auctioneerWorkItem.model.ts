@@ -329,6 +329,20 @@ export interface IAuctioneerWorkItem extends Document {
   queuedContinuation?: Record<string, any>;
   linkedReportModel?: "AssetReport" | "LotListing" | "SalvageReport";
   linkedReportId?: Types.ObjectId;
+  /** A replacement for a deleted, never-delivered Schedule A report. The
+   * original claim, upload receipts and Auctioneer lot number stay immutable. */
+  reportRecovery?: {
+    previousReportId: Types.ObjectId;
+    reportId: Types.ObjectId;
+    sourceKey: string;
+    lotId: string;
+    serial: string;
+    lotNumber: string;
+    actor: string;
+    at: Date;
+    sendRequestedBy?: string;
+    sendRequestedAt?: Date;
+  };
   eventIdentityRecovery?: { eventId: string; source: "saved_snapshot" | "assigned_contract" | "contract_lots"; resolvedAt: Date };
   /**
    * The contract's choosable Schedule A items, for a work item whose lots must
@@ -337,6 +351,8 @@ export interface IAuctioneerWorkItem extends Document {
    * after the work item was created.
    */
   scheduleAChoices?: IAuctioneerScheduleAChoice[];
+  /** Positive lookup for a continuation whose immutable contract omitted hasScheduleA. */
+  scheduleAConfirmed?: boolean;
   /**
    * Present only on a Proposal worked item by item (owner 2026-10-28): the
    * list's items pushed to this user. Its presence is what makes the work
@@ -612,7 +628,23 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
     queuedContinuation: { type: Schema.Types.Mixed, select: false },
     linkedReportModel: { type: String, enum: ["AssetReport", "LotListing", "SalvageReport"] },
     linkedReportId: { type: Schema.Types.ObjectId },
+    reportRecovery: {
+      type: new Schema({
+        previousReportId: { type: Schema.Types.ObjectId, required: true },
+        reportId: { type: Schema.Types.ObjectId, required: true },
+        sourceKey: { type: String, required: true },
+        lotId: { type: String, required: true },
+        serial: { type: String, required: true },
+        lotNumber: { type: String, required: true },
+        actor: { type: String, required: true },
+        at: { type: Date, required: true },
+        sendRequestedBy: String,
+        sendRequestedAt: Date,
+      }, { _id: false }),
+      default: undefined,
+    },
     scheduleAChoices: { type: [ScheduleAChoiceSchema], default: undefined },
+    scheduleAConfirmed: Boolean,
     // No defaults: absence is what marks an ordinary (non-list) work item.
     proposalList: { type: ProposalListSchema, default: undefined },
     proposalCapturedLineIds: { type: [String], default: undefined },

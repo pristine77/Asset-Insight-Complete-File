@@ -162,6 +162,63 @@ describe.sequential("canonical Salvage artifact access", () => {
     }
   });
 
+  it("requires an administrator even for lower-value Salvage with a legacy employee assignment", async () => {
+    const { owner, approver, parent, ids } = await group();
+    const employee = await account();
+    await Pdf.updateMany({ report: parent._id }, { $set: {
+      approval_assigned_to: employee._id,
+      release_status: "pending_release",
+    } });
+
+    const assignedQueue = await request(app).get("/api/reports/assigned-approvals").set(headers(employee._id));
+    expect(assignedQueue.status).toBe(200);
+    expect(assignedQueue.body.items).toHaveLength(0);
+    expect(assignedQueue.text).not.toContain("https://assetinsight.test/salvage/test-generation/");
+    for (const user of [owner, employee]) {
+      const response = await request(app).get("/api/reports").set(headers(user._id));
+      expect(response.status).toBe(200);
+      expect(response.body).toHaveLength(0);
+      expect(response.text).not.toContain("https://assetinsight.test/salvage/test-generation/");
+    }
+    expect((await request(app).get(`/api/reports/assigned-approvals/${ids.pdf}/preview`).set(headers(employee._id))).status).toBe(404);
+    for (const decision of ["approve", "reject"]) {
+      const response = await request(app).post(`/api/reports/assigned-approvals/${ids.pdf}/${decision}`)
+        .set(headers(employee._id)).send({ note: "Fixture decision" });
+      expect(response.status).toBe(403);
+    }
+    expect(await Pdf.countDocuments({ report: parent._id, approvalStatus: "pending", release_status: "pending_release" })).toBe(4);
+    const beforeApproval = await request(app).get(`/api/reports/${ids.pdf}/download`).set(headers(owner._id));
+    expect(beforeApproval.status).toBe(409);
+    expect(beforeApproval.body.code).toBe("AWAITING_APPROVAL");
+    expect(effects.read).not.toHaveBeenCalled();
+
+    await Pdf.updateMany({ report: parent._id }, { $set: { approval_assigned_to: null } });
+    const adminQueue = await request(app).get("/api/admin/reports/pending").set(headers(approver._id));
+    expect(adminQueue.status).toBe(200);
+    expect(adminQueue.body.items).toHaveLength(4);
+    expect((await request(app).patch(`/api/admin/reports/${ids.pdf}/approve`).set(headers(approver._id))).status).toBe(200);
+    expect(await Pdf.countDocuments({ report: parent._id, approvalStatus: "approved", release_status: "released" })).toBe(4);
+    expect((await request(app).get(`/api/reports/${ids.pdf}/download`).set(headers(owner._id))).status).toBe(200);
+  });
+
+  it("only assigns Salvage reviews to an active administrator", async () => {
+    const { assignReportApprover } = await import("../src/service/approvalAssignmentService.js");
+    const owner = await account();
+    const employee = await account();
+    const administrator = await account("admin");
+    const decision = {};
+
+    await User.updateOne({ _id: owner._id }, { $set: { reportApprover: employee._id } });
+    await expect(assignReportApprover(decision, { userId: owner._id, requireAdmin: true })).resolves.toBeNull();
+    expect(decision).toMatchObject({ approval_assigned_to: null, approval_assigned_source: "unassigned" });
+
+    await User.updateOne({ _id: owner._id }, { $set: { reportApprover: administrator._id } });
+    await expect(assignReportApprover(decision, { userId: owner._id, requireAdmin: true })).resolves.toEqual(administrator._id);
+
+    await User.updateOne({ _id: administrator._id }, { $set: { isBlocked: true } });
+    await expect(assignReportApprover(decision, { userId: owner._id, requireAdmin: true })).resolves.toBeNull();
+  });
+
   it("streams only the current published R2 object through the authenticated download", async () => {
     const { owner, ids } = await group("approved");
     const response = await request(app).get(`/api/reports/${ids.pdf}/download`).set(headers(owner._id));

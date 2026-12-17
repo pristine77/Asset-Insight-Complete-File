@@ -1,4 +1,5 @@
 import { auctioneerSaleCurrency, savedContractCurrency } from "../utils/auctioneerSaleCurrency.js";
+import type { RecoverySend } from "./auctioneerReportRecovery.js";
 export { auctioneerSaleCurrency, savedContractCurrency } from "../utils/auctioneerSaleCurrency.js";
 /**
  * Coordinates Auctioneer2 intake, claim ownership, report linkage, readiness, and queue
@@ -49,6 +50,7 @@ import {
   lotsMissingScheduleAItem,
   requiresScheduleAItem,
   sameScheduleAChoices,
+  scheduleAParentLotId,
   scheduleAChoicesFromItems,
 } from "./auctioneerScheduleAItemLink.js";
 import LotListing from "../models/lotListing.model.js";
@@ -1285,6 +1287,30 @@ async function initialScheduleAChoices(contract: { id: string; hasScheduleA?: bo
   if (!requiresScheduleAItem({ kind: "unknown", contract })) return {};
   const choices = await readScheduleAChoices(contract.id);
   return choices ? { scheduleAChoices: choices } : {};
+}
+
+/** Recover the missing Schedule A flag on an existing task-based continuation.
+ * Keep the verified result separate from the immutable contract snapshot. */
+async function recoverContinuationScheduleA(work: Pick<IAuctioneerWorkItem,
+  "_id" | "kind" | "contract" | "claimedBy" | "continuationOfWorkItemId" | "scheduleAChoices" |
+  "proposalList" | "status" | "delivery" | "scheduleAConfirmed">): Promise<void> {
+  if (work.kind !== "unknown" || !work.continuationOfWorkItemId || work.proposalList ||
+      work.contract.hasScheduleA !== undefined || work.scheduleAConfirmed === true ||
+      work.status === "sent" || work.delivery.status === "sent") return;
+  const parent = await AuctioneerWorkItem.exists({
+    _id: work.continuationOfWorkItemId, claimedBy: work.claimedBy, "contract.id": work.contract.id,
+    "snapshot.lots.scheduleALineId": { $type: "string", $ne: "" },
+  });
+  if (!parent) return;
+  const schedule = await getContractScheduleAItems(work.contract.id);
+  if (!schedule.hasScheduleA) return;
+  const choices = scheduleAChoicesFromItems(schedule.items);
+  await AuctioneerWorkItem.updateOne({
+    _id: work._id, status: { $ne: "sent" }, "delivery.status": { $ne: "sent" },
+    scheduleAConfirmed: { $ne: true },
+  }, { $set: { scheduleAConfirmed: true, scheduleAChoices: choices } });
+  work.scheduleAConfirmed = true;
+  work.scheduleAChoices = choices;
 }
 
 /**
@@ -3358,6 +3384,7 @@ async function freshContinuationContract(parent: any, userId: string) {
     );
   }
   const contract = { ...parent.contract, ...savedContractContactNames(parent) };
+  if (contract.hasScheduleA === undefined && live.hasScheduleA === true) contract.hasScheduleA = true;
   if (canonicalParentEventId === undefined && (parentEventId ?? live.eventId) !== undefined) {
     contract.eventId = parentEventId ?? live.eventId;
   }
@@ -3375,6 +3402,12 @@ async function createContinuationChild(parent: any, contract: any, cycleKey: str
   const proposalListFields = parent.proposalList
     ? { proposalList: { items: parent.proposalList.items || [], refreshedAt: new Date() } }
     : undefined;
+  // Task-based claims can omit hasScheduleA even when their assigned lot
+  // identifies a Schedule A line. Carry that evidence into the new contract.
+  if (!proposalListFields && contract.hasScheduleA === undefined &&
+      (requiresScheduleAItem(parent) || parent.snapshot?.lots?.some((lot: IAuctioneerSourceLot) => lot.scheduleALineId))) {
+    contract = { ...contract, hasScheduleA: true };
+  }
   const scheduleAChoiceFields = proposalListFields || await initialScheduleAChoices(contract);
   try {
     successor = await AuctioneerWorkItem.create({
@@ -3553,6 +3586,7 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
   }
   // Owner 2026-10-28: read afresh on every open, because the office may have
   // ticked "Several lots" since the work item was created.
+  await recoverContinuationScheduleA(workItem);
   const scheduleAChoices = await refreshScheduleAChoices(workItem);
   return {
     workItemId: String(workItem._id),
@@ -3988,7 +4022,8 @@ export async function queueAuctioneerDelivery(
     destination: unknown;
     opTaskDescription?: unknown;
     completeContract?: unknown;
-  }
+  },
+  recoverySend?: RecoverySend,
 ) {
   if (!Types.ObjectId.isValid(workItemId)) {
     throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
@@ -4004,7 +4039,7 @@ export async function queueAuctioneerDelivery(
     );
   }
   return withAuctioneerContractOperation(work.contract.id, userId, (lease) =>
-    queueAuctioneerDeliveryLocked(workItemId, userId, input, lease));
+    queueAuctioneerDeliveryLocked(workItemId, userId, input, lease, recoverySend));
 }
 
 async function queueAuctioneerDeliveryLocked(
@@ -4012,6 +4047,7 @@ async function queueAuctioneerDeliveryLocked(
   userId: string,
   input: { destination: unknown; opTaskDescription?: unknown; completeContract?: unknown },
   lease: ReportSubmissionAdmissionLease,
+  recoverySend?: RecoverySend,
 ) {
   const requested = validateDestination(input.destination, input.opTaskDescription);
   if (!Types.ObjectId.isValid(workItemId)) {
@@ -4023,6 +4059,11 @@ async function queueAuctioneerDeliveryLocked(
   });
   if (!initial || !initial.linkedReportId) {
     throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
+  }
+  if (recoverySend && (!initial.reportRecovery || recoverySend.reportId !== String(initial.linkedReportId)
+    || recoverySend.reportType !== initial.selectedReportType || input.completeContract !== false
+    || !["not_ready", "ready"].includes(initial.delivery.status))) {
+    throw new Auctioneer2ServiceError("Review the current delivery status first.", 409, "auctioneer_recovery_changed");
   }
   /*
      Assigned work may now ask to close the contract: the worker closes only
@@ -4072,7 +4113,7 @@ async function queueAuctioneerDeliveryLocked(
   // into the current opening here instead of being refused (owner,
   // 2026-10-29; carryUnsentCaptureIntoCurrentOpening). Read back so every
   // check below, and the delivery itself, sees the opening it now belongs to.
-  if (await carryUnsentCaptureIntoCurrentOpening(initial, userId)) {
+  if (!initial.reportRecovery && await carryUnsentCaptureIntoCurrentOpening(initial, userId)) {
     initial = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId });
     if (!initial || !initial.linkedReportId) {
       throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
@@ -4165,12 +4206,59 @@ async function queueAuctioneerDeliveryLocked(
     ? (manifest as any).previewData.lots
     : Array.isArray(previewData.lots) ? previewData.lots : [];
   const checkpoints = resumesCheckpoints ? initial.delivery.lots || [] : [];
+  if (!retryingCloseOnly) await recoverContinuationScheduleA(initial);
+  // A rejected legacy create can predate the parent picker. Accept only an
+  // explicit link on the same approved lot; retain the frozen photos, values,
+  // destination and all other fields. Never change an accepted or uncertain lot.
+  let repairedParent = false;
+  if (resumesCheckpoints && initial.scheduleAConfirmed && Array.isArray(previewData.lots) &&
+      !initial.delivery.reconciliation?.required) {
+    const missing = lotsToSend.filter((lot: any) => !scheduleAParentLotId(lot));
+    const replacements = new Map<string, string>();
+    for (const lot of missing) {
+      const key = lot.auctioneer_source_key;
+      if (!key || !lot.lot_id || lotsToSend.filter((l: any) => l.auctioneer_source_key === key).length !== 1) continue;
+      const check = checkpoints.find(cp => cp.sourceKey === key);
+      if (!check || check.status !== "failed" || check.step !== "pending" || check.createdLotId || check.createdSubmissionId ||
+          check.lastError !== "Auctioneer 2.0 rejected the request with status 409.") continue;
+      const matches = previewData.lots.filter((l: any) => l.auctioneer_source_key === key && l.lot_id === lot.lot_id);
+      const link = matches.length === 1 ? scheduleAParentLotId(matches[0]) : "";
+      if (link) replacements.set(key, link);
+    }
+    if (replacements.size) {
+      const current = await getContractScheduleAItems(initial.contract.id);
+      initial.scheduleAChoices = scheduleAChoicesFromItems(current.items);
+      if (!current.hasScheduleA || [...replacements.values()].some(id => !initial.scheduleAChoices!.some(item => item.parentLotId === id))) {
+        throw new Auctioneer2ServiceError(SCHEDULE_A_ITEM_REQUIRED_MESSAGE, 409, SCHEDULE_A_ITEM_REQUIRED_CODE);
+      }
+      for (let i = 0; i < lotsToSend.length; i++) {
+        const id = replacements.get(lotsToSend[i].auctioneer_source_key);
+        if (id) lotsToSend[i] = { ...lotsToSend[i], schedule_a_parent_lot_id: id };
+      }
+      repairedParent = true;
+    }
+  }
   if (lotsMissingScheduleAItem(initial, lotsToSend, (index) =>
     Boolean(checkpoints[index]?.createdLotId) || checkpoints[index]?.status === "sent").length) {
-    throw new Auctioneer2ServiceError(SCHEDULE_A_ITEM_REQUIRED_MESSAGE, 409, SCHEDULE_A_ITEM_REQUIRED_CODE);
+    const message = initial.scheduleAChoices?.length === 0
+      ? "Auctioneer has no Schedule A item that accepts additional lots on this contract. Check the item's Several lots setting in Auctioneer before sending."
+      : SCHEDULE_A_ITEM_REQUIRED_MESSAGE;
+    throw new Auctioneer2ServiceError(message, 409, SCHEDULE_A_ITEM_REQUIRED_CODE);
+  }
+  if (initial.reportRecovery && !resumesCheckpoints) {
+    const { guardRecoveredSend } = await import("./auctioneerReportRecovery.js");
+    const verifiedAt = await guardRecoveredSend(workItemId, recoverySend ?? {
+      reportId: String(initial.linkedReportId), reportType: initial.selectedReportType as AuctioneerLotReportType, actor: userId,
+    }, recoverySend?.revision).catch(error => {
+      if (recoverySend) throw error;
+      throw new Auctioneer2ServiceError("Check this reconnected assignment again before sending.", 409, "auctioneer_recovery_changed");
+    });
+    if (verifiedAt.getTime() !== report?.updatedAt?.getTime()) {
+      throw new Auctioneer2ServiceError("The report changed. Please review it again.", 409, "auctioneer_recovery_changed");
+    }
   }
   const payloadHash =
-    (resumesCheckpoints && initial.delivery.payloadHash) ||
+    (resumesCheckpoints && !repairedParent && initial.delivery.payloadHash) ||
     stableHash(JSON.stringify(manifest));
   const queuedAt = new Date();
   // Persist queued intent before publishing the durable job. This prevents a worker from
@@ -4180,11 +4268,17 @@ async function queueAuctioneerDeliveryLocked(
     {
       _id: initial._id,
       claimedBy: userId,
+      ...(initial.reportRecovery ? {
+        linkedReportId: initial.linkedReportId, "reportRecovery.reportId": initial.linkedReportId, updatedAt: initial.updatedAt,
+      } : {}),
       "delivery.status": { $in: ["not_ready", "ready", "failed"] },
     },
     {
       $set: {
         "delivery.status": "queued",
+        ...(recoverySend ? {
+          "reportRecovery.sendRequestedBy": recoverySend.actor, "reportRecovery.sendRequestedAt": queuedAt,
+        } : {}),
         "delivery.destination": validated.destination,
         "delivery.opTaskDescription": validated.opTaskDescription,
         "delivery.completeContract": completeContract,

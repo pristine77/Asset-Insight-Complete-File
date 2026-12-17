@@ -210,7 +210,9 @@
     <table class="grid-table units">
       <thead><tr><th style="width:6%">#</th><th>{{v.labels.unit}}</th><th style="width:18%">{{v.labels.status}}</th><th class="num" style="width:15%">{{v.labels.value}}</th><th class="num" style="width:15%">{{v.labels.reserve}}</th><th class="num" style="width:14%">{{v.labels.salvage}}</th></tr></thead>
       <tbody>
-        {{#each v.units}}<tr><td>{{number}}</td><td><strong>{{label}}</strong>{{#if name}}<br /><span class="muted">{{name}}</span>{{/if}}</td><td>{{status}}</td><td class="num">{{#if (eq valueAmount null)}}—{{else}}{{currencyFormat valueAmount}}{{/if}}</td><td class="num">{{#if (eq reserve null)}}{{reserveText}}{{else}}{{currencyFormat reserve}}{{/if}}</td><td class="num">{{#if (eq salvage null)}}{{salvageText}}{{else}}{{currencyFormat salvage}}{{/if}}</td></tr>{{/each}}
+        {{#each v.units}}<tr><td>{{number}}</td><td><strong>{{label}}</strong>{{#if name}}<br /><span class="muted">{{name}}</span>{{/if}}</td>
+          <td>{{status}}{{#if confidence}}<br /><small class="muted">{{../v.labels.confidence}} · {{confidence.level}}</small>{{/if}}</td>
+          <td class="num">{{#if (eq valueAmount null)}}—{{else}}{{currencyFormat valueAmount}}{{/if}}</td><td class="num">{{#if (eq reserve null)}}{{reserveText}}{{else}}{{currencyFormat reserve}}{{/if}}</td><td class="num">{{#if (eq salvage null)}}{{salvageText}}{{else}}{{currencyFormat salvage}}{{/if}}</td></tr>{{/each}}
         {{#if (gt v.units.length 1)}}<tr class="sum"><td></td><td>{{v.labels.total}}</td><td></td><td class="num">{{#if (eq v.totals.value null)}}—{{else}}{{currencyFormat v.totals.value}}{{/if}}</td><td class="num">{{#if (eq v.totals.reserve null)}}—{{else}}{{currencyFormat v.totals.reserve}}{{/if}}</td><td class="num">{{#if (eq v.totals.salvage null)}}—{{else}}{{currencyFormat v.totals.salvage}}{{/if}}</td></tr>{{/if}}
       </tbody>
     </table>
@@ -289,7 +291,8 @@
             </div>
             <div class="callout plain"><span>{{../v.labels.ourOpinion}}</span><span class="amt">{{#if (eq valueAmount null)}}{{valueNote}}{{else}}{{currencyFormat valueAmount}}{{/if}}</span></div>
             {{#if valueEstimateNote}}<p class="muted" style="margin-top:3px">{{valueEstimateNote}}</p>{{/if}}
-            {{#if otherValue}}<p class="other-value"><span>{{otherValue.label}}</span><span>{{currencyFormat otherValue.amount}}</span></p>{{/if}}
+            {{#if otherValue}}<p class="other-value"><span>{{otherValue.label}}</span><span>{{currencyFormat otherValue.amount}}</span></p>
+            {{#if otherValue.estimateNote}}<p class="muted">{{otherValue.estimateNote}}</p>{{/if}}{{/if}}
             {{#if references}}<p class="muted" style="margin-top:5px"><strong>{{../v.labels.references}}:</strong> {{references}}</p>{{/if}}
           </div>
         </section>
@@ -374,6 +377,12 @@
       {{#if researched}}
       <div class="page-break">
         <h3 class="part">{{../v.labels.marketAnalysis}} — {{market.labels.specialty}}</h3>
+        {{#if confidence}}
+        <section class="panel" style="margin-bottom:10px">
+          <h4>{{../v.labels.confidence}} · {{confidence.level}}</h4>
+          {{#if confidence.reasons}}<p style="margin:5px 8px">{{confidence.reasons}}</p>{{/if}}
+        </section>
+        {{/if}}
         <table class="cmp">
           <colgroup><col class="label" /><col class="side" /><col class="side" /><col class="adj" /></colgroup>
           <thead><tr><th></th><th>{{market.labels.clientVehicle}}</th><th>{{market.comparableHeading}}</th><th class="adj">{{market.labels.adjustments}}</th></tr></thead>
@@ -395,7 +404,7 @@
           <section class="panel">
             <h4>{{market.labels.recoveryHeading}}</h4>
             <table class="ledger"><tbody>
-              {{#each market.recovery}}<tr class="{{kind}}"><td>{{#if (eq kind "minus")}}{{../market.labels.less}}: {{/if}}{{label}}{{#if detail}}<small>{{detail}}</small>{{/if}}</td><td class="amt">{{#if text}}{{text}}{{else}}{{#if (eq kind "minus")}}−{{/if}}{{currencyFormat amount}}{{/if}}</td></tr>{{/each}}
+              {{#each market.recovery}}<tr class="{{kind}}"><td>{{#if (eq kind "minus")}}{{../market.labels.less}}: {{/if}}{{label}}{{#if detail}}<small>{{detail}}</small>{{/if}}</td><td class="amt">{{#if text}}{{text}}{{else}}{{#if (eq kind "minus")}}{{#if amount}}−{{/if}}{{/if}}{{currencyFormat amount}}{{/if}}</td></tr>{{/each}}
             </tbody></table>
           </section>
           {{/if}}
@@ -410,6 +419,7 @@
           </tbody>
         </table>
         {{/if}}
+        {{#if market.comparables.length}}
         <h4 class="sub">{{market.labels.comparables}}</h4>
         <table class="grid-table">
           <thead><tr><th style="width:5%">#</th><th>{{market.labels.vehicle}}</th><th style="width:15%">{{market.labels.location}}</th><th style="width:11%">{{market.labels.date}}</th><th style="width:10%">{{market.labels.basis}}</th><th class="num" style="width:13%">{{market.labels.price}}</th><th class="num" style="width:13%">{{market.labels.adjusted}}</th></tr></thead>
@@ -417,6 +427,7 @@
             {{#each market.comparables}}<tr><td>{{number}}</td><td{{#if selected}} class="pick"{{/if}}>{{#if (safeReportUrl url)}}<a href="{{safeReportUrl url}}">{{title}}</a>{{else}}{{title}}{{/if}}<br /><span class="muted" style="font-weight:400">{{basket}} · {{verification}}{{#if source}} · {{source}}{{/if}}</span></td><td>{{location}}</td><td>{{date}}</td><td>{{basis}}</td><td class="num">{{currencyFormat price}}</td><td class="num">{{currencyFormat adjustedPrice}}</td></tr>{{/each}}
           </tbody>
         </table>
+        {{/if}}
         <div class="keep">
           <h4 class="sub">{{market.labels.process}}</h4>
           <ul class="notes">{{#each market.notes.process}}<li>{{this}}</li>{{/each}}</ul>

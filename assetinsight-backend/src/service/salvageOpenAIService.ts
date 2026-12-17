@@ -5,6 +5,7 @@
  * calling workflow to classify.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import { normalizeSalvageReportData } from "./salvageReportData.js";
 import { prepareSalvagePhotos } from "./salvageImagePreparation.js";
 
@@ -165,7 +166,7 @@ Rules:
 
   try {
     const response = await openai.chat.completions.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       messages,
       response_format: { type: "json_object" },
     });

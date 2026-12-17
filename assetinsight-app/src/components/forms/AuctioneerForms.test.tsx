@@ -1039,6 +1039,22 @@ describe.each(['asset', 'lotListing'] as const)('%s offline save then review', t
     expect(upload).not.toHaveBeenCalled();
     expect(reportDraftService.upsertFromLocalDraft).not.toHaveBeenCalled();
   }, 15000);
+  it.each(['account change', 'new Offline choice'])('ignores delayed approval after a %s', async change => {
+    jest.mocked(AutoSaveService.getDraft).mockResolvedValue(savedDraft() as any);
+    let approve: (() => void) | undefined;
+    jest.mocked(Alert.alert).mockImplementation(((title: string, _message?: string, buttons?: Array<{ text?: string; onPress?: () => void }>) => {
+      if (title === 'Back up this draft?') approve = buttons?.find((button) => button.text === 'Go Online')?.onPress;
+    }) as typeof Alert.alert);
+    await render(<Form visible draftIdToLoad="local-parent" onClose={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('mock-photo-count').props.children).toBe(2));
+    await fireEvent.press(screen.getByRole('radio', { name: 'Online capture' }));
+    expect(approve).toBeDefined();
+    if (change === 'account change') invalidateAuthOperations();
+    else await fireEvent.press(screen.getByRole('radio', { name: 'Offline capture' }));
+    approve?.();
+    expect(screen.getByRole('radio', { name: 'Offline capture' }).props.accessibilityState.checked).toBe(true);
+    expect(jest.mocked(AutoSaveService.saveDraft).mock.calls.some(([input]) => input.switchToOnline)).toBe(false);
+  });
   it.each(['ready', 'uploading', 'paused'])('opens interrupted %s work with explicit Resume, never auto-upload', async state => {
     jest.mocked(AutoSaveService.getDraft).mockResolvedValue(savedDraft(state) as any);
     await render(<Form visible draftIdToLoad="local-parent" onClose={jest.fn()} />);
@@ -1229,6 +1245,35 @@ describe.each(['asset', 'lotListing'] as const)('%s incoming create-and-continue
     expect(Alert.alert).toHaveBeenCalledWith('Upload already started', expect.any(String));
     expect(screen.queryByTestId('camera-locked')).toBeNull();
     expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('locks media for a resumable server upload even if the local pause flag was lost', async () => {
+    const current = { ...setup(type), status: 'report_created' as const, reportId: 'pending', canResumeUpload: true };
+    jest.mocked(auctioneerService.getSetup).mockResolvedValue(current);
+    jest.mocked(AutoSaveService.getDraft).mockResolvedValue(draft(type) as any);
+    const Form = type === 'asset' ? AssetFormSheet : LotListingFormSheet;
+    await render(<Form visible auctioneer={current} draftIdToLoad="local-parent" onClose={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('mock-photo-count').props.children).toBe(1));
+    expect(screen.getByRole('button', { name: 'Resume upload' })).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: 'Open mock lot camera' }));
+    expect(Alert.alert).toHaveBeenCalledWith('Upload already started', expect.any(String));
+    expect(screen.queryByTestId('camera-locked')).toBeNull();
+  });
+
+  it('lets a person repair missing originals before any upload was started', async () => {
+    const current = setup(type);
+    const saved = draft(type);
+    Object.assign(saved.lots[0].mainImages[0], { availability: 'missing', missing: true });
+    jest.mocked(auctioneerService.getSetup).mockResolvedValue(current);
+    jest.mocked(AutoSaveService.getDraft).mockResolvedValue(saved as any);
+    const Form = type === 'asset' ? AssetFormSheet : LotListingFormSheet;
+    await render(<Form visible auctioneer={current} draftIdToLoad="local-parent" onClose={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('mock-photo-count').props.children).toBe(1));
+    await fireEvent.press(screen.getByRole('button', { name: 'Create Lot & Continue' }));
+    expect(Alert.alert).toHaveBeenCalledWith('Missing media', expect.stringContaining('replace'));
+    expect(OfflineCaptureStore.setSubmissionState).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByRole('button', { name: 'Open mock lot camera' }));
+    expect(screen.getByTestId('camera-locked')).toBeTruthy();
   });
 
   it('explains that a changed Incoming upload needs support', async () => {
@@ -1957,6 +2002,15 @@ describe.each(['asset', 'lotListing'] as const)('%s Proposal list', type => {
     expect(panel.getByText(`${forklift} was returned as not found.`)).toBeTruthy();
     expect(panel.queryByRole('button', { name: `Not found: ${forklift}` })).toBeNull();
     expect(panel.getByText('1 to capture · 3 back in Auctioneer')).toBeTruthy();
+  });
+
+  it('cannot remove a photo-bearing proposal item through Not found during a paused upload', async () => {
+    await mountDraft([savedLot(L1, 1)], listSetup({ status: 'report_created', reportId: 'pending', canResumeUpload: true }));
+    const button = screen.getByRole('button', { name: `Not found: ${forklift}` });
+    expect(button.props.accessibilityState.disabled).toBe(true);
+    await fireEvent.press(button);
+    expect(Alert.alert).not.toHaveBeenCalledWith('Not found', expect.any(String), expect.any(Array));
+    expect(lotIds()).toEqual([L1]);
   });
 
   it('does not queue Not found without a connection', async () => {

@@ -639,3 +639,24 @@ it('reopens the persisted stopped report without restarting work or opening the 
   expect(salvageService.retry).not.toHaveBeenCalled();
   expect(salvageService.cancel).not.toHaveBeenCalled();
 });
+
+it('preserves the first and last caption across pages in a 500-photo review', async () => {
+  jest.useFakeTimers();
+  const imageUrls = Array.from({ length: 500 }, (_, i) => `https://storage.invalid/${i}.jpg`);
+  const photo_captions = imageUrls.map((_, i) => `Caption ${i + 1}`);
+  jest.mocked(salvageService.getPreview).mockResolvedValueOnce({
+    ...preview, imageUrls, preview_data: { ...preview.preview_data, photo_captions },
+  });
+  await render(<SalvagePreviewScreen reportId="report-1" onBack={jest.fn()} />);
+  expect(screen.getByLabelText('Source photo 1')).toBeTruthy();
+  expect(screen.queryByLabelText('Source photo 500')).toBeNull();
+  await fireEvent.press(screen.getByText('Photo captions'));
+  expect(screen.queryByLabelText('Caption for photo 500')).toBeNull();
+  await fireEvent.changeText(screen.getByLabelText('Caption for photo 1'), 'First revised');
+  await fireEvent.press(screen.getByLabelText('Caption photo range 481–500'));
+  await fireEvent.changeText(screen.getByLabelText('Caption for photo 500'), 'Last revised');
+  await fireEvent.press(screen.getByText('Save changes'));
+  expect(jest.mocked(salvageService.savePreview).mock.calls[0][1].photo_captions).toEqual([
+    'First revised', ...photo_captions.slice(1, 499), 'Last revised',
+  ]);
+});

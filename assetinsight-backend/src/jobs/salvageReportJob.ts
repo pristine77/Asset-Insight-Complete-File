@@ -166,7 +166,7 @@ export const runSalvagePreviewJob: ReportJobHandler = async (job, context) => {
 
 async function originalPhotoZip(photos: { url: string; name: string }[], filePath: string, context: ReportJobExecutionContext): Promise<void> {
   const output = createWriteStream(filePath);
-  const archive = archiver("zip", { zlib: { level: 3 } });
+  const archive = archiver("zip", { store: true });
   const finished = new Promise<void>((resolve, reject) => { output.on("close", resolve); output.on("error", reject); archive.on("error", reject); });
   // Attach a rejection observer immediately while original-photo reads are in progress.
   void finished.catch(() => undefined);
@@ -227,10 +227,10 @@ export const runSalvageFilesJob: ReportJobHandler = async (job, context) => {
       files[key] = await uploadBufferToR2(buffer, types[key as keyof typeof types], target.bucketName, `${prefix}/report.${key}`);
     }
     await context.assertOwned();
-    files.images = await uploadFilePathToR2(zipPath, "application/zip", target.bucketName, `${prefix}/photos.zip`);
+    files.images = await uploadFilePathToR2(zipPath, "application/zip", target.bucketName, `${prefix}/photos.zip`, undefined, { multipart: true });
     await progress(filter, context, 90, "Publishing complete file set");
     const assignment: any = { user: report.user };
-    await assignReportApprover(assignment, { userId: report.user });
+    await assignReportApprover(assignment, { userId: report.user, requireAdmin: true });
     const ids: Record<string, string> = {};
     for (const key of ["pdf", "docx", "xlsx", "images"] as const) {
       await context.assertOwned();

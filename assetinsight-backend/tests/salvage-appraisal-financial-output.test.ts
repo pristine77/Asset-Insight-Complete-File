@@ -15,13 +15,56 @@ vi.mock("../src/service/salvagePdfLayout.js", async (original) => ({
 }));
 import { generateSalvagePdfFromReport } from "../src/service/salvagePdfService.js";
 import { buildSalvageAssessment } from "../src/service/salvageAssessment.js";
+import { buildSalvageMarketView } from "../src/service/salvageMarketView.js";
 
 beforeEach(() => { output.html = ""; });
 const source = (patch: Record<string, any> = {}) => ({ file_number: "FINANCIAL-OUTPUT", appraiser_name: "Test Appraiser", company_name: "Insurer", language: "en", currency: "CAD", item_type: "Truck", actual_cash_value: 1000, imageUrls: [], ...patch });
 const plain = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/&nbsp;/g, " ").trim();
 const figures = () => [...output.html.matchAll(/<div class="figure[^\"]*">([\s\S]*?)<\/div>/g)].map((m) => plain(m[1]));
+const estimatedAssessment = () => buildSalvageAssessment({
+  inputs: { year: 2015, make: "Example", model: "Truck", market: "Regina", province: "SK", effectiveDate: "2026-12-12" },
+  softwareEstimates: {
+    generatedAt: "2026-12-12T12:00:00.000Z",
+    preLoss: { amount: 4200, low: 3500, high: 5000, rationale: "Similar trucks in the region." },
+    asIs: { amount: 900, low: 600, high: 1200, rationale: "Auction price of damaged trucks." },
+    sellerCosts: { fees: { amount: 150, rationale: "Typical selling fee." }, disposal: { amount: 0, rationale: "Sold whole." } },
+  },
+});
 
 describe("actual appraisal PDF template financial output", () => {
+  it.each([
+    ["en", "Confidence level · Low", "Software estimate — low confidence", "Estimated range", "no comparable sale or listing qualified"],
+    ["fr", "Niveau de confiance · Faible", "Estimation du logiciel — confiance faible", "Fourchette estimée", "aucune vente ni annonce comparable"],
+    ["es", "Nivel de confianza · Bajo", "Estimación del software — confianza baja", "Rango estimado", "ninguna venta ni anuncio comparable"],
+  ])("labels projected ACV and salvage estimates and explains the confidence in %s", async (language, level, note, range, reason) => {
+    await generateSalvagePdfFromReport(source({ language, assessment: estimatedAssessment() }));
+    const content = plain(output.html);
+    expect(content.split(level)).toHaveLength(3); // summary and market analysis
+    expect(content.split(note)).toHaveLength(3); // ACV and as-is value
+    expect(content).toContain(reason);
+    expect(content).toContain(range);
+    expect(content).not.toContain("from 0 comparable");
+  });
+
+  it("labels a secondary estimated ACV without labelling a separately entered amount", async () => {
+    const assessment = estimatedAssessment();
+    await generateSalvagePdfFromReport(source({ assessment, value_basis: "replacement",
+      additional_units: [{ id: "u2", actual_cash_value: 4200, salvage_value: 900, assessment, imageUrls: [] }] }));
+    expect(plain(output.html)).toContain("Actual Cash Value CA$4,200.00 Software estimate — low confidence");
+    expect(output.html.match(/Software estimate — low confidence/g)).toHaveLength(2);
+  });
+
+  it("keeps rejected prices out of the calculation and marks software costs including zero", () => {
+    const assessment = { ...estimatedAssessment(), candidates: [{ id: "unverified", basket: "pre_loss",
+      verification: "unverified", eligible: false, price: 99999 }] };
+    const market = buildSalvageMarketView({ assessment });
+    expect(market.ledger).toEqual([expect.objectContaining({ amount: 4200, detail: "Software estimate · Estimated range 3,500–5,000" })]);
+    expect(market.recovery.filter((line) => line.kind === "minus")).toEqual([
+      expect.objectContaining({ amount: 150, detail: "Software estimate" }),
+      expect.objectContaining({ amount: 0, detail: "Software estimate" }),
+    ]);
+  });
+
   it("prints unknown reserve as unknown and the unit count only in its own tile", async () => {
     await generateSalvagePdfFromReport(source({ additional_units: [{ id: "u2", actual_cash_value: 2000, imageUrls: [] }] }));
     expect(figures()[0]).toMatch(/^Recommended Reserve Not established less the deductible$/);

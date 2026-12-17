@@ -60,6 +60,7 @@ const schema = new Schema({
   auctioneerVideoAttempts: Number,
   auctioneerVideoNextAt: Date,
   auctioneerVideoLeaseUntil: Date,
+  auctioneerVideoLeaseToken: String,
   auctioneerVideoError: String,
 }, { timestamps: true, versionKey: false });
 schema.index({ reportType: 1, reportId: 1, createdAt: 1 });

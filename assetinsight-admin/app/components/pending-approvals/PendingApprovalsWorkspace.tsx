@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
   Building2,
   Check,
   ClipboardCheck,
@@ -22,10 +23,12 @@ import {
 import styles from "./PendingApprovalsWorkspace.module.css";
 import Checkbox from "@mui/material/Checkbox";
 import FormControlLabel from "@mui/material/FormControlLabel";
+import { AssetReportManagers, AssetWorkflowReminderDialog } from "@/app/components/reports/AssetReportWorkflow";
+import { assetWorkflowReminderTarget, type AssetReportWorkflow, type AssetWorkflowReminderTarget } from "@/lib/assetReportWorkflow";
 import { buildSalvageReviewAcknowledgement, groupPendingApprovalRows, pendingApprovalBlockReason, releasesWithApproval,
   salvageApprovalReviewFromPreview, type SalvageApprovalReview, type SalvageReviewAcknowledgement } from "@/lib/reportApprovalUiPolicy";
 
-type PendingReport = {
+type PendingReport = AssetReportWorkflow & {
   _id: string;
   filename?: string;
   address?: string;
@@ -46,11 +49,6 @@ type PendingReport = {
   workflow_stage?: string;
   job_status?: string;
   user?: { email?: string; username?: string; companyName?: string } | null;
-  approval_assigned_to?: {
-    email?: string;
-    username?: string;
-    companyName?: string;
-  } | null;
 };
 
 type PendingResponse = {
@@ -85,7 +83,7 @@ function ownerLabel(report: PendingReport) {
 
 function approverLabel(report: PendingReport) {
   const approver = report.approval_assigned_to;
-  return approver?.username || approver?.companyName || approver?.email || "Unassigned legacy report";
+  return (approver && typeof approver === "object" && (approver.username || approver.companyName || approver.email)) || "Unassigned legacy report";
 }
 
 export default function PendingApprovalsWorkspace() {
@@ -106,6 +104,7 @@ export default function PendingApprovalsWorkspace() {
   const [approvalAccepted, setApprovalAccepted] = useState<string[]>([]);
   const [approvalNote, setApprovalNote] = useState("");
   const [notice, setNotice] = useState<{ severity: "success" | "error"; message: string } | null>(null);
+  const [reminderTarget, setReminderTarget] = useState<AssetWorkflowReminderTarget | null>(null);
   const decisionBusy = useRef(false);
   const loadVersion = useRef(0);
   const reviewLoadVersion = useRef(0);
@@ -289,7 +288,7 @@ export default function PendingApprovalsWorkspace() {
       <section className={styles.list} aria-busy={loading}>
         <div className={styles.columnHeader} aria-hidden="true">
           <span>Report</span>
-          <span>Creator / approver</span>
+          <span>Creator and managers</span>
           <span>Value / submitted</span>
           <span>Review actions</span>
         </div>
@@ -307,6 +306,9 @@ export default function PendingApprovalsWorkspace() {
           const isProcessing = processingId === row.actionId;
           const blockReason = pendingApprovalBlockReason(row);
           const created = new Date(row.createdAt);
+          const isAssetReport = reportTypeLabel(row) === "Asset";
+          const reminder = isAssetReport && !blockReason
+            ? assetWorkflowReminderTarget(row, "approval", row.actionId, reportTitle(row)) : null;
           return (
             <article className={styles.row} key={row.actionId}>
               <div>
@@ -324,7 +326,9 @@ export default function PendingApprovalsWorkspace() {
               <div>
                 <strong>{ownerLabel(row)}</strong>
                 <div className={styles.muted}>{row.user?.email || "No email available"}</div>
-                <div className={styles.muted}>Assigned to: {approverLabel(row)}</div>
+                {isAssetReport ? <div className={styles.managers}><AssetReportManagers report={row} /></div> : (
+                  <div className={styles.muted}>Assigned to: {approverLabel(row)}</div>
+                )}
               </div>
 
               <div>
@@ -350,6 +354,12 @@ export default function PendingApprovalsWorkspace() {
                   <X size={16} aria-hidden />
                   Return
                 </button>
+                {reminder ? (
+                  <button type="button" className={`${styles.actionButton} ${styles.reminder}`} disabled={Boolean(processingId)} onClick={() => setReminderTarget(reminder)}>
+                    <Bell size={16} aria-hidden />
+                    Remind approver
+                  </button>
+                ) : null}
               </div>
             </article>
           );
@@ -364,6 +374,13 @@ export default function PendingApprovalsWorkspace() {
           <button className={styles.button} disabled={page >= totalPages || loading || Boolean(processingId)} onClick={() => setPage((value) => Math.min(totalPages, value + 1))}>Next</button>
         </div>
       </div>
+
+      {reminderTarget ? (
+        <AssetWorkflowReminderDialog target={reminderTarget} onClose={() => setReminderTarget(null)} onSent={(message) => {
+          setReminderTarget(null);
+          setNotice({ severity: "success", message });
+        }} />
+      ) : null}
 
       <Dialog open={Boolean(approvalTarget)} onClose={closeApproval} fullWidth maxWidth="sm" aria-labelledby="salvage-approval-title">
         <DialogTitle id="salvage-approval-title">Review Salvage approval</DialogTitle>

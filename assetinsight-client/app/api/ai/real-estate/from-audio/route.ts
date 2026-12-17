@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
+import { chatSettings } from "../../chatSettings";
 
 export const runtime = "nodejs";
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const TRANSCRIBE_MODEL = process.env.OPENAI_TRANSCRIBE_MODEL || "whisper-1";
-const MODEL_TEXT = process.env.OPENAI_MODEL_TEXT || "gpt-4.1-mini";
 
 function buildInstruction() {
   return `Extract as many of these fields as possible and return ONLY JSON with this shape. Leave missing fields as empty strings or empty arrays.
@@ -51,8 +51,7 @@ async function callOpenAIForJson(prompt: string) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: MODEL_TEXT,
-      response_format: { type: "json_object" },
+      ...chatSettings,
       messages: [
         {
           role: "system",
@@ -61,7 +60,6 @@ async function callOpenAIForJson(prompt: string) {
         },
         { role: "user", content: buildInstruction() + "\n\nTEXT:\n" + prompt },
       ],
-      temperature: 0.2,
     }),
   });
   if (!res.ok) {

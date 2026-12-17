@@ -1,5 +1,7 @@
 import api from './api';
-import { assertReportImageLimit, SALVAGE_IMAGE_LIMIT, SALVAGE_UPLOAD_TIMEOUT_MS } from './reportUploadPolicy';
+import { uploadReportFilesDirectToR2 } from './directR2UploadService';
+import { createUploadOperation, isUploadStalled, pauseUploadOperation } from './uploadCancellation';
+import { assertReportImageLimit, SALVAGE_IMAGE_LIMIT, REPORT_UPLOAD_TIMEOUT_MS } from './reportUploadPolicy';
 import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from '../types/salvageAssessment';
 import type { SalvageReportContext, SalvageReportEnrichment } from '../types/salvageReportEnrichment';
 export type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence, SalvageReference } from '../types/salvageAssessment';
@@ -131,24 +133,10 @@ export interface ProgressData {
   result?: { reportId: string; reportType: 'Salvage'; status: SalvageReport['status'] };
 }
 
-// Helper to create FormData for images
-const createFormData = (
-  details: SalvageDetails,
-  images: Array<{ uri: string; name: string; type: string }>
-): FormData => {
-  assertReportImageLimit(images, SALVAGE_IMAGE_LIMIT, 'Salvage');
-  const formData = new FormData();
-  formData.append('details', JSON.stringify(details));
-
-  images.forEach((image, index) => {
-    formData.append('images', {
-      uri: image.uri,
-      name: image.name || `image_${index}.jpg`,
-      type: image.type || 'image/jpeg',
-    } as any);
-  });
-
-  return formData;
+const photoMime: Record<string, string> = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+  heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff',
+  bmp: 'image/bmp', gif: 'image/gif',
 };
 
 // Match the backend's owner-editable surface. Provider evidence, media, jobs and
@@ -185,10 +173,48 @@ const salvageService = {
     onUploadProgress?: (progress: number) => void,
     signal?: AbortSignal
   ): Promise<SalvageCreateResponse> {
-    const formData = createFormData(details, images);
-
+    assertReportImageLimit(images, SALVAGE_IMAGE_LIMIT, 'Salvage');
+    if (images.length) {
+      const operation = createUploadOperation();
+      const abort = () => pauseUploadOperation(operation);
+      signal?.addEventListener('abort', abort);
+      try {
+        if (signal?.aborted) abort();
+        operation.assertActive();
+        const files = images.map(({ uri, type, name }, index) => {
+          if (!/^(file|content):\/\//i.test(uri)) throw new Error(`Select photo ${index + 1} again from this phone.`);
+          // Use the exact byte length of the selected local file. A gallery's
+          // original metadata can differ from the file returned by a picker.
+          const ext = /\.([a-z0-9]+)$/i.exec(name || uri)?.[1].toLowerCase() || '';
+          const mime = type?.toLowerCase() || '';
+          const actual = Object.values(photoMime).includes(mime) ? mime : photoMime[ext];
+          if (typeof actual !== 'string') throw new Error(`Photo ${index + 1} has an unsupported format. Choose another image.`);
+          const suffix = Object.keys(photoMime).find(key => photoMime[key] === actual);
+          return { uri, name: name || `image_${index}.${suffix}`, type: actual };
+        });
+        const receipt = await uploadReportFilesDirectToR2({
+          endpoint: '/salvage', details, files, operation, onProgress: onUploadProgress,
+        });
+        operation.assertActive();
+        return { reportId: receipt.reportId, jobId: receipt.jobId, message: receipt.message,
+          phase: receipt.phase === 'done' ? 'done' : 'processing' };
+      } catch (error: any) {
+        if (error?.code === 'ERR_CANCELED' || isUploadStalled(error)) {
+          throw new Error('Upload interrupted. Retry this form to check for an existing submission.');
+        }
+        if (error?.code === 'UPLOAD_RECEIPT_UNCONFIRMED') {
+          throw new Error('The server did not confirm this submission.');
+        }
+        throw error;
+      } finally {
+        signal?.removeEventListener('abort', abort);
+      }
+    }
+    // Retain the details-only submission contract. Photos always use R2.
+    const formData = new FormData();
+    formData.append('details', JSON.stringify(details));
     const response = await api.post<SalvageCreateResponse>('/salvage', formData, {
-      timeout: SALVAGE_UPLOAD_TIMEOUT_MS,
+      timeout: REPORT_UPLOAD_TIMEOUT_MS,
       signal,
       headers: {
         'Content-Type': 'multipart/form-data',

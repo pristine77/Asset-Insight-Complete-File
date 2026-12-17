@@ -56,6 +56,7 @@ type OwnerKind = "agent" | "pool" | "former";
 type MoveOwner = { id: string; label: string; kind: OwnerKind; total: number; open: number };
 type CountRow = { value: string; count: number };
 type MovePreview = {
+  revision: string | null;
   from: { id: string; label: string; kind: OwnerKind };
   count: number;
   max: number;
@@ -68,6 +69,8 @@ type LeadMove = {
   from: string;
   to: string;
   count: number;
+  plannedCount?: number;
+  state?: "pending" | "completed" | "partial";
   filters?: { openOnly?: boolean; sourceBatchId?: string; region?: string; city?: string };
   movedBy: string;
   createdAt: string;
@@ -179,6 +182,7 @@ export default function AdminCrmMoveLeadsDialog({
   // Counts the owner's matching leads (nothing moves). The newest answer wins;
   // an answer to an older question is dropped.
   const previewSeq = useRef(0);
+  const movingLock = useRef(false);
   const countLeads = useCallback(async (owner: string, f: typeof filters) => {
     const seq = ++previewSeq.current;
     setPreviewing(true);
@@ -213,6 +217,8 @@ export default function AdminCrmMoveLeadsDialog({
       setPreviewing(false);
       return;
     }
+    previewSeq.current += 1;
+    setPreview(null);
     setPreviewing(true);
     const timer = setTimeout(() => void countLeads(fromId, filters), PREVIEW_DELAY_MS);
     return () => clearTimeout(timer);
@@ -233,7 +239,7 @@ export default function AdminCrmMoveLeadsDialog({
   const count = preview?.count ?? 0;
   const tooMany = !!preview && count > preview.max;
   const targetReady = target === "pool" ? !!poolId : target === "agent" ? !!agentId : newPoolName.trim().length >= 2;
-  const canMove = !!fromId && !!preview && count > 0 && !tooMany && targetReady && !previewing && !moving;
+  const canMove = !!fromId && !!preview?.revision && preview.from.id === fromId && count > 0 && !tooMany && targetReady && !previewing && !moving;
 
   function pickFrom(id: string) {
     setFromId(id);
@@ -254,6 +260,8 @@ export default function AdminCrmMoveLeadsDialog({
   }
 
   async function doMove() {
+    if (!canMove || !preview?.revision || movingLock.current) return;
+    movingLock.current = true;
     setMoving(true);
     try {
       let toUserId = target === "pool" ? poolId : agentId;
@@ -265,14 +273,18 @@ export default function AdminCrmMoveLeadsDialog({
         });
         const created = (await readJson(res, "Failed to create the vacant pool")) as { id: string };
         toUserId = created.id;
+        setTarget("pool");
+        setPoolId(toUserId);
+        setNewPoolName("");
       }
       const res = await fetch(`/api/admin/crm/leads/move`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fromUserId: fromId, toUserId, filters, notify: target === "agent" ? tellAgent : false }),
+        body: JSON.stringify({ fromUserId: fromId, toUserId, filters, revision: preview.revision, notify: target === "agent" ? tellAgent : false }),
       });
-      const result = (await readJson(res, "Failed to move the leads")) as { movedCount: number; from: string; to: string };
-      const message = `Moved ${number(result.movedCount)} leads from ${result.from} to ${result.to}.`;
+      const result = (await readJson(res, "Failed to move the leads")) as { movedCount: number; skippedCount?: number; from: string; to: string };
+      const message = `Moved ${number(result.movedCount)} leads from ${result.from} to ${result.to}.`
+        + (result.skippedCount ? ` ${number(result.skippedCount)} changed during the move and were skipped.` : "");
       setLastResult(message);
       say(message, "success");
       setConfirming(false);
@@ -288,9 +300,9 @@ export default function AdminCrmMoveLeadsDialog({
     } catch (e: unknown) {
       setConfirming(false);
       say(e instanceof Error ? e.message : "Failed to move the leads", "error");
-      // A new pool may have been created before the move failed; show it.
-      if (target === "newPool") void loadLists();
+      await Promise.all([loadLists(), countLeads(fromId, filters)]);
     } finally {
+      movingLock.current = false;
       setMoving(false);
     }
   }
@@ -518,7 +530,7 @@ export default function AdminCrmMoveLeadsDialog({
                           {m.from} → {m.to}
                           <Typography variant="caption" color="text.secondary" display="block">{filterSummary(m.filters)}</Typography>
                         </TableCell>
-                        <TableCell align="right">{number(m.count)}</TableCell>
+                        <TableCell align="right">{number(m.count)}{m.state === "pending" ? " · Review pending" : m.state === "partial" ? ` of ${number(m.plannedCount ?? m.count)}` : ""}</TableCell>
                         <TableCell>{m.movedBy || "—"}</TableCell>
                       </TableRow>
                     ))}
@@ -541,7 +553,7 @@ export default function AdminCrmMoveLeadsDialog({
         <DialogContent>
           <Typography variant="body2">
             From <b>{fromOwner?.label || preview?.from.label}</b> to <b>{toLabel}</b>
-            {target === "newPool" ? " (a new vacant pool)" : ""}. Each lead keeps its notes, status and history.
+            {target === "newPool" ? " (a new vacant pool)" : ""}. Each lead keeps its notes, status and history. Leads with an active Outlook event or calendar change stay with their current owner.
             {target === "agent" ? (tellAgent ? " They get one email and one app notice." : " Nobody is notified.") : " Nobody is notified."}
             {" "}The move is logged under Recent moves.
           </Typography>
@@ -549,7 +561,7 @@ export default function AdminCrmMoveLeadsDialog({
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setConfirming(false)} disabled={moving}>Go back</Button>
-          <Button variant="contained" color="secondary" onClick={() => void doMove()} disabled={moving}>
+          <Button variant="contained" color="secondary" onClick={() => void doMove()} disabled={!canMove}>
             {moving ? "Moving…" : "Yes, move them"}
           </Button>
         </DialogActions>

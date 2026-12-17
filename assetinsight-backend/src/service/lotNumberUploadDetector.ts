@@ -1,5 +1,6 @@
 import sharp from "sharp";
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import { normalizeHeicToJpegBuffer } from "../utils/imageProcessing.js";
 import { SMART_UPLOAD_MAX_FILE_BYTES } from "../utils/smartUploadLimits.js";
 import { normalizeDetectedBundleLotNumber } from "./bundleLotAnalysisPolicy.js";
@@ -120,7 +121,7 @@ export async function detectLotNumberUploadBatch(
   }
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       store: false,
       reasoning: { effort: "low" },
       max_output_tokens: 4000,

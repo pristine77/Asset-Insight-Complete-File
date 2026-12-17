@@ -20,6 +20,7 @@ import User from "../models/user.model.js";
 import ReviewAccountBoundary from "../models/reviewAccountBoundary.model.js";
 import type { AdminAuthRequest } from "../middleware/admin.middleware.js";
 import { getReportPreviewPayloadById } from "../service/reportPreviewService.js";
+import { loadAdminAssetWorkflowAssignments } from "../service/adminAssetWorkflowAssignments.js";
 import {
   getPreviewTransferEligibility,
   hasValidLotsForPreviewTransfer,
@@ -71,6 +72,10 @@ type PreviewSummaryRow = {
   clientName?: string;
   status?: string;
   release_status?: string;
+  approval_assigned_to?: mongoose.Types.ObjectId | null;
+  release_assigned_to?: mongoose.Types.ObjectId | null;
+  artifact_repair_required?: boolean;
+  report_type_change?: Record<string, unknown>;
   job_status?: string;
   job_error?: string;
   error_message?: string;
@@ -426,6 +431,10 @@ function summaryProjection(reportType: PreviewReportType) {
     },
     status: 1,
     release_status: 1,
+    approval_assigned_to: 1,
+    release_assigned_to: 1,
+    artifact_repair_required: 1,
+    "report_type_change.replaced_by_report_id": 1,
     job_status: 1,
     job_error: 1,
     error_message: 1,
@@ -701,7 +710,7 @@ function collectArtifactUrls(value: unknown, output = new Set<string>()) {
  * reduced inside MongoDB so opening this operations page cannot pull entire
  * reports into memory. Complete data is fetched only by the detail endpoint.
  */
-export async function getAdminPreviewReports(req: Request, res: Response) {
+export async function getAdminPreviewReports(req: AdminAuthRequest, res: Response) {
   try {
     noStore(res);
     const { page, limit } = parsePagination(req);
@@ -774,12 +783,17 @@ export async function getAdminPreviewReports(req: Request, res: Response) {
     const pages = Math.max(1, Math.ceil(total / limit));
     const safePage = Math.min(page, pages);
     const start = (safePage - 1) * limit;
+    const pageRows = filtered.slice(start, start + limit);
+    const assetManagers = await loadAdminAssetWorkflowAssignments(
+      pageRows.filter(({ row }) => row.reportType === "Asset").map(({ row }) => row),
+      req.user, { includePreviewConfiguration: true },
+    );
     const creators = Array.from(owners.values())
       .sort((left, right) => ownerDisplay(left).localeCompare(ownerDisplay(right)))
       .map((owner) => ({ ...owner, displayName: ownerDisplay(owner) }));
 
     return res.json({
-      items: filtered.slice(start, start + limit).map(({ item }) => item),
+      items: pageRows.map(({ row, item }) => row.reportType === "Asset" ? { ...item, ...assetManagers.get(String(row._id)) } : item),
       total,
       page: safePage,
       limit,
@@ -794,7 +808,7 @@ export async function getAdminPreviewReports(req: Request, res: Response) {
   }
 }
 
-export async function getAdminPreviewReport(req: Request, res: Response) {
+export async function getAdminPreviewReport(req: AdminAuthRequest, res: Response) {
   try {
     noStore(res);
     const { id } = req.params;
@@ -836,6 +850,9 @@ export async function getAdminPreviewReport(req: Request, res: Response) {
       approvalRequestedAt: report.approval_requested_at,
       owner: report.user,
     });
+    const managers = asset ? (await loadAdminAssetWorkflowAssignments(
+      [asset], req.user, { includePreviewConfiguration: true },
+    )).get(String(asset._id)) : undefined;
     return res.json({
       report: {
         id,
@@ -861,6 +878,7 @@ export async function getAdminPreviewReport(req: Request, res: Response) {
         transferHistory: Array.isArray(report.preview_transfer_history)
           ? report.preview_transfer_history
           : [],
+        ...managers,
         ...workflow,
         ...getReportResubmitState(asset ? "asset" : "lotListing", report),
       },

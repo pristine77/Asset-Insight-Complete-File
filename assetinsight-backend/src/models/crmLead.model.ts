@@ -188,6 +188,7 @@ const crmLeadSchema = new mongoose.Schema(
     },
     followUpOutlookOperation: { type: crmFollowUpOutlookOperationSchema, select: false },
     crmDeletionToken: { type: String, select: false },
+    crmLeadMovePending: { type: String, select: false },
 
     callAttempts: { type: Number, default: 0 },
     lastCalledAt: { type: Date },

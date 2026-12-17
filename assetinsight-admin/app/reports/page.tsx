@@ -15,11 +15,12 @@ export default async function Page() {
     cache: "no-store",
   });
   if (!res.ok) redirect("/login");
+  const profile = await res.json().catch(() => null);
 
   // All authenticated users can access reports (filtering done at API level)
   return (
     <AdminNavbarV2>
-      <AdminReports />
+      <AdminReports canRecoverAuctioneer={profile?.user?.role === "superadmin"} />
     </AdminNavbarV2>
   );
 }

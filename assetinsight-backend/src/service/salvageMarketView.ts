@@ -19,6 +19,7 @@
  */
 
 import { salvageCurrencyName, salvageReportCurrency } from "./salvageReportCurrency.js";
+import { localizedSalvageMethod } from "./salvageReportLanguage.js";
 
 type Lang = "en" | "fr" | "es";
 type Json = Record<string, any>;
@@ -67,6 +68,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     compAfter: "Comparable 1 after adjustments", preLossValue: "Pre-loss market value", asIsValue: "As-is salvage value",
     netRecovery: "Net recovery", repairShare: "Repair estimate as a share of pre-loss value", ofPreLoss: "of pre-loss value",
     valuation: "Valuation", basisOfValue: "Basis of value",
+    estimatedRange: "Estimated range", softwareEstimate: "Software estimate",
     less: "Less", fees: "Selling fees", transportCost: "Transport", storage: "Storage", disposal: "Disposal",
     claim: "Claim", lossDate: "Loss Date", lossType: "Loss Type", policy: "Policy", file: "File", reportDate: "Report Date",
     inspectionType: "Inspection Type", repairable: "Repairable", brand: "Documented Brand", photosSupplied: "Photographs Supplied",
@@ -87,6 +89,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     compAfter: "Comparable 1 après ajustements", preLossValue: "Valeur marchande avant sinistre", asIsValue: "Valeur de récupération en l'état",
     netRecovery: "Récupération nette", repairShare: "Réparations en % de la valeur avant sinistre", ofPreLoss: "de la valeur avant sinistre",
     valuation: "Évaluation", basisOfValue: "Fondement de la valeur",
+    estimatedRange: "Fourchette estimée", softwareEstimate: "Estimation du logiciel",
     less: "Moins", fees: "Frais de vente", transportCost: "Transport", storage: "Entreposage", disposal: "Élimination",
     claim: "Sinistre", lossDate: "Date du sinistre", lossType: "Type de sinistre", policy: "Police", file: "Dossier", reportDate: "Date du rapport",
     inspectionType: "Type d'inspection", repairable: "Réparable", brand: "Marque documentée", photosSupplied: "Photographies fournies",
@@ -107,6 +110,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
     compAfter: "Comparable 1 tras ajustes", preLossValue: "Valor de mercado previo al siniestro", asIsValue: "Valor de salvamento en su estado",
     netRecovery: "Recuperación neta", repairShare: "Reparación como % del valor previo", ofPreLoss: "del valor previo al siniestro",
     valuation: "Valoración", basisOfValue: "Base del valor",
+    estimatedRange: "Rango estimado", softwareEstimate: "Estimación del software",
     less: "Menos", fees: "Gastos de venta", transportCost: "Transporte", storage: "Almacenamiento", disposal: "Eliminación",
     claim: "Reclamación", lossDate: "Fecha del siniestro", lossType: "Tipo de pérdida", policy: "Póliza", file: "Expediente", reportDate: "Fecha del informe",
     inspectionType: "Tipo de inspección", repairable: "Reparable", brand: "Marca documentada", photosSupplied: "Fotografías aportadas",
@@ -130,7 +134,7 @@ const object = (value: unknown): Json => (value && typeof value === "object" && 
 const list = (value: unknown): any[] => (Array.isArray(value) ? value : []);
 const odometerText = (value: unknown, unit: unknown) => {
   const n = num(value);
-  const label = text(unit) === "hr" ? "hours" : text(unit) || "km";
+  const label = text(unit) === "hr" ? "hours" : text(unit);
   return n === null ? "" : `${n.toLocaleString("en-CA")} ${label}`.trim();
 };
 
@@ -194,9 +198,14 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
     { label: L.vinHistory, value: "Not checked in this report" },
   ];
 
-  // Comparable 1: the first selected pre-loss comparable, else the first one found.
+  // Never present a rejected candidate as the basis for a software estimate.
+  const valuations = object(assessment.valuations);
+  const pre = object(valuations.preLoss), asIs = object(valuations.asIs);
+  const method = (v: Json) => localizedSalvageMethod({ status: text(v.status), method: text(v.method),
+    priceBasis: text(v.priceBasis) || null, comparableIds: list(v.comparableIds) }, lang);
   const pool = list(canonical ? assessment.comparables : []).concat(list(canonical ? assessment.candidates : []));
-  const preLoss = pool.filter((c: any) => c?.basket === "pre_loss");
+  const preLoss = pre.status === "software_estimate" ? [] : pool.filter((c: any) =>
+    c?.basket === "pre_loss" && c.eligible !== false && c.verification !== "unverified");
   const comp: Json | null = preLoss.find((c: any) => c.selected) || preLoss.find((c: any) => c.eligible) || preLoss[0] || null;
 
   const rowAdjust = new Map<string, number>();
@@ -260,8 +269,6 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
     })) }] : [];
   }
 
-  const valuations = object(assessment.valuations);
-  const pre = object(valuations.preLoss), asIs = object(valuations.asIs);
   const ledger: LedgerLine[] = [];
   const recovery: LedgerLine[] = [];
   // The figures printed in the summary strip under the masthead.
@@ -274,16 +281,20 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
       }
       ledger.push({ label: L.compAfter, amount: num(comp.adjustedPrice) ?? num(comp.price), kind: "total" });
     }
-    const range = num(pre.low) !== null && num(pre.high) !== null ? `Range ${pre.low.toLocaleString("en-CA")}–${pre.high.toLocaleString("en-CA")} from ${list(pre.comparableIds).length} comparable(s)` : undefined;
-    ledger.push({ label: L.preLossValue, detail: range || text(pre.method) || undefined,
+    const range = num(pre.low) !== null && num(pre.high) !== null
+      ? `${pre.low.toLocaleString("en-CA")}–${pre.high.toLocaleString("en-CA")}` : "";
+    const rangeDetail = pre.status === "software_estimate" ? `${L.softwareEstimate} · ${L.estimatedRange} ${range}`
+      : `Range ${range} from ${list(pre.comparableIds).length} comparable(s)`;
+    ledger.push({ label: L.preLossValue, detail: range ? rangeDetail : method(pre) || undefined,
       amount: num(pre.amount), text: num(pre.amount) === null ? L.notEstablished : undefined, kind: "net" });
 
     const net = object(assessment.netRecovery);
     const deductions = object(net.deductions);
-    recovery.push({ label: L.asIsValue, detail: text(asIs.method) || undefined, amount: num(asIs.amount), text: num(asIs.amount) === null ? L.notEstablished : undefined });
+    recovery.push({ label: L.asIsValue, detail: method(asIs) || undefined, amount: num(asIs.amount), text: num(asIs.amount) === null ? L.notEstablished : undefined });
     for (const [key, label] of [["fees", L.fees], ["transport", L.transportCost], ["storage", L.storage], ["disposal", L.disposal]] as const) {
       const cost = object(deductions[key]);
-      if (num(cost.amount) !== null) recovery.push({ label, detail: text(cost.description) || undefined, amount: num(cost.amount), kind: "minus" });
+      if (num(cost.amount) !== null) recovery.push({ label, detail: cost.estimate === "software" ? L.softwareEstimate : text(cost.description) || undefined,
+        amount: num(cost.amount), kind: "minus" });
     }
     recovery.push({ label: L.netRecovery, amount: num(net.total), text: num(net.total) === null ? L.notEstablished : undefined, kind: "net" });
     const repairs = object(assessment.repairs);
@@ -345,7 +356,7 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
     "Public Canadian market listings were researched for comparable vehicles, in the subject's market first and nationally where needed.",
     "Each comparable's price and details were checked against the listing it came from; unchecked listings are not used as valuation evidence.",
     // Pre-loss and as-is often share one method sentence; say it once.
-    ...new Set([text(pre.method), text(asIs.method)]),
+    ...new Set([method(pre), method(asIs)]),
   ].filter(Boolean) : ["The valuation is based on the subject data and comparable listings available when the report was generated."];
   const areas = [...new Set(comparables.map((c) => c.location).filter(Boolean))];
   const researchArea = [inputs.market, inputs.province].map(text).filter(Boolean).join(", ")
@@ -368,7 +379,7 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
   return {
     canonical, subjectLine, subjectName, contactLines, claimRows, inspectionRows, vinRows,
     comparableHeading: comp ? "Comparable 1" : "Comparable",
-    groups, summary, valueBasis: canonical ? text(pre.method) : "", ledger, recovery, repairRows, repairTotal, comparables,
+    groups, summary, valueBasis: canonical ? method(pre) : "", ledger, recovery, repairRows, repairTotal, comparables,
     notes: { special, providedBy, process, researchArea, clientComments: first(report.appraiser_comments, "No additional comments were reported."),
       comparable: comparableDetails, general },
     labels: L,

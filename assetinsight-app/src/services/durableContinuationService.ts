@@ -1,5 +1,6 @@
 import { randomUUID } from 'expo-crypto';
 import OfflineCaptureStore from './offlineCaptureStore';
+import { matchesIncomingAssignment } from './savedIncomingDraft';
 import durableReportTransfer from './durableReportTransfer';
 import auctioneerService, { validateAuctioneerSuccessor, type AuctioneerWorkItemSetup } from './auctioneerService';
 import type { OfflineReportDraft } from './autoSaveService';
@@ -23,11 +24,14 @@ const exactParent = (intent: DurableContinuationIntent, row: NonNullable<Awaited
 const durableContinuationService = {
   list: () => OfflineCaptureStore.listContinuations(),
   async forParent(draftId: string) { return (await this.list()).find(row => row.parentDraftId === draftId); },
-  async successorDraft(workItemId: string) {
+  async successorDraft(setup: AuctioneerWorkItemSetup) {
+    const { workItemId } = setup;
     const intent = (await this.list()).find(row => row.setup?.workItemId === workItemId);
     if (!intent) return undefined;
     const draft = await OfflineCaptureStore.getDraft(intent.successorDraftId);
-    return draft?.captureId === intent.successorCaptureId && draft.formData.auctioneerWorkItemId === workItemId ? draft.id : undefined;
+    return draft && draft.captureId === intent.successorCaptureId && matchesIncomingAssignment(draft, setup, setup.reportType)
+      ? draft.id
+      : undefined;
   },
   handoff(draft: OfflineReportDraft, title: string, setup: AuctioneerWorkItemSetup): ReportTransferHandoff {
     const base = durableReportTransfer.handoff(draft, title);

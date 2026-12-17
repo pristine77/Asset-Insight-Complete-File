@@ -247,7 +247,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
           // A Continue request's next lot first, else this phone's own saved
           // draft for the assignment; an empty form only when there is neither.
           const savedDraft = owner
-            ? (await durableContinuationService.successorDraft(next.workItemId)) ??
+            ? (await durableContinuationService.successorDraft(next)) ??
               (await findSavedIncomingDraft(next, reportType))
             : undefined;
           if (!isCurrent()) return;

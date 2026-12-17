@@ -11,6 +11,7 @@ import { activityBatch, activityCounts, observeActivity, type ActivityState, typ
 import { backupContent, backupOriginalUri, isBackupCandidate } from './captureBackupSnapshot';
 import { beginDraftUpload, draftUploadSchema, recoverDraftUploads, updateDraftUpload, type DraftReceiptCounts, type DraftUploadReason } from './draftUploadJournal';
 import type { DurableContinuationIntent } from './durableContinuationTypes';
+import { commitDraftOnlineSwitch, isCurrentDraftOnlineSwitch } from './offlineDraftPolicy';
 
 const LEGACY_DRAFTS = '@clearvalue_offline_report_drafts_v1';
 const LEGACY_AUTOSAVE = '@clearvalue_auto_save';
@@ -219,6 +220,8 @@ export function createOfflineCaptureStore(openDatabase: DatabaseFactory, legacyS
     if (countOfflineDraft(draft).images > 5000) throw new Error('A report may contain at most 5,000 photos.');
     const database = await db();
     let saved!: OfflineReportDraft;
+    const { switchToOnline, ...incoming } = draft;
+    let leavesOffline = false;
     await database.withExclusiveTransactionAsync(async (tx) => {
       assertOwner(expected);
       const old = await tx.getFirstAsync<DraftRow>('SELECT data,revision FROM capture_drafts WHERE owner_id = ? AND id = ?', expected, draft.id);
@@ -228,14 +231,21 @@ export function createOfflineCaptureStore(openDatabase: DatabaseFactory, legacyS
       const revision = (old?.revision || 0) + 1;
       // Once Offline, a draft stays manual-submit, so a save that omits the mark
       // cannot start uploads. The one way out is the person switching it to Online.
-      const { switchToOnline, ...incoming } = draft;
-      const leavesOffline = switchToOnline === true && incoming.captureMode === 'online' && incoming.formData.captureMode !== 'offline';
+      const supersededSwitch = Boolean(switchToOnline && !isCurrentDraftOnlineSwitch(switchToOnline, draft.id, expected));
+      leavesOffline = Boolean(switchToOnline && !supersededSwitch && incoming.captureMode === 'online' && incoming.formData.captureMode !== 'offline' && !isArrivalPhotoDraft(incoming.formData));
       saved = { ...incoming, captureId: previous?.captureId || draft.captureId || randomUUID(), ownerId: expected, localRevision: revision,
-        manualSubmissionRequired: leavesOffline ? false : Boolean(previous?.manualSubmissionRequired || previous?.captureMode === 'offline' || draft.captureMode === 'offline' || draft.manualSubmissionRequired || draft.formData.manualSubmissionRequired),
+        manualSubmissionRequired: leavesOffline ? false : Boolean(supersededSwitch || previous?.manualSubmissionRequired || previous?.captureMode === 'offline' || draft.captureMode === 'offline' || draft.manualSubmissionRequired || draft.formData.manualSubmissionRequired),
         inventoryAppVersion: getAppVersionLabel() || 'unknown', inventoryPlatform: Platform.OS === 'ios' ? 'ios' : 'android',
-        captureMode: draft.captureMode || previous?.captureMode || 'online',
+        captureMode: supersededSwitch ? 'offline' : draft.captureMode || previous?.captureMode || 'online',
         submissionState: draft.submissionState || previous?.submissionState || 'local' };
-      saved.formData = { ...saved.formData, manualSubmissionRequired: saved.manualSubmissionRequired };
+      if (leavesOffline) {
+        saved.cloudSyncError = undefined;
+        saved.cloudSyncErrorKind = undefined;
+        saved.cloudSyncRetryAt = undefined;
+        saved.cloudSyncAttempts = undefined;
+        saved.cloudSyncLastAttemptAt = undefined;
+      }
+      saved.formData = { ...saved.formData, ...(supersededSwitch ? { captureMode: 'offline' } : {}), manualSubmissionRequired: saved.manualSubmissionRequired };
       const camera = await tx.getFirstAsync<{ data: string }>('SELECT data FROM report_activity_camera WHERE owner_id=? AND draft_id=?', expected, draft.id);
       const observations = observeActivity(previous ? nativeActivityState(previous) : null, nativeActivityState(saved))
         .filter(event => !camera || ['history_started', 'draft_saved', 'logo_changed', 'capture_mode_changed', 'submission_requested', 'upload_started'].includes(event.action));
@@ -324,8 +334,12 @@ export function createOfflineCaptureStore(openDatabase: DatabaseFactory, legacyS
       await tx.runAsync('DELETE FROM capture_inventory_errors WHERE owner_id=? AND draft_id=?', expected, draft.id);
       if (legacyId) await tx.runAsync('UPDATE capture_legacy SET claimed_by = ?, claimed_at = ? WHERE id = ? AND claimed_by IS NULL',
         expected, new Date().toISOString(), legacyId);
+      if (switchToOnline && leavesOffline && !isCurrentDraftOnlineSwitch(switchToOnline, draft.id, expected)) {
+        throw new Error('Capture mode changed while saving. Retry to save the latest choice.');
+      }
     });
     assertOwner(expected);
+    if (switchToOnline && leavesOffline) commitDraftOnlineSwitch(switchToOnline, draft.id, expected);
     for (const listener of savedListeners) { try { listener(); } catch { /* The committed draft remains authoritative. */ } }
     return saved;
   }

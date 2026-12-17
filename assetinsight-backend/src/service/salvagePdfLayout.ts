@@ -91,7 +91,10 @@ export async function stampSalvagePdfPages(
   });
   await page.evaluate(async () => {
     await document.fonts.ready;
-    await Promise.all(Array.from(document.images).map((image) => image.decode()));
+    const images = Array.from(document.images);
+    for (let i = 0; i < images.length; i += 10) {
+      await Promise.all(images.slice(i, i + 10).map((image) => image.decode()));
+    }
   });
   const stationeryBytes = await page.pdf({
     ...salvagePdfPrintOptions(), margin: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -160,10 +163,15 @@ export async function renderSalvagePdfWithContents(
 ): Promise<Buffer> {
   const sectionIds = await page.evaluate(async () => {
     await document.fonts.ready;
-    await Promise.all(Array.from(document.images).map(async (image) => {
-      await image.decode();
-      if (!image.naturalWidth) throw new Error("Salvage report image failed to render.");
-    }));
+    // For large galleries Chrome can evict decoded surfaces before printing.
+    // Validate loaded photos without forcing them all back into memory.
+    const images = Array.from(document.images);
+    for (let i = 0; i < images.length; i += 10) {
+      await Promise.all(images.slice(i, i + 10).map(async (image) => {
+        if (images.length <= 50 || !image.complete || !image.naturalWidth) await image.decode();
+        if (!image.naturalWidth) throw new Error("Salvage report image failed to render.");
+      }));
+    }
     const list = document.getElementById("contents-list");
     if (!list) throw new Error("Salvage report contents container is missing.");
     const headings = Array.from(document.querySelectorAll<HTMLHeadingElement>("h2[data-toc]"));

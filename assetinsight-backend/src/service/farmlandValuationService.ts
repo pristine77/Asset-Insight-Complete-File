@@ -8,6 +8,7 @@
  */
 
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 
 // Types for farmland valuation
 export interface FarmlandComparable {
@@ -551,10 +552,10 @@ Return ONLY a JSON object with these exact fields (numbers only, no currency sym
 
   try {
     const response = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
+      model: OPENAI_MODEL,
       messages: [{ role: "user", content: prompt }],
-      temperature: 0.3,
-      max_tokens: 500,
+      reasoning_effort: "none",
+      max_completion_tokens: 500,
     });
 
     const content = response.choices[0]?.message?.content || "";

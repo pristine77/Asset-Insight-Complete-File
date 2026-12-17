@@ -484,6 +484,19 @@ describe.sequential("Auctioneer report continuation", () => {
     expect(await model.countDocuments()).toBe(2);
   });
 
+  it("recognizes a task-based parent's Schedule A line when its contract flag is absent", async () => {
+    const { work, report } = await seed("lotListing");
+    await WorkItem.collection.updateOne({ _id: work._id }, {
+      $set: { "snapshot.lots.0.scheduleALineId": "tractor-line" },
+    });
+    upstream.scheduleAItems.mockResolvedValue({ contractId: "contract-1", hasScheduleA: true, items: [
+      { lineId: "tractor-line", title: "Tractor", severalLots: false, parentLotId: "old-lot", lotCount: 1 },
+    ] });
+    const result = await continueRequest(work._id, report._id);
+    expect(result.status).toBe(201);
+    expect(result.body.data).toMatchObject({ requiresScheduleAItem: true, scheduleAChoices: [] });
+  });
+
   it.each(["asset", "lotListing"] as const)("keeps a Schedule A contract's Several lots items on the %s successor and requires one per lot", async (type) => {
     // Owner 2026-10-28: "Create Lot & Continue" on a Schedule A contract must
     // not produce orphan lots; the successor offers the items ticked Several lots.

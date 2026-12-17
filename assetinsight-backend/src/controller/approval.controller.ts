@@ -1,5 +1,6 @@
 import { assertSavedReportCurrency, previewWithReportCurrency } from "../utils/reportCurrencyLock.js";
 import { resolvePhotoWatermark } from "../utils/photoWatermarkPolicy.js";
+import { notReplacedByTypeChange } from "../utils/reportTypeChange.js";
 /**
  * Approver queue and report-decision HTTP boundary.
  *
@@ -23,6 +24,8 @@ import {
   canProcessAssignedApproval,
   mergeApprovalScope,
 } from "../service/approvalAssignmentService.js";
+import { loadAdminAssetWorkflowAssignments } from "../service/adminAssetWorkflowAssignments.js";
+import { resolveReportGenerationStateForProfile } from "../utils/reportFileState.js";
 import {
   buildAssetPreviewFilesJobOutbox,
   queuePreviewFilesJob,
@@ -55,6 +58,7 @@ import {
   markReportAutoReleased,
   sendAssignedReleaseEmail,
   assertCurrentSalvagePdfArtifact,
+  isSalvagePdf,
   filterCurrentPdfReportArtifacts,
   currentPdfArtifactAggregationStages,
   pdfReportSiblingFilter,
@@ -96,6 +100,17 @@ import {
 
 function clonePlain<T>(value: T): T {
   return value ? JSON.parse(JSON.stringify(value)) : value;
+}
+
+function isApprovalAdministrator(approver: any): boolean {
+  return approver?.role === "admin" || approver?.role === "superadmin";
+}
+
+function pdfApprovalTypeScope(approver: any): Record<string, any> {
+  return isApprovalAdministrator(approver) ? {} : {
+    reportType: { $ne: "Salvage" },
+    reportModel: { $ne: "SalvageReport" },
+  };
 }
 
 function assignedLotListingGenerationActive(report: any): boolean {
@@ -488,54 +503,53 @@ export const getPendingReports = async (req: Request, res: Response) => {
     const page = Math.max(parseInt((req.query.page as string) || "1", 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt((req.query.limit as string) || "20", 10) || 20, 1), 200);
 
-    // Get pending PdfReports (old workflow)
     const adminUser = (req as any).user;
-    const filter: any = mergeApprovalScope({ approvalStatus: "pending" }, adminUser);
-    const groupsAgg = await (PdfReport as any).aggregate([
-      { $match: filter },
-      ...currentPdfArtifactAggregationStages(),
-      { $group: { _id: { $ifNull: ["$report", "$_id"] }, maxCreatedAt: { $max: "$createdAt" } } },
-      { $sort: { maxCreatedAt: -1 } },
-      { $facet: {
-        total: [{ $count: "count" }],
-        groups: [
-          { $skip: (page - 1) * limit },
-          { $limit: limit }
-        ]
-      }}
-    ]);
-
-    const pdfTotal = groupsAgg?.[0]?.total?.[0]?.count || 0;
-    const reportIds = (groupsAgg?.[0]?.groups || []).map((g: any) => g._id);
-    const pdfItems = reportIds.length > 0 ? await PdfReport.find({
-      ...filter,
-      $or: reportIds.map((id: any) => id ? { report: id } : { _id: id, report: { $exists: false } })
-    })
-      .populate("user", "email username")
-      .populate(approvalAssignedPopulatePath())
-      .sort({ createdAt: -1 }) : [];
-
-    // Get pending AssetReports (new preview workflow)
-    const unassignedAssetApprovalFilter = {
+    const pdfFilter = mergeApprovalScope({ approvalStatus: "pending", ...pdfApprovalTypeScope(adminUser) }, adminUser);
+    const realEstateFilter = mergeApprovalScope({ status: "pending_approval" }, adminUser);
+    const assetFilter = mergeApprovalScope({
       status: "pending_approval",
       is_draft_preview: { $ne: true },
-      $or: [
-        { approval_assigned_to: { $exists: false } },
-        { approval_assigned_to: null },
-      ],
-    };
-    const assetReports = await AssetReport.find(mergeApprovalScope(unassignedAssetApprovalFilter, adminUser))
-      .populate("user", "email username")
-      .populate(approvalAssignedPopulatePath())
-      .sort({ createdAt: -1 })
-      .limit(limit);
+      adminArchivedAt: null,
+      ...notReplacedByTypeChange(),
+    }, adminUser);
 
-    // Get pending RealEstateReports (real estate preview workflow)
-    const realEstateReports = await RealEstateReport.find(mergeApprovalScope({ status: 'pending_approval' }, adminUser))
-      .populate("user", "email username")
-      .populate(approvalAssignedPopulatePath())
-      .sort({ createdAt: -1 })
-      .limit(limit);
+    // Page report groups across all three families before loading full records.
+    // A legacy file group occupies one queue row and still returns all its siblings.
+    type QueueEntry = { _id: mongoose.Types.ObjectId; family: "asset" | "realEstate" | "pdf" };
+    const activityDate = { $max: ["$createdAt", "$updatedAt"] };
+    const pdfPublicationStages = currentPdfArtifactAggregationStages() as mongoose.PipelineStage.UnionWithPipelineStage[];
+    const [queue] = await AssetReport.aggregate<{ total: { count: number }[]; groups: QueueEntry[] }>([
+      { $match: assetFilter },
+      { $project: { family: { $literal: "asset" }, activityDate } },
+      { $unionWith: { coll: RealEstateReport.collection.name, pipeline: [
+        { $match: realEstateFilter },
+        { $project: { family: { $literal: "realEstate" }, activityDate } },
+      ] } },
+      { $unionWith: { coll: PdfReport.collection.name, pipeline: [
+        { $match: pdfFilter },
+        ...pdfPublicationStages,
+        { $group: { _id: { $ifNull: ["$report", "$_id"] }, activityDate: { $max: activityDate } } },
+        { $set: { family: "pdf" } },
+      ] } },
+      { $facet: {
+        total: [{ $count: "count" }],
+        groups: [{ $sort: { activityDate: -1, _id: -1, family: 1 } }, { $skip: (page - 1) * limit }, { $limit: limit }],
+      } },
+    ]);
+    const groups = queue?.groups ?? [];
+    const pageIds = (family: QueueEntry["family"]) => groups.filter(group => group.family === family).map(group => group._id);
+    const pdfIds = pageIds("pdf");
+    const pdfPageFilter: Record<string, unknown> = {
+      ...pdfFilter,
+      $or: [{ report: { $in: pdfIds } }, { report: null, _id: { $in: pdfIds } }],
+    };
+    const [assetReports, realEstateReports, pdfItems] = await Promise.all([
+      AssetReport.find({ ...assetFilter, _id: { $in: pageIds("asset") } }).populate("user", "email username"),
+      RealEstateReport.find({ ...realEstateFilter, _id: { $in: pageIds("realEstate") } })
+        .populate("user", "email username").populate(approvalAssignedPopulatePath()),
+      pdfIds.length ? PdfReport.find(pdfPageFilter).populate("user", "email username").populate(approvalAssignedPopulatePath()) : [],
+    ]);
+    const assetAssignments = await loadAdminAssetWorkflowAssignments(assetReports, adminUser);
 
     // Convert AssetReports to match the PdfReport format for the UI
     const assetItems = assetReports.map((report: any) => {
@@ -558,10 +572,13 @@ export const getPendingReports = async (req: Request, res: Response) => {
         createdAt: report.createdAt,
         updatedAt: report.updatedAt || report.createdAt, // Include updatedAt for sorting
         user: report.user,
-        contract_no: report.preview_data?.contract_no || undefined,
+        contract_no: report.preview_data?.contract_no || report.contract_no || undefined,
         fileType: 'asset-preview', // Special type to identify AssetReports
         approvalStatus: 'pending',
         approval_assigned_to: (report as any).approval_assigned_to || null,
+        release_assigned_to: (report as any).release_assigned_to || null,
+        ...assetAssignments.get(String(report._id)),
+        ...resolveReportGenerationStateForProfile("asset", report, report.preview_files, report.files),
         report: report._id, // Use _id as report group
         isAssetReport: true, // Flag to identify this is an AssetReport
         preview_files: report.preview_files, // Include preview file URLs
@@ -610,10 +627,7 @@ export const getPendingReports = async (req: Request, res: Response) => {
       const bLatest = Math.max(new Date(b.createdAt).getTime(), new Date(b.updatedAt || b.createdAt).getTime());
       return bLatest - aLatest;
     });
-    const total =
-      assetReports.length +
-      realEstateReports.length +
-      pdfTotal;
+    const total = queue?.total[0]?.count ?? 0;
 
     return res.status(200).json({ items: allItems, total, page, limit });
   } catch (e) {
@@ -652,11 +666,11 @@ export const getAssignedApprovals = async (req: any, res: Response) => {
         .limit(100),
       (async () => {
         const current = await (PdfReport as any).aggregate([
-          { $match: { ...reviewOwner, approvalStatus: "pending", approval_assigned_to: new mongoose.Types.ObjectId(String(userId)) } },
+          { $match: { ...reviewOwner, ...pdfApprovalTypeScope(req.user), approvalStatus: "pending", approval_assigned_to: new mongoose.Types.ObjectId(String(userId)) } },
           ...currentPdfArtifactAggregationStages(),
           { $sort: { createdAt: -1 } }, { $limit: 300 }, { $project: { _id: 1 } },
         ]);
-        return PdfReport.find({ _id: { $in: current.map((row: any) => row._id) } })
+        return PdfReport.find({ ...pdfApprovalTypeScope(req.user), _id: { $in: current.map((row: any) => row._id) } })
           .populate("user", "email username")
           .populate(approvalAssignedPopulatePath())
           .sort({ createdAt: -1 });
@@ -939,7 +953,7 @@ export const getAssignedAssetApprovalPreview = async (req: any, res: Response) =
     const id = String(req.params.id || "");
     const found = await findAssignedEditableApprovalReport(id, userId);
     if (!found) {
-      if (mongoose.isValidObjectId(id) && mongoose.isValidObjectId(userId)) {
+      if (isApprovalAdministrator(req.user) && mongoose.isValidObjectId(id) && mongoose.isValidObjectId(userId)) {
         const pdf = await (PdfReport as any).findOne({ _id: new mongoose.Types.ObjectId(id), reportModel: "SalvageReport", approval_assigned_to: new mongoose.Types.ObjectId(userId),
           approvalStatus: { $in: ["pending", "approved", "rejected"] } }).lean();
         if (pdf) {
@@ -1902,6 +1916,9 @@ export const approveReport = async (req: any, res: Response) => {
     // Old workflow: PdfReport
     let report: any = await PdfReport.findById(id).populate("user", "email username");
     if (!report) return res.status(404).json({ message: "Report not found" });
+    if (isSalvagePdf(report) && !isApprovalAdministrator(adminUser)) {
+      return res.status(403).json({ message: "Admin privileges required for Salvage approval decisions." });
+    }
     if (!canProcessAssignedApproval(report, adminUser)) {
       return res.status(403).json({ message: assignedApprovalDeniedMessage() });
     }
@@ -2324,6 +2341,9 @@ export const rejectReport = async (req: any, res: Response) => {
     // Old workflow: PdfReport
     let report: any = await PdfReport.findById(id).populate("user", "email username");
     if (!report) return res.status(404).json({ message: "Report not found" });
+    if (isSalvagePdf(report) && !isApprovalAdministrator(adminUser)) {
+      return res.status(403).json({ message: "Admin privileges required for Salvage approval decisions." });
+    }
     if (!canProcessAssignedApproval(report, adminUser)) {
       return res.status(403).json({ message: assignedApprovalDeniedMessage() });
     }

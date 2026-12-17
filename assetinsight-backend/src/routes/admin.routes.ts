@@ -1,10 +1,12 @@
 import express, { NextFunction, Request, Response } from "express";
+import { sendAssetWorkflowReminder } from "../controller/assetWorkflowReminder.controller.js";
+import { adminAuctioneerRecovery } from "../controller/adminAuctioneerRecovery.controller.js";
 import { initialPreviewRetryController } from "../controller/initialPreviewRetry.controller.js";
 import { adminLogin, me, getAdmins, postAdmin, deleteAdmin, blockAdmin, changeAdminPassword, getAdminReports, getSameContractReports, archiveAdminReport, restoreAdminReport, getAdminStats, getDesktopDashboardStats, getDashboardAnalytics, refreshAdminToken, getUsers, getAdminUserProfile, updateAdminUserProfile, getReportCreators, getReportApprovers, updateUserReportApprover, getReleaseManagers, updateUserReleaseManager, getPreviewSupervisorSetting, updatePreviewSupervisorSetting, releaseAdminReport, blockUserByAdmin, deleteUserByAdmin, getMonthlyStats, approveLotListing, declineLotListing, getSpecWebSearchSetting, updateSpecWebSearchSetting, getAssetApprovalThresholdSetting, updateAssetApprovalThresholdSetting } from "../controller/admin.controller.js";
 import {
   downloadReport,
   deleteReport,
-  getReportPreview,
+  getAdminReportPreview,
   getAdminCrDisclaimers,
   rerunAdminExcelAndCr,
   saveAdminCrDisclaimers,
@@ -302,7 +304,7 @@ router.get(
   requireAccessibleAdminReport,
   exportAdminProposalValuationExcel
 );
-router.get("/reports/:id/preview", adminProtect, requireAccessibleAdminReport, getReportPreview);
+router.get("/reports/:id/preview", adminProtect, requireAccessibleAdminReport, getAdminReportPreview);
 router.get(
   "/reports/:id/spec-pdf/download",
   adminProtect,
@@ -381,6 +383,8 @@ router.post(
   requireAccessibleAdminReport,
   releaseAdminReport
 );
+router.post("/reports/:id/workflow-reminder", adminProtect, sendAssetWorkflowReminder);
+router.post("/reports/:id/auctioneer-recovery", adminProtect, requireSuperadmin, adminAuctioneerRecovery);
 router.get(
   "/reports/:id/download",
   adminProtect,

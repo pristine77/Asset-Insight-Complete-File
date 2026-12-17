@@ -4,6 +4,7 @@
  * normalized and propagated to callers.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import axios from "axios";
 
 export interface ExtractedHouseDetails {
@@ -109,7 +110,7 @@ If a detail cannot be determined from the images, use a reasonable default (0 fo
 
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       reasoning: { effort: "low" },
       instructions: systemPrompt,
       input: [
@@ -198,7 +199,7 @@ For estimated_cultivated_percent, provide a number between 0-100.`;
 
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       reasoning: { effort: "low" },
       instructions: systemPrompt,
       input: [
@@ -284,7 +285,7 @@ Use these values for condition: "excellent", "good", "fair", or "poor".`;
 
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       reasoning: { effort: "low" },
       instructions: systemPrompt,
       input: [

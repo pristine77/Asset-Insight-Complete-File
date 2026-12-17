@@ -1,4 +1,5 @@
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import type { IReportJob } from "../models/reportJob.model.js";
 import ReleasedAppraisalAnalysis from "../models/releasedAppraisalAnalysis.model.js";
 import { getReportLots } from "../utils/reportArtifactNames.js";
@@ -157,11 +158,7 @@ export async function runReleasedAppraisalAnalysisJob(job: IReportJob) {
       estimatedValue: lot?.estimated_value,
       serial: lot?.serial_number || lot?.serial_no_or_label,
     }));
-    const model =
-      process.env.RELEASED_APPRAISAL_ANALYSIS_MODEL ||
-      process.env.OPENAI_MODEL_TEXT ||
-      "gpt-5.6-terra";
-    cache.modelName = model;
+    cache.modelName = OPENAI_MODEL;
     await cache.save();
 
     const prompt = [
@@ -174,7 +171,7 @@ export async function runReleasedAppraisalAnalysisJob(job: IReportJob) {
       `Released lots (${lots.length} total; first ${conciseLots.length} supplied): ${JSON.stringify(conciseLots)}`,
     ].join("\n\n");
 
-    const response = await requestAnalysis(prompt, model);
+    const response = await requestAnalysis(prompt, OPENAI_MODEL);
     cache.result = parseOutput(response);
     cache.status = "completed";
     cache.completedAt = new Date();

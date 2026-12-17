@@ -2,7 +2,7 @@ import multer from "multer";
 import fs from "fs";
 import path from "path";
 import type { NextFunction, Request, Response } from "express";
-import { SALVAGE_MAX_PHOTOS } from "../service/salvagePhotoLimits.js";
+import { SALVAGE_MULTIPART_MAX_PHOTOS } from "../service/salvagePhotoLimits.js";
 import ReportUploadSession, {
   type ReportUploadSessionType,
 } from "../models/reportUploadSession.model.js";
@@ -48,7 +48,7 @@ export const salvageReportUpload = multer({
   storage: reportJobStorage,
   // 200 photos per report, shared by its units (owner, 2026-12-16). The details field
   // carries every photo's damage marks, so it gets room for marks on many photos.
-  limits: { files: SALVAGE_MAX_PHOTOS, fileSize: 25 * 1024 * 1024, fieldSize: 4 * 1024 * 1024 },
+  limits: { files: SALVAGE_MULTIPART_MAX_PHOTOS, fileSize: 25 * 1024 * 1024, fieldSize: 4 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (/^image\/(jpeg|png|webp|heic|heif|tiff|bmp|gif)$/i.test(file.mimetype)) return cb(null, true);
     cb(new Error("Salvage photos must be supported image files."));

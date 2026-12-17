@@ -2,6 +2,7 @@ import { createOfflineCaptureStore, countOfflineDraft } from './offlineCaptureSt
 import type { OfflineReportDraft } from './autoSaveService';
 import type { DurableContinuationIntent } from './durableContinuationTypes';
 import { canResumeDraftSnapshot, uploadResumeDraftKey } from './uploadResumeDraft';
+import { allowsCloudDraft, prepareDraftOnlineSwitch, setDraftCaptureMode } from './offlineDraftPolicy';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({ multiGet: jest.fn(async () => []) }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'capture-uuid' }));
@@ -24,7 +25,7 @@ function fixtureStore(legacy: Array<[string, string]> = []) {
   };
   const store = createOfflineCaptureStore(async () => adapter, { multiGet: async () => legacy } as any);
   store.setOwner('owner-one');
-  return { store, statements, database };
+  return { store, statements, database, adapter };
 }
 const draft = (id = 'draft-one', count = 2): OfflineReportDraft => ({
   id, type: 'asset', captureMode: 'offline', title: '93530', contractNo: '93530',
@@ -379,18 +380,27 @@ describe('owner-scoped offline capture metadata', () => {
 
   test('an explicit switch to Online is the only save that clears the Offline mark, and the request is never stored', async () => {
     const { store, database } = fixtureStore();
-    const saved = await store.saveDraft(draft());
+    const saved = await store.saveDraft({ ...draft('switch-draft'), cloudSyncError: 'Upload paused' });
+    setDraftCaptureMode(saved.id, 'offline');
+    const request = prepareDraftOnlineSwitch(saved.id, 'owner-one');
     const latest = async () => (await store.getDraft(saved.id))!;
     const online = (current: OfflineReportDraft): OfflineReportDraft => ({ ...current, captureMode: 'online',
       formData: { ...current.formData, captureMode: 'online', manualSubmissionRequired: false } });
+    const olderOnline = { ...online(saved), manualSubmissionRequired: false };
     await store.saveDraft(online(await latest()));
     expect((await latest()).manualSubmissionRequired).toBe(true);
     // A request whose form still says Offline does not release it either.
     const stale = online(await latest());
-    await store.saveDraft({ ...stale, formData: { ...stale.formData, captureMode: 'offline' }, switchToOnline: true });
+    await store.saveDraft({ ...stale, formData: { ...stale.formData, captureMode: 'offline' }, switchToOnline: request });
     expect((await latest()).manualSubmissionRequired).toBe(true);
-    const released = await store.saveDraft({ ...online(await latest()), switchToOnline: true });
-    expect(released).toMatchObject({ captureMode: 'online', manualSubmissionRequired: false, formData: expect.objectContaining({ manualSubmissionRequired: false }) });
+    expect(allowsCloudDraft(olderOnline)).toBe(false);
+    let wasReleasedAtNotification = false;
+    const stop = store.subscribeSaved(() => { wasReleasedAtNotification = allowsCloudDraft(olderOnline); });
+    const released = await store.saveDraft({ ...online(await latest()), switchToOnline: request });
+    stop();
+    expect(released).toMatchObject({ captureMode: 'online', manualSubmissionRequired: false, cloudSyncError: undefined, formData: expect.objectContaining({ manualSubmissionRequired: false }) });
+    expect(allowsCloudDraft(released)).toBe(true);
+    expect(wasReleasedAtNotification).toBe(true);
     expect(released).not.toHaveProperty('switchToOnline');
     const row = database.prepare('SELECT data FROM capture_drafts WHERE owner_id = ? AND id = ?').get('owner-one', saved.id) as { data: string };
     expect(JSON.parse(row.data)).not.toHaveProperty('switchToOnline');
@@ -398,6 +408,32 @@ describe('owner-scoped offline capture metadata', () => {
     await store.saveDraft({ ...(await latest()), title: 'Edited online' });
     expect((await latest()).manualSubmissionRequired).toBe(false);
     expect((await store.listSummaries()).find((item) => item.id === saved.id)).toMatchObject({ captureMode: 'online', manualSubmissionRequired: false });
+  });
+
+  test('a delayed Online save cannot release a newer Offline selection', async () => {
+    const { store } = fixtureStore();
+    const saved = await store.saveDraft(draft('newer-offline'));
+    setDraftCaptureMode(saved.id, 'offline');
+    const request = prepareDraftOnlineSwitch(saved.id, 'owner-one');
+    setDraftCaptureMode(saved.id, 'offline');
+    const updated = await store.saveDraft({ ...saved, captureMode: 'online', formData: { ...saved.formData, captureMode: 'online' }, switchToOnline: request });
+    expect(updated).toMatchObject({ captureMode: 'offline', manualSubmissionRequired: true });
+    expect(allowsCloudDraft(updated)).toBe(false);
+  });
+
+  test('an Offline selection during the Online transaction rolls back its draft and outbox changes', async () => {
+    const { store, adapter } = fixtureStore();
+    const saved = await store.saveDraft(draft('offline-during-save'));
+    setDraftCaptureMode(saved.id, 'offline');
+    const request = prepareDraftOnlineSwitch(saved.id, 'owner-one');
+    const run = adapter.runAsync;
+    adapter.runAsync = async (sql: string, ...values: unknown[]) => {
+      if (sql.startsWith('DELETE FROM capture_inventory_errors')) setDraftCaptureMode(saved.id, 'offline');
+      return run(sql, ...values);
+    };
+    await expect(store.saveDraft({ ...saved, captureMode: 'online', formData: { ...saved.formData, captureMode: 'online' }, switchToOnline: request }))
+      .rejects.toThrow('Capture mode changed while saving');
+    expect(await store.getDraft(saved.id)).toEqual(saved);
   });
 
   test('keeps an existing inventory current after switching back to Online and supports bounded reads', async () => {

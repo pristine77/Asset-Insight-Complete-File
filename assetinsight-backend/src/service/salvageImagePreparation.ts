@@ -1,9 +1,9 @@
+import { SALVAGE_AI_BATCH_SIZE, SALVAGE_MAX_PHOTOS } from "../utils/salvagePhotoLimits.js";
 import axios from "axios";
 import sharp from "sharp";
 import { normalizeHeicToJpegBuffer } from "../utils/imageProcessing.js";
 import { mapWithConcurrency } from "../utils/concurrency.js";
 import { drawDamageLoops, salvageDamageCropBox, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
-import { SALVAGE_AI_BATCH_SIZE, SALVAGE_MAX_PHOTOS, SALVAGE_PHOTO_LIMIT_MESSAGE } from "./salvagePhotoLimits.js";
 
 /**
  * Damage marks (owner, 2026-11-01; utils/salvageDamageMarks.ts): a marked
@@ -21,19 +21,39 @@ import { SALVAGE_AI_BATCH_SIZE, SALVAGE_MAX_PHOTOS, SALVAGE_PHOTO_LIMIT_MESSAGE 
  */
 export type SalvagePreparedPhoto = { buffer: Buffer; width: number; height: number; damageCrops?: Buffer[]; cleanBuffer?: Buffer };
 export { SALVAGE_AI_BATCH_SIZE, SALVAGE_MAX_PHOTOS };
+export const SALVAGE_AI_MAX_ENCODED_BYTES = 72 * 1024 * 1024;
 /** Longest side of a document copy (Word report, PDF cover). */
 export const SALVAGE_DOCUMENT_PHOTO_MAX = 1600;
 /** Longest side of a PDF photo-page copy: two to a row, about 85 mm wide. */
 export const SALVAGE_PDF_PHOTO_MAX = 1200;
-/** A report past 50 photos (up to 200, owner 2026-12-16) gets smaller photo-page copies,
- * still over 250 dpi at 85 mm, so the PDF stays under Auctioneer 2.0's 25 MB limit. */
-export const SALVAGE_PDF_MANY_PHOTOS = 50;
-export const SALVAGE_PDF_MANY_PHOTO_MAX = 900;
-export const SALVAGE_PDF_MANY_PHOTO_QUALITY = 72;
+
+/**
+ * Keep the original dimensions and quality whenever the copy fits. For a
+ * high-entropy image, reduce the quality first, then reduce the dimensions
+ * proportionally. This only runs on ephemeral JPEGs, never on R2 originals.
+ */
+async function fitPhoto(buffer: Buffer, byteLimit: number, analysis = false): Promise<SalvagePreparedPhoto | undefined> {
+  if (buffer.length <= byteLimit) return;
+  const metadata = await sharp(buffer).metadata();
+  let size = Math.max(metadata.width, metadata.height);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    // Downsampling already removes high-frequency detail. On an AI copy,
+    // try the proportional size with less JPEG loss before shrinking further.
+    const { data, info } = await sharp(buffer)
+      .resize({ width: size, height: size, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: analysis && attempt === 1 ? 78 : 72 }).toBuffer({ resolveWithObject: true });
+    if (data.length <= byteLimit) return { buffer: data, width: info.width, height: info.height };
+    const margin = analysis && attempt === 0 ? 1 : 0.93;
+    size = Math.max(1, Math.floor(size * Math.sqrt(byteLimit / data.length) * margin));
+  }
+  throw new Error("A photo could not be fitted to the request.");
+}
 
 /** Ephemeral AI/document copies only; stored originals and URL order are unchanged. */
 export async function prepareSalvagePhotos(imageUrls: string[], options: {
   maxEncodedBytes?: number;
+  /** Total across all units, so splitting the gallery cannot multiply the document memory allowance. */
+  reportPhotoCount?: number;
   /** Damage marks per photo, aligned with imageUrls; their loops are drawn on the copies. */
   damageMarks?: (SalvageDamageMark | undefined)[];
   /** Also cut a close-up of each marked area (the analysis asks; documents do not). */
@@ -44,29 +64,56 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
   maxDimension?: number;
   /** Make every clean copy at this size instead of reusing the photo's own copy. */
   cleanCopyMaxDimension?: number;
-  /** JPEG quality of each photo's own copy (82 when not given); clean copies stay at 82. */
-  jpegQuality?: number;
+  signal?: AbortSignal;
 } = {}): Promise<SalvagePreparedPhoto[]> {
-  const copy = (input: Buffer, size: number, quality = 82) => sharp(input, { limitInputPixels: 40_000_000 })
+  const copy = (input: Buffer, size: number) => sharp(input, { limitInputPixels: 40_000_000 })
     .rotate().resize({ width: size, height: size, fit: "inside", withoutEnlargement: true })
-    .jpeg({ quality }).toBuffer({ resolveWithObject: true });
-  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error(SALVAGE_PHOTO_LIMIT_MESSAGE);
-  let encodedBytes = 64 * 1024;
+    .jpeg({ quality: 82 }).toBuffer({ resolveWithObject: true });
+  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error(`Salvage supports at most ${SALVAGE_MAX_PHOTOS} photos; no photos were discarded.`);
+  const analysis = options.damageCloseUps === true;
+  // Leave room for the bounded 180 kB research text, image labels and JSON.
+  let encodedBytes = (analysis ? 256 : 64) * 1024;
+  const requestedBytes = options.maxEncodedBytes ?? 256 * 1024 * 1024;
+  const maxBytes = analysis ? Math.min(requestedBytes, SALVAGE_AI_MAX_ENCODED_BYTES) : requestedBytes;
+  const dimension = options.maxDimension ?? SALVAGE_DOCUMENT_PHOTO_MAX;
+  const maxDimension = analysis ? Math.min(dimension, 1600) : dimension;
+  const cleanIndexes = new Set(options.cleanCopyIndexes || []);
+  const copies = imageUrls.reduce((total, _, index) => total + 1 + Number(cleanIndexes.has(index))
+    + (options.damageCloseUps ? options.damageMarks?.[index]?.regions.length || 0 : 0), 0);
+  if (analysis && copies > SALVAGE_AI_BATCH_SIZE) throw new Error("Too many images and close-ups for one salvage analysis request.");
+  if (!Number.isFinite(maxBytes) || maxBytes <= encodedBytes) throw new Error("Image preparation size limit exceeded.");
+  // Each group of 3 bytes expands to 4 base64 bytes. Count every crop and
+  // every optional clean cover copy in the request before doing any downloads.
+  const copyLimit = Math.floor((maxBytes - encodedBytes) / Math.max(copies, 1) / 4) * 3;
+  const reportCount = Math.max(imageUrls.length, options.reportPhotoCount || 0);
+  // Limit combined document graphics without reducing the quality of the
+  // original 50-photo reports or the full-size clean cover images.
+  const pageLimit = reportCount > 50 ? Math.min(copyLimit, Math.floor(72 * 1024 * 1024 / reportCount)) : copyLimit;
+  // Stop sibling downloads on failure. Otherwise the other runners could
+  // keep downloading the remainder of a failed 100-photo batch during retry.
+  const batch = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, batch.signal]) : batch.signal;
   return mapWithConcurrency(imageUrls, 4, async (url, index) => {
     try {
+      signal.throwIfAborted();
       const response = await axios.get(url, {
         responseType: "arraybuffer", timeout: 30_000, maxContentLength: 30 * 1024 * 1024,
-        maxBodyLength: 30 * 1024 * 1024, maxRedirects: 3,
+        maxBodyLength: 30 * 1024 * 1024, maxRedirects: 3, signal,
       });
-      const normalized = await normalizeHeicToJpegBuffer(Buffer.from(response.data as ArrayBuffer), { maxInputPixels: 40_000_000 });
-      const result = await copy(normalized, options.maxDimension ?? SALVAGE_DOCUMENT_PHOTO_MAX, options.jpegQuality);
+      signal.throwIfAborted();
+      const source = Buffer.isBuffer(response.data) ? response.data : Buffer.from(response.data as ArrayBuffer);
+      const normalized = await normalizeHeicToJpegBuffer(source, { maxInputPixels: 40_000_000 });
+      signal.throwIfAborted();
+      const result = await copy(normalized, maxDimension);
       const mark = options.damageMarks?.[index];
-      const buffer = mark?.loops.length ? await drawDamageLoops(result.data, result.info.width, result.info.height, mark.loops) : result.data;
+      const originalCopy = mark?.loops.length ? await drawDamageLoops(result.data, result.info.width, result.info.height, mark.loops) : result.data;
+      const fitted = await fitPhoto(originalCopy, pageLimit, analysis);
+      const buffer = fitted?.buffer || originalCopy;
       encodedBytes += Math.ceil(buffer.length / 3) * 4;
-      const wantsClean = options.cleanCopyIndexes?.includes(index) === true;
-      const cleanBuffer = !wantsClean ? undefined
+      const originalClean = !cleanIndexes.has(index) ? undefined
         : options.cleanCopyMaxDimension ? (await copy(normalized, options.cleanCopyMaxDimension)).data
         : buffer !== result.data ? result.data : undefined;
+      const cleanBuffer = originalClean && ((await fitPhoto(originalClean, copyLimit))?.buffer || originalClean);
       if (cleanBuffer) encodedBytes += Math.ceil(cleanBuffer.length / 3) * 4;
       let damageCrops: Buffer[] | undefined;
       if (options.damageCloseUps && mark?.regions.length) {
@@ -75,17 +122,21 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
         const oriented = await sharp(normalized, { limitInputPixels: 40_000_000 }).rotate().toBuffer({ resolveWithObject: true });
         damageCrops = [];
         for (const region of mark.regions) {
-          const crop = await sharp(oriented.data, { limitInputPixels: 40_000_000 })
+          signal.throwIfAborted();
+          const originalCrop = await sharp(oriented.data, { limitInputPixels: 40_000_000 })
             .extract(salvageDamageCropBox(region, oriented.info.width, oriented.info.height))
             .resize({ width: 1200, height: 1200, fit: "inside", withoutEnlargement: true })
             .jpeg({ quality: 85 }).toBuffer();
+          const crop = (await fitPhoto(originalCrop, copyLimit, analysis))?.buffer || originalCrop;
           encodedBytes += Math.ceil(crop.length / 3) * 4;
           damageCrops.push(crop);
         }
       }
-      if (encodedBytes > (options.maxEncodedBytes ?? 256 * 1024 * 1024)) throw new Error("Image preparation size limit exceeded.");
-      return { buffer, width: result.info.width, height: result.info.height, ...(damageCrops ? { damageCrops } : {}), ...(cleanBuffer ? { cleanBuffer } : {}) };
+      if (encodedBytes > maxBytes) throw new Error("Image preparation size limit exceeded.");
+      return { buffer, width: fitted?.width ?? result.info.width, height: fitted?.height ?? result.info.height, ...(damageCrops ? { damageCrops } : {}), ...(cleanBuffer ? { cleanBuffer } : {}) };
     } catch {
+      batch.abort();
+      options.signal?.throwIfAborted();
       // A partial report would silently lose evidence. Fail without logging URLs,
       // which may contain bearer-like data, and retain every original for retry.
       throw new Error("A salvage photo could not be prepared. Original photos are retained; retry report generation.");
@@ -94,23 +145,30 @@ export async function prepareSalvagePhotos(imageUrls: string[], options: {
 }
 
 /** Bound each AI request independently; a document's complete gallery is not one AI request. */
-export function salvagePhotoBatches(imageUrls: string[], marks: (SalvageDamageMark | undefined)[] = []): { startIndex: number; urls: string[] }[] {
-  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error(SALVAGE_PHOTO_LIMIT_MESSAGE);
-  const batches: { startIndex: number; urls: string[] }[] = [];
-  // Keep every existing unmarked ten-photo group and stage identity. Only a
-  // marked group is subdivided; each original plus all its crops stays together.
-  for (let start = 0; start < imageUrls.length; start += SALVAGE_AI_BATCH_SIZE) {
-    let current: { startIndex: number; urls: string[] } = { startIndex: start, urls: [] };
-    let images = 0;
-    for (let index = start; index < Math.min(start + SALVAGE_AI_BATCH_SIZE, imageUrls.length); index++) {
-      const count = 1 + (marks[index]?.regions.length || 0);
-      if (count > SALVAGE_AI_BATCH_SIZE) throw new Error("A photo's damage close-ups exceed the bounded request size.");
-      if (images + count > SALVAGE_AI_BATCH_SIZE && current.urls.length) {
-        batches.push(current); current = { startIndex: index, urls: [] }; images = 0;
-      }
-      current.urls.push(imageUrls[index]); images += count;
-    }
-    if (current.urls.length) batches.push(current);
+export function salvagePhotoBatches(
+  imageUrls: string[],
+  marks: (SalvageDamageMark | undefined)[] = [],
+  maximumInputs = SALVAGE_AI_BATCH_SIZE,
+): { startIndex: number; urls: string[] }[] {
+  if (imageUrls.length > SALVAGE_MAX_PHOTOS) throw new Error(`Salvage supports at most ${SALVAGE_MAX_PHOTOS} photos; no photos were discarded.`);
+  if (!Number.isInteger(maximumInputs) || maximumInputs < 1 || maximumInputs > SALVAGE_AI_BATCH_SIZE) {
+    throw new Error("Invalid salvage photo batch size.");
   }
+  const batches: { startIndex: number; urls: string[] }[] = [];
+  let start = 0, images = 0;
+  for (let index = 0; index < imageUrls.length; index++) {
+    const count = 1 + (marks[index]?.regions.length || 0);
+    if (count > maximumInputs) throw new Error("A photo's damage close-ups exceed the bounded request size.");
+    // A legacy checkpoint always began a new stage every ten originals,
+    // even if close-ups had already forced an earlier split inside that page.
+    const legacyBoundary = maximumInputs === 10 && index % 10 === 0;
+    if (images && (legacyBoundary || images + count > maximumInputs)) {
+      batches.push({ startIndex: start, urls: imageUrls.slice(start, index) });
+      start = index;
+      images = 0;
+    }
+    images += count;
+  }
+  if (images) batches.push({ startIndex: start, urls: imageUrls.slice(start) });
   return batches;
 }

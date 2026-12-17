@@ -4,6 +4,7 @@
  * distinguish attributable market evidence from unsupported model prose.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import { salvageNumber } from "./salvageReportData.js";
 
 export interface SalvageSearchResult {
@@ -46,7 +47,7 @@ Rules:
 
   try {
     const response = await openai.responses.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       tools: [
         {
           type: "web_search",

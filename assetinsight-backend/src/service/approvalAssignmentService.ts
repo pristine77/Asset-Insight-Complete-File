@@ -57,10 +57,13 @@ export async function resolveReportApproverForUser(
 
 export async function assignReportApprover(
   report: any,
-  options: { userId?: unknown } = {}
+  options: { userId?: unknown; requireAdmin?: boolean } = {}
 ): Promise<Types.ObjectId | null> {
   const userId = getUserIdFromReportUser(options.userId || report?.user);
-  const approverId = await resolveReportApproverForUser(userId);
+  let approverId = await resolveReportApproverForUser(userId);
+  if (options.requireAdmin && approverId && !await User.exists({
+    _id: approverId, role: { $in: ["admin", "superadmin"] }, isBlocked: { $ne: true },
+  })) approverId = null;
   const now = new Date();
 
   if (typeof report?.set === "function") {

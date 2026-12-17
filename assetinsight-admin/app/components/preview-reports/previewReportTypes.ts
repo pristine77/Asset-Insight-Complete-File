@@ -1,4 +1,5 @@
 import type { ReportPreviewPayload } from "@/app/components/reports/reportPreviewTypes";
+import type { AssetReportWorkflow } from "@/lib/assetReportWorkflow";
 
 export type PreviewWorkflowStage =
   | "preparing_preview"
@@ -17,7 +18,7 @@ export type PreviewReportCreator = {
   displayName?: string;
 };
 
-export type PreviewReportSummary = {
+export type PreviewReportSummary = AssetReportWorkflow & {
   id: string;
   reportType: "Asset" | "LotListing";
   title: string;
@@ -90,7 +91,7 @@ export type PreviewReportsResponse = {
 };
 
 export type PreviewReportDetailResponse = {
-  report: {
+  report: AssetReportWorkflow & {
     id: string;
     reportType: "Asset" | "LotListing";
     contractNo: string;

@@ -6,6 +6,7 @@
 import CrmGeoCache from "../models/crmGeoCache.model.js";
 import User from "../models/user.model.js";
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import { isReviewAccount } from "./reviewAccountPolicy.js";
 
 export type CrmGeoLocation = {
@@ -291,8 +292,8 @@ async function normalizeWithOpenAI(sourceText: string, fallback: CrmGeoLocation)
   if (!process.env.OPENAI_API_KEY) return fallback;
 
   const completion = await openai.chat.completions.create({
-    model: "gpt-4o-mini",
-    temperature: 0,
+    model: OPENAI_MODEL,
+    reasoning_effort: "none",
     response_format: {
       type: "json_schema",
       json_schema: {

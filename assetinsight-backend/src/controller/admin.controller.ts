@@ -10,6 +10,7 @@ import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import User, { CRM_SPECIALIZATION_VALUES } from "../models/user.model.js";
 import { assertReviewWorkflowAssignment } from "../service/reviewWorkflowAssignmentService.js";
+import { loadAdminAssetWorkflowAssignments } from "../service/adminAssetWorkflowAssignments.js";
 import {
   validateAdminCredentials,
   listAdmins,
@@ -1996,8 +1997,20 @@ export const getAdminReports = async (req: any, res: Response) => {
     const startIdx = (page - 1) * limit;
     const endIdx = startIdx + limit;
     const items = allItems.slice(startIdx, endIdx);
+    const itemIds = new Set(items.map(item => String(item._id)));
+    const assetAssignments = await loadAdminAssetWorkflowAssignments(
+      assetReports.filter(report => itemIds.has(String(report._id))), req.user,
+    );
 
-    return res.status(200).json({ items, total, page, limit });
+    return res.status(200).json({
+      items: items.map(item => {
+        const assignment = item.reportType === "Asset" ? assetAssignments.get(String(item._id)) : undefined;
+        return assignment ? { ...item, ...assignment } : item;
+      }),
+      total,
+      page,
+      limit,
+    });
   } catch (e) {
     console.error("getAdminReports error", e);
     return res.status(500).json({ message: "Failed to fetch reports" });

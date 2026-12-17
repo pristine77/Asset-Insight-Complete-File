@@ -108,7 +108,7 @@ export function appraisalLotPresentation(
   return { labels, details };
 }
 
-export function hasValidAuctioneerLotStructure(setup: AuctioneerWorkItemSetup | undefined, lots: MixedLot[]): boolean {
+export function hasValidAuctioneerLotStructure(setup: AuctioneerWorkItemSetup | undefined, lots: ReadonlyArray<Pick<MixedLot, 'id' | 'mode'>>): boolean {
   if (!setup || setup.kind !== 'scheduleA') return true;
   return lots.length === setup.lots.length && lots.every((lot, index) =>
     lot.id === `auctioneer-${setup.workItemId}-${index + 1}` && lot.mode === 'single_lot');

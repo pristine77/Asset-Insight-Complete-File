@@ -4,6 +4,7 @@
  * than deterministic financial arithmetic.
  */
 import openai from "../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../config/openAIModels.js";
 import { salvageNumber } from "./salvageReportData.js";
 
 export interface SalvageValuationResult {
@@ -60,7 +61,7 @@ export async function calculateSalvageValue(
 
   try {
     const response = await openai.chat.completions.create({
-      model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+      model: OPENAI_MODEL,
       messages: [{ role: "system", content: prompt }],
       response_format: { type: "json_object" },
     });

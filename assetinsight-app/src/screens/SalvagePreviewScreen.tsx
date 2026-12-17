@@ -5,6 +5,7 @@ import {
   AppState,
   BackHandler,
   Image,
+  FlatList,
   ScrollView,
   StyleSheet,
   Text,
@@ -29,6 +30,7 @@ import { downloadApprovedReportFile } from '../services/reportDownloadTransport'
 import assignedApprovalService from '../services/assignedApprovalService';
 import { clearSalvageResearchRequest, salvageResearchRequestId } from '../services/salvageResearchRequest';
 import { isSalvageAssessmentV2 } from '../types/salvageAssessment';
+import SalvagePhotoPages from '../components/reports/SalvagePhotoPages';
 import SalvageAssessmentEditor from '../components/reports/SalvageAssessmentEditor';
 import SalvageProcessStatus from '../components/reports/SalvageProcessStatus';
 import SalvageReportEnrichment from '../components/reports/SalvageReportEnrichment';
@@ -622,21 +624,24 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                   )}
                   {Object.keys(data).length > 0 && (
                     <>
-                      <ScrollView
+                      <FlatList
                         horizontal
-                        showsHorizontalScrollIndicator={false}
-                        style={styles.photos}>
-                        {photos.map(
-                          (uri: string, index: number) => (
-                            <Image
-                              key={`${uri}-${index}`}
-                              source={{ uri }}
-                              style={styles.photo}
-                              accessibilityLabel={`Source photo ${index + 1}`}
-                            />
-                          )
+                        style={styles.photos}
+                        data={photos}
+                        initialNumToRender={6}
+                        maxToRenderPerBatch={6}
+                        windowSize={3}
+                        keyExtractor={(uri, index) => `${index}-${uri}`}
+                        getItemLayout={(_, index) => ({ index, length: 106, offset: 106 * index })}
+                        renderItem={({ item, index }) => (
+                          <Image
+                            source={{ uri: item }}
+                            resizeMethod="resize"
+                            style={styles.photo}
+                            accessibilityLabel={`Source photo ${index + 1}`}
+                          />
                         )}
-                      </ScrollView>
+                      />
                       <Text style={styles.muted}>
                         {readOnly
                           ? 'Read-only assigned review. Return to Assigned Approvals to approve or request changes.'
@@ -708,24 +713,26 @@ export default function SalvagePreviewScreen({ reportId, onBack, readOnly = fals
                             <Text style={styles.link}>{openSection === 'photo_captions' ? '−' : '+'}</Text>
                           </TouchableOpacity>
                           {/* Each photo's caption prints under it in the report (owner's samples, 2026-12-05). */}
-                          {openSection === 'photo_captions' && photos.map((uri, index) => (
-                            <View key={`${uri}-${index}`} style={styles.captionRow}>
-                              <Image source={{ uri }} style={styles.captionPhoto} accessibilityLabel={`Photo ${index + 1}`} />
-                              <View style={styles.captionInput}>
-                                {captionIsDraft(index) ? draftTag(`Caption for photo ${index + 1}`, true) : null}
-                                <TextInput
-                                  accessibilityLabel={`Caption for photo ${index + 1}`}
-                                  placeholder={`Photo ${index + 1} caption`}
-                                  placeholderTextColor={colors.textMuted}
-                                  style={styles.input}
-                                  value={text(captions[index])}
-                                  maxLength={300}
-                                  editable={editable}
-                                  onChangeText={(value) => update('photo_captions', photos.map((_, i) => (i === index ? value : text(captions[i]))))}
-                                />
+                          {openSection === 'photo_captions' && (
+                            <SalvagePhotoPages photos={photos} label="Caption" renderPhoto={(uri, index) => (
+                              <View key={`${uri}-${index}`} style={styles.captionRow}>
+                                <Image source={{ uri }} resizeMethod="resize" style={styles.captionPhoto} accessibilityLabel={`Photo ${index + 1}`} />
+                                <View style={styles.captionInput}>
+                                  {captionIsDraft(index) ? draftTag(`Caption for photo ${index + 1}`, true) : null}
+                                  <TextInput
+                                    accessibilityLabel={`Caption for photo ${index + 1}`}
+                                    placeholder={`Photo ${index + 1} caption`}
+                                    placeholderTextColor={colors.textMuted}
+                                    style={styles.input}
+                                    value={text(captions[index])}
+                                    maxLength={300}
+                                    editable={editable}
+                                    onChangeText={(value) => update('photo_captions', photos.map((_, i) => (i === index ? value : text(captions[i]))))}
+                                  />
+                                </View>
                               </View>
-                            </View>
-                          ))}
+                            )} />
+                          )}
                         </View>
                       )}
                       {!assessment && (['repair_items', 'labour_breakdown', 'repair_estimate', 'valuation'] as const).map((key) => (

@@ -4,6 +4,7 @@ import {
   Text,
   StyleSheet,
   ScrollView,
+  FlatList,
   TextInput,
   TouchableOpacity,
   Modal,
@@ -12,7 +13,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   Image,
-  FlatList,
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -23,9 +23,9 @@ import { TEXT_BOX_BORDER, textBoxDepth } from './textBoxStyle';
 import { useAuth } from '../../context/AuthContext';
 import salvageService, { SalvageDetails, SalvageAssessmentInputs } from '../../services/salvageService';
 import { SALVAGE_IMAGE_LIMIT, remainingImageSlots } from '../../services/reportUploadPolicy';
+import { getAuthOperationEpoch } from '../../services/authSessionOperation';
 import { pollAcceptedReport } from '../../services/reportProgressPolling';
 import { salvageDisplayText } from '../../utils/salvageDisplayText';
-import { shrinkSalvagePhotos } from '../../utils/salvagePhotoShrink';
 
 interface SalvageFormSheetProps {
   visible: boolean;
@@ -122,7 +122,6 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
 
   // Images state
   const [images, setImages] = useState<Array<{ uri: string; name: string; type: string }>>([]);
-  const [preparingPhotos, setPreparingPhotos] = useState<{ done: number; total: number } | null>(null);
 
   // Submission state
   const [submitting, setSubmitting] = useState(false);
@@ -130,6 +129,9 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   const [uploadProgress, setUploadProgress] = useState(0);
   const [progressPhase, setProgressPhase] = useState<'idle' | 'uploading' | 'processing' | 'done' | 'error'>('idle');
   const submissionRef = useRef(false);
+  const pickingRef = useRef(false);
+  const [picking, setPicking] = useState(false);
+  const formEpoch = useRef(0);
   const stopPollingRef = useRef<(() => void) | null>(null);
   const submissionIdRef = useRef<string | null>(null);
   const acceptedReportIdRef = useRef<string | undefined>(undefined);
@@ -148,8 +150,15 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
 
   // Dispose polling when the sheet hides as well as on unmount.
   useEffect(() => {
-    if (!visible) stopPollingRef.current?.();
+    if (!visible) {
+      stopPollingRef.current?.();
+      submissionRef.current = false;
+      uploadAbortRef.current = null;
+      setSubmitting(false);
+      setProgressPhase('idle');
+    }
     return () => {
+      formEpoch.current++;
       stopPollingRef.current?.();
       uploadAbortRef.current?.abort();
     };
@@ -193,41 +202,51 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
 
   const pickImages = async () => {
     const remaining = remainingImageSlots(images.length, SALVAGE_IMAGE_LIMIT);
-    if (!remaining || preparingPhotos) return;
+    if (!remaining || pickingRef.current || submissionRef.current) return;
+    const auth = getAuthOperationEpoch();
+    const epoch = formEpoch.current;
+    const active = () => epoch === formEpoch.current && auth === getAuthOperationEpoch();
+    pickingRef.current = true;
+    setPicking(true);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsMultipleSelection: true,
         // Return picks in the order they were tapped; the picker numbers them 1, 2, 3.
         orderedSelection: true,
-        // Full quality here: each photo is shrunk once below, not encoded twice.
+        // Preserve the original, without decoding and recompressing every pick.
         quality: 1,
-        selectionLimit: remaining,
+        // Android's picker can reject a requested batch larger than its own
+        // platform maximum. Ask for its default maximum for large batches.
+        selectionLimit: Platform.OS === 'android' && remaining > 100 ? 0 : remaining,
       });
 
-      if (!result.canceled && result.assets) {
-        const picked = result.assets.slice(0, remaining).map((asset, index) => ({
+      if (!active()) return;
+      if (!result.canceled && result.assets?.length) {
+        if (result.assets.length > remaining) {
+          Alert.alert('Photo limit', `Choose up to ${remaining} more photos. No photos were added.`);
+          return;
+        }
+        const newImages = result.assets.map((asset) => ({
           uri: asset.uri,
-          name: asset.fileName || `image_${Date.now()}_${index}.jpg`,
-          type: asset.mimeType || 'image/jpeg',
-          width: asset.width,
-          height: asset.height,
+          name: asset.fileName || '',
+          type: asset.mimeType || '',
         }));
-        // Up to 200 photos go in one upload, so each is sent at about the camera's
-        // size (about 200 KB) instead of the gallery's 2-4 MB (owner, 2026-12-16).
-        setPreparingPhotos({ done: 0, total: picked.length });
-        const newImages = await shrinkSalvagePhotos(picked, (done, total) => setPreparingPhotos({ done, total }));
-        setImages((prev) => [...prev, ...newImages].slice(0, SALVAGE_IMAGE_LIMIT));
+        submissionIdRef.current = null; // A different ordered photo set needs a fresh session.
+        setImages((prev) => [...prev, ...newImages]);
         clearError('images');
       }
     } catch (error) {
-      Alert.alert('Error', 'Failed to pick images');
+      if (active()) Alert.alert('Error', 'Failed to pick images. Try selecting a smaller group.');
     } finally {
-      setPreparingPhotos(null);
+      pickingRef.current = false;
+      setPicking(false);
     }
   };
 
   const removeImage = (index: number) => {
+    if (pickingRef.current || submissionRef.current) return;
+    submissionIdRef.current = null;
     setImages((prev) => prev.filter((_, i) => i !== index));
   };
 
@@ -259,7 +278,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   };
 
   const handleSubmit = async () => {
-    if (submissionRef.current) return;
+    if (submissionRef.current || pickingRef.current) return;
     if (acceptedReportIdRef.current) { finishAcceptedReport(); return; }
     if (!validateForm()) {
       Alert.alert('Error', 'Please fill all required fields');
@@ -271,7 +290,9 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     setProgressPhase('uploading');
     setUploadProgress(0);
     submissionIdRef.current ||= `salvage-mobile-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
-    uploadAbortRef.current = new AbortController();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    const epoch = formEpoch.current;
 
     try {
       const details: SalvageDetails = {
@@ -296,8 +317,9 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
       };
 
       const response = await salvageService.create(details, images, (progress) => {
-        setUploadProgress(progress);
-      }, uploadAbortRef.current.signal);
+        if (formEpoch.current === epoch) setUploadProgress(progress);
+      }, controller.signal);
+      if (formEpoch.current !== epoch) return;
       uploadAbortRef.current = null;
       acceptedReportIdRef.current = response.reportId;
 
@@ -312,11 +334,12 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
         finishAcceptedReport();
       }
     } catch (error: any) {
+      if (formEpoch.current !== epoch) return;
       submissionRef.current = false;
       setSubmitting(false);
       setProgressPhase('error');
       uploadAbortRef.current = null;
-      Alert.alert('Upload not confirmed', `${salvageDisplayText(error?.response?.data?.message || error?.message || 'Unable to confirm upload.')} Your inputs are retained. Check Previews before starting another report. Retrying here reuses the same submission identifier.`);
+      Alert.alert('Upload not confirmed', `${salvageDisplayText(error?.response?.data?.message || error?.message || 'Unable to confirm upload.')} Your inputs are retained. Check Previews before starting another report. Retrying here reuses the same submission identifier unless you change the photo selection.`);
     }
   };
 
@@ -699,44 +722,41 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
             {/* Images Section */}
             <View style={styles.section}>
               <SectionTitle icon="camera" title="Photos" />
-              <Text style={styles.sectionHint}>Include the VIN / serial plate, engine label and odometer, plus every side of the damage.</Text>
+              <Text style={styles.sectionHint}>Include the VIN / serial plate, engine label and odometer, plus every side of the damage. Add photos in groups if needed, up to 25 MiB each.</Text>
 
               <TouchableOpacity
                 style={[
                   styles.addImageButton,
                   errors.images && styles.addImageButtonError,
-                  (images.length >= SALVAGE_IMAGE_LIMIT || preparingPhotos) && styles.addImageButtonFull,
+                  images.length >= SALVAGE_IMAGE_LIMIT && styles.addImageButtonFull,
                 ]}
                 accessibilityRole="button"
-                disabled={images.length >= SALVAGE_IMAGE_LIMIT || Boolean(preparingPhotos)}
+                disabled={submitting || picking || images.length >= SALVAGE_IMAGE_LIMIT}
                 onPress={pickImages}>
                 <Feather name="image" size={24} color="#DC2626" />
-                <Text style={styles.addImageText}>
-                  {preparingPhotos
-                    ? `Preparing photos ${preparingPhotos.done}/${preparingPhotos.total}`
-                    : `Add Images (${images.length}/${SALVAGE_IMAGE_LIMIT})`}
-                </Text>
+                <Text style={styles.addImageText}>Add Images ({images.length}/{SALVAGE_IMAGE_LIMIT})</Text>
               </TouchableOpacity>
               {errors.images && <Text style={styles.errorText}>{errors.images}</Text>}
 
               {images.length > 0 && (
-                // A list that draws only the thumbnails on screen: a report can hold 200 photos.
                 <FlatList
                   horizontal
                   data={images}
-                  keyExtractor={(img, index) => `${index}-${img.uri}`}
-                  showsHorizontalScrollIndicator={false}
+                  keyExtractor={(item, index) => `${index}-${item.uri}`}
+                  initialNumToRender={6}
+                  maxToRenderPerBatch={6}
+                  windowSize={3}
+                  getItemLayout={(_, index) => ({ index, length: 88, offset: 88 * index })}
                   style={styles.imagePreviewScroll}
-                  initialNumToRender={8}
-                  windowSize={5}
-                  renderItem={({ item: img, index }) => (
+                  renderItem={({ item, index }) => (
                     <View style={styles.imagePreviewContainer}>
-                      <Image source={{ uri: img.uri }} style={styles.imagePreview} />
+                      <Image source={{ uri: item.uri }} resizeMethod="resize" style={styles.imagePreview} />
                       <TouchableOpacity
                         style={styles.removeImageButton}
                         accessibilityRole="button"
                         accessibilityLabel={`Remove photo ${index + 1}`}
                         hitSlop={8}
+                        disabled={picking || submitting}
                         onPress={() => removeImage(index)}>
                         <Feather name="x" size={14} color="#fff" />
                       </TouchableOpacity>
@@ -750,8 +770,8 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
             <TouchableOpacity
               style={[styles.submitButton, submitting && styles.submitButtonDisabled]}
               onPress={handleSubmit}
-              disabled={submitting}>
-              {submitting ? (
+              disabled={submitting || picking}>
+              {submitting || picking ? (
                 <ActivityIndicator size="small" color="#fff" />
               ) : (
                 <>
@@ -1005,8 +1025,8 @@ const styles = StyleSheet.create({
   },
   removeImageButton: {
     position: 'absolute',
-    top: -6,
-    right: -6,
+    top: 0,
+    right: 0,
     width: 22,
     height: 22,
     borderRadius: 11,

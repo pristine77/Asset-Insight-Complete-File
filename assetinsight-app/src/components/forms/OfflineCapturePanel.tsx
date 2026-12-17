@@ -54,9 +54,11 @@ export default memo(function OfflineCapturePanel({ mode, onChange, lots, savedAt
       <View style={[styles.infoBox, { backgroundColor: colors.infoSoft }]}>
         <Feather name="info" size={16} color={colors.info} style={styles.statusIcon} />
         <View style={[styles.flex, styles.infoText]}>
-          <Text style={[styles.small, { color: colors.textSecondary }]}>{mode === 'online'
-            ? 'This draft was captured Offline, so its photos are not backed up to the cloud yet. Tap Online to start the backup.'
-            : 'Only counts and activity sync automatically. Photos are not backed up to the cloud until you switch to Online. Keep the original photos on this device.'}</Text>
+          <Text style={[styles.small, { color: colors.textSecondary }]}>{arrivalPhotos
+            ? 'Only counts and activity sync automatically. Photos are not cloud-backed up. Keep the original photos on this device.'
+            : mode === 'online'
+              ? 'This draft is still marked Offline. Tap Online to back it up as an Online draft.'
+              : 'Switch to Online to back up this draft to the report workspace. If Photo cloud backup is enabled, check its progress separately.'}</Text>
           <Text style={[styles.small, { color: colors.textSecondary }]}>{mode === 'offline' && !reviewingSavedDraft
             ? 'Tap Save to finish on this device. Later, choose Open and submit in Drafts → Offline captures.'
             : `Review your restored details, lot order and photos. Connect and tap ${paused ? 'Resume upload' : 'Submit'} when ready. Opening this draft does not upload anything.`}</Text>

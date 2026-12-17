@@ -4,6 +4,7 @@
  * stable lots without relying on narrative ordering.
  */
 import openai from "../../utils/openaiClient.js";
+import { OPENAI_MODEL } from "../../config/openAIModels.js";
 import { getAssetSystemPrompt } from "../../utils/assetPrompts.js";
 import { assetAnalysisResponseSchema } from "./schemas.js";
 import { imageUrlToBase64WithMime } from "./imageUtils.js";
@@ -86,7 +87,7 @@ export async function analyzeBundle(
   }
 
   const response = await openai.responses.create({
-    model: process.env.OPENAI_PRIMARY_MODEL || "gpt-5.6-terra",
+    model: OPENAI_MODEL,
     reasoning: { effort: "low" },
     instructions: systemPrompt,
     input: [

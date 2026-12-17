@@ -34,12 +34,15 @@ function keyFor(label: string): string {
 
 /** A history of observed stages, never a guessed checklist of verified evidence. */
 export function advanceSalvageProgress(previous: any, percent: number, label: string) {
-  const key = keyFor(label);
+  // Allow only worker-generated ranges through to the status message. The
+  // checklist still records one inspection step across all batches and units.
+  const batch = /^(?:Unit \d+: )?Inspecting photos \d+–\d+ of \d+ · Batch \d+ of \d+$/.test(label);
+  const key = batch ? "photos" : keyFor(label);
   const steps: SalvageWorkflowStep[] = (Array.isArray(previous?.steps) ? previous.steps : [])
     .filter((step: any) => labels[step.key])
     .map((step: SalvageWorkflowStep) => ({ key: step.key, label: labels[step.key], status: step.key === key ? "active" : "completed" }));
   if (!steps.some(step => step.key === key)) steps.push({ key, label: labels[key], status: "active" });
-  return { percent: Math.max(0, Math.min(99, percent)), message: labels[key], steps };
+  return { percent: Math.max(0, Math.min(99, percent)), message: batch ? label : labels[key], steps };
 }
 
 export function salvageWorkflowSteps(report: any): SalvageWorkflowStep[] {

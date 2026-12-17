@@ -156,7 +156,7 @@ describe.sequential("late lot videos for Auctioneer 2.0", () => {
     expect(mocks.setLotVideo).toHaveBeenCalledExactlyOnceWith("a2-lot-1", link);
   });
 
-  it("gives the sent lots of a failed delivery their video and keeps looking for the lots still to go", async () => {
+  it("waits for the complete delivery to avoid racing a retry", async () => {
     const reportId = await report();
     const video = await publicVideo(reportId);
     const workItem = await delivery(reportId, {
@@ -167,9 +167,13 @@ describe.sequential("late lot videos for Auctioneer 2.0", () => {
         { sourceKey: "k3", status: "pending" },
       ],
     });
+    expect(await sendLateAuctioneerVideos()).toBe(0);
+    expect((await checkpoint(workItem, 0)).videoSentLateAt).toBeUndefined();
+    expect((await receipt(video)).auctioneerVideoCheckedAt).toBeUndefined();
+    await AuctioneerWorkItem.updateOne({ _id: workItem }, { $set: { "delivery.status": "sent" } });
+    await due(video);
     expect(await sendLateAuctioneerVideos()).toBe(1);
     expect((await checkpoint(workItem, 0)).videoSentLateAt).toEqual(expect.any(Date));
-    expect((await receipt(video)).auctioneerVideoCheckedAt).toBeUndefined();
   });
 
   it("never sends a video that is no longer authorized, and gives up after repeated refusals", async () => {
@@ -186,6 +190,24 @@ describe.sequential("late lot videos for Auctioneer 2.0", () => {
     expect(await receipt(video)).toMatchObject({ auctioneerVideoAttempts: LATE_VIDEO_MAX_ATTEMPTS, auctioneerVideoCheckedAt: expect.any(Date) });
     expect(mocks.setLotVideo).not.toHaveBeenCalled();
     expect((await checkpoint(workItem, 0)).videoUploadedAt).toBeUndefined();
+  });
+
+  it("keeps a newer lease intact when an older send finishes late", async () => {
+    const reportId = await report();
+    const video = await publicVideo(reportId);
+    const workItem = await delivery(reportId);
+    const replacementExpiry = new Date(Date.now() + 60_000);
+    mocks.setLotVideo.mockImplementationOnce(async () => {
+      await YoutubeVideo.updateOne({ _id: video }, {
+        $set: { auctioneerVideoLeaseToken: "replacement", auctioneerVideoLeaseUntil: replacementExpiry },
+      });
+      return { success: true };
+    });
+    expect(await sendLateAuctioneerVideos()).toBe(0);
+    expect((await checkpoint(workItem, 0)).videoUploadedAt).toBeUndefined();
+    expect(await receipt(video)).toMatchObject({
+      auctioneerVideoLeaseToken: "replacement", auctioneerVideoLeaseUntil: replacementExpiry,
+    });
   });
 
   it("retries when Auctioneer does not take the link, without recording the lot", async () => {

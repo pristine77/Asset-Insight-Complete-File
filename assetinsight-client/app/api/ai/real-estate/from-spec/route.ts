@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
+import { chatSettings } from "../../chatSettings";
 
 export const runtime = "nodejs";
 
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
-const MODEL_VISION = "gpt-4.1";
 
 function buildInstruction(imageCount: number) {
   const imageText = imageCount > 1 
@@ -78,9 +78,7 @@ export async function POST(req: Request) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: MODEL_VISION,
-        response_format: { type: "json_object" },
-        temperature: 0.2,
+        ...chatSettings,
         messages: [
           { role: "system", content: "You extract structured JSON fields for a real estate inspection form. Analyze all provided images and combine the information." },
           {

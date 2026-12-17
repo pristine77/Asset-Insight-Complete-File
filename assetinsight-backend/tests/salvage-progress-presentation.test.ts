@@ -3,6 +3,14 @@ import { advanceSalvageProgress, salvageWorkflowSteps } from "../src/service/sal
 import { presentSalvageSnapshot } from "../src/service/salvagePresentation.js";
 
 describe("Salvage processing presentation", () => {
+  it("shows the current range across batches and units without adding duplicate steps or exposing internal labels", () => {
+    const first = advanceSalvageProgress(undefined, 32, "Inspecting photos 1–100 of 500 · Batch 1 of 5");
+    const label = "Unit 2: Inspecting photos 101–200 of 500 · Batch 2 of 5";
+    const second = advanceSalvageProgress(first, 48, label);
+    expect(second.message).toBe(label);
+    expect(second.steps).toEqual([{ key: "photos", label: "Inspecting uploaded photo evidence", status: "active" }]);
+    expect(advanceSalvageProgress(second, 50, label + " internal").message).not.toMatch(/internal/);
+  });
   it("records observed steps without inventing completed stages", () => {
     const first = advanceSalvageProgress(undefined, 10, "Saving original photos");
     const repeated = advanceSalvageProgress(first, 25, "Saving original photos");
