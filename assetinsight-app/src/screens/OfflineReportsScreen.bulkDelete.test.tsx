@@ -182,6 +182,62 @@ it('keeps legacy saved inputs outside bulk delete but allows individual deletion
   expect(api.delete).toHaveBeenCalledWith('/saved-inputs/saved-legacy-a', { skipAuthRefreshReplay: true });
 });
 
+describe('a phone draft whose cloud copy is not in the list (NB93571, 2026-12-17)', () => {
+  const backedUp = (id: string) => ({ ...localDraft(id), cloudId: `cloud-${id}` });
+  const cloudCopy = (id: string) => ({ id: `cloud-${id}`, _id: `cloud-${id}`, user: 'owner', type: 'asset', discardRevision: 'a'.repeat(64) });
+  const notFound = () => Object.assign(new Error('Draft not found'), { response: { status: 404 } });
+
+  it('deletes only the phone copy once the server says the cloud copy is gone', async () => {
+    showDrafts([backedUp('a')]);
+    jest.mocked(reportDraftService.get).mockRejectedValue(notFound());
+    await openDrafts('Report a');
+    await fireEvent.press(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Delete Draft',
+      'Delete "Report a"? Its cloud copy was already removed, so this deletes the copy on this phone.', expect.any(Array)));
+    expect(Alert.alert).not.toHaveBeenCalledWith('Refresh Drafts', expect.anything());
+    expect(reportDraftService.get).toHaveBeenCalledWith('cloud-a');
+    await confirmAlert('Delete Draft');
+    expect(reportDraftService.delete).not.toHaveBeenCalled();
+    expect(AutoSaveService.deleteDraft).toHaveBeenCalledWith('a', expect.objectContaining({
+      snapshot: expect.objectContaining({ ownerId: 'owner', updatedAt: UPDATED_AT }),
+    }));
+  });
+
+  it('deletes both copies against the revision just read when the cloud copy still exists', async () => {
+    showDrafts([backedUp('a')]);
+    jest.mocked(reportDraftService.get).mockResolvedValue(cloudCopy('a') as any);
+    await openDrafts('Report a');
+    await fireEvent.press(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Delete Draft', 'Delete "Report a"?', expect.any(Array)));
+    await confirmAlert('Delete Draft');
+    expect(reportDraftService.delete).toHaveBeenCalledWith('cloud-a', { intent: 'discard', baseRevision: 'a'.repeat(64) });
+    expect(AutoSaveService.deleteDraft).toHaveBeenCalledWith('a', expect.anything());
+  });
+
+  it('keeps both copies when the server cannot be reached', async () => {
+    showDrafts([backedUp('a')]);
+    jest.mocked(reportDraftService.get).mockRejectedValue(new Error('Network Error'));
+    await openDrafts('Report a');
+    await fireEvent.press(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Could not check the cloud copy', expect.stringContaining('Your photos are unchanged.')));
+    expect(Alert.alert).not.toHaveBeenCalledWith('Delete Draft', expect.anything(), expect.anything());
+    expect(AutoSaveService.deleteDraft).not.toHaveBeenCalled();
+  });
+
+  it('can be selected and bulk deleted', async () => {
+    showDrafts([backedUp('a'), localDraft('b')]);
+    jest.mocked(reportDraftService.get).mockRejectedValue(notFound());
+    await openDrafts('Report a');
+    await fireEvent.press(screen.getByRole('button', { name: 'Select drafts' }));
+    await fireEvent.press(screen.getByRole('checkbox', { name: 'Select all' }));
+    expect(screen.getByText('2 selected')).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: 'Delete 2 selected' }));
+    await confirmAlert('Delete Drafts');
+    expect(jest.mocked(AutoSaveService.deleteDraft).mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
+    expect(reportDraftService.delete).not.toHaveBeenCalled();
+  });
+});
+
 it('pages long lists ten at a time and keeps selections across pages', async () => {
   const many = Array.from({ length: 23 }, (_, i) => localDraft(`d${String(i).padStart(2, '0')}`));
   showDrafts(many);

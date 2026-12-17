@@ -222,7 +222,8 @@ type DeletePlan = {
   discardRevision?: string;
   localSnapshot?: Pick<OfflineReportDraft, 'ownerId' | 'localRevision' | 'updatedAt'>;
 };
-type DeleteProblem = { title: string; message: string; short: string } | null;
+/** checkCloudId: a phone draft whose cloud copy is not in the list; ask the server before refusing. */
+type DeleteProblem = { title: string; message: string; short: string; checkCloudId?: string } | null;
 
 function draftSelectionRevision(item: UnifiedDraftItem) {
   if (item.source === 'local') {
@@ -264,12 +265,45 @@ const planDraftDelete = (
       title: 'Refresh Drafts',
       message: 'Refresh Drafts before deleting this saved draft. Your photos are unchanged.',
       short: 'needs a refresh',
+      ...(item.source === 'local' && cloudId && !cloud ? { checkCloudId: cloudId } : {}),
     } };
   }
   const localSnapshot = item.source === 'local' ? {
     ownerId: item.draft.ownerId, localRevision: item.draft.localRevision, updatedAt: item.draft.updatedAt,
   } : undefined;
   return { plan: { item, cloudId, discardRevision, localSnapshot } };
+};
+
+/**
+ * planDraftDelete, but a phone draft whose cloud copy is missing from the list
+ * is checked with the server instead of asking for a refresh that cannot help.
+ * Gone (404): only the phone copy is deleted, as for a draft never backed up.
+ * Still there: both are deleted against the revision just read.
+ * Owner, 2026-12-17 (NB93571): the server removes a draft's cloud copy once its
+ * upload makes a report, and the phone copy then asked to Refresh Drafts forever.
+ */
+const planDraftDeleteChecked = async (
+  item: UnifiedDraftItem,
+  owner: string | null,
+): Promise<{ plan: DeletePlan; cloudCopyGone?: boolean } | { problem: DeleteProblem }> => {
+  const planned = planDraftDelete(item, owner);
+  const cloudId = 'problem' in planned ? planned.problem?.checkCloudId : undefined;
+  if (!cloudId || item.source !== 'local') return planned;
+  try {
+    const cloud = await reportDraftService.get(cloudId);
+    return planDraftDelete({ ...item, cloud }, owner);
+  } catch (error: any) {
+    if (error?.response?.status === 404) {
+      return { cloudCopyGone: true, plan: { item, cloudId: '', localSnapshot: {
+        ownerId: item.draft.ownerId, localRevision: item.draft.localRevision, updatedAt: item.draft.updatedAt,
+      } } };
+    }
+    return { problem: {
+      title: 'Could not check the cloud copy',
+      message: 'Asset Insight could not reach the server to check this draft\'s cloud copy. Check your connection and try again. Your photos are unchanged.',
+      short: 'cloud copy could not be checked',
+    } };
+  }
 };
 
 /**
@@ -374,6 +408,8 @@ const OfflineReportsScreen = ({
   const localActorEpoch = useRef<number | null>(null);
   const loadedActorEpoch = useRef<number | null>(null);
   const deletingItems = useRef(new Set<string>());
+  // Rows whose missing cloud copy is being checked before the delete question.
+  const checkingDelete = useRef(new Set<string>());
   const bulkConfirmation = useRef(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Map<string, string | undefined>>(() => new Map());
@@ -946,16 +982,26 @@ const OfflineReportsScreen = ({
     return { owner, isCurrent };
   }, []);
 
-  const deleteItem = useCallback((item: UnifiedDraftItem) => {
+  const deleteItem = useCallback(async (item: UnifiedDraftItem) => {
     const { owner, isCurrent } = captureActor();
+    if (!isCurrent() || checkingDelete.current.has(item.id)) return;
+    checkingDelete.current.add(item.id);
+    let planned: Awaited<ReturnType<typeof planDraftDeleteChecked>>;
+    try {
+      planned = await planDraftDeleteChecked(item, owner);
+    } finally {
+      checkingDelete.current.delete(item.id);
+    }
     if (!isCurrent()) return;
-    const planned = planDraftDelete(item, owner);
     if ('problem' in planned) {
       if (planned.problem) Alert.alert(planned.problem.title, planned.problem.message);
       return;
     }
     const title = item.title || 'draft';
-    Alert.alert('Delete Draft', `Delete "${title}"?`, [
+    const question = planned.cloudCopyGone
+      ? `Delete "${title}"? Its cloud copy was already removed, so this deletes the copy on this phone.`
+      : `Delete "${title}"?`;
+    Alert.alert('Delete Draft', question, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -974,9 +1020,12 @@ const OfflineReportsScreen = ({
 
   // A draft the background upload line is sending, or a list loaded for a
   // previous sign-in, cannot be deleted, so it cannot be selected either.
-  const canSelect = (item: UnifiedDraftItem) =>
-    item.source !== 'legacySavedInput' && loadedActorEpoch.current === getAuthOperationEpoch() &&
-    'plan' in planDraftDelete(item, OfflineCaptureStore.getOwnerId());
+  const canSelect = (item: UnifiedDraftItem) => {
+    if (item.source === 'legacySavedInput' || loadedActorEpoch.current !== getAuthOperationEpoch()) return false;
+    const planned = planDraftDelete(item, OfflineCaptureStore.getOwnerId());
+    // A missing cloud copy is checked with the server when the delete runs.
+    return 'plan' in planned || Boolean(planned.problem?.checkCloudId);
+  };
 
   // Selection authorizes only the revision the user saw, including off-page rows.
   useEffect(() => {
@@ -1061,7 +1110,8 @@ const OfflineReportsScreen = ({
             for (const item of chosen) {
               if (!isCurrent()) return;
               const label = item.title || item.contractNo || 'Draft';
-              const planned = planDraftDelete(item, owner);
+              const planned = await planDraftDeleteChecked(item, owner);
+              if (!isCurrent()) return;
               if ('problem' in planned) {
                 notDeleted.push(`${label}: ${planned.problem?.short || 'belongs to another account'}`);
                 continue;

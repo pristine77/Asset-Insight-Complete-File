@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
+import mongoose from "mongoose";
 import AuctioneerContractClose from "../models/auctioneerContractClose.model.js";
 import AuctioneerWorkItem, { type AuctioneerLotReportType } from "../models/auctioneerWorkItem.model.js";
 import ReportUploadSession from "../models/reportUploadSession.model.js";
+import AssetReport from "../models/asset.model.js";
+import LotListing from "../models/lotListing.model.js";
+import { ReportActivityDeletion } from "../models/reportActivity.model.js";
 import { withReportSubmissionAdmission, type ReportSubmissionAdmissionLease } from "./reportSubmissionAdmissionService.js";
 import { Auctioneer2ClientError } from "./auctioneer2Client.js";
 
@@ -153,26 +157,64 @@ export async function assertAuctioneerContractSendOpen(contractId: string, userI
     { statusCode: 409, code: "auctioneer_contract_close_pending_or_confirmed" });
 }
 
+/**
+ * A reserved capture whose upload finished and made its report, and whose report
+ * was then deleted (by its user, or by an admin, who also removes the upload
+ * record). Nothing of it is still uploading, so it no longer holds the close.
+ * Owner, 2026-12-17 (NB93571): a lot report deleted after Next lot kept every
+ * Retry of the contract's other lots refused, with no way to clear it.
+ */
+async function reservedCaptureReportDeleted(
+  parent: { selectedReportType?: string; linkedReportId?: unknown },
+  session: { status?: string; reportId?: unknown } | null,
+): Promise<boolean> {
+  if (session && session.status !== "processed") return false;
+  const reportId = String((session ? session.reportId : parent.linkedReportId) ?? "");
+  if (!/^[a-f\d]{24}$/i.test(reportId)) return false;
+  const asset = parent.selectedReportType === "asset";
+  if (!asset && parent.selectedReportType !== "lotListing") return false;
+  const model: any = asset ? AssetReport : LotListing;
+  const target = new mongoose.Types.ObjectId(reportId);
+  // The raw collection: a report replaced by a type change still exists.
+  if (await model.collection.findOne({ _id: target }, { projection: { _id: 1 } })) return false;
+  return Boolean(await ReportActivityDeletion.exists({
+    target, model: asset ? "AssetReport" : "LotListing", state: { $in: ["claimed", "completed"] },
+  }));
+}
+
 /** Called inside the same contract-operation lease as reservation/close. Only
  * explicit queued-continuation intents add this new fence; ordinary claims keep
- * their existing close policy. Missing receipts retain the fence, never expire. */
+ * their existing close policy. Missing receipts retain the fence, never expire,
+ * unless the capture's report was made and then deleted. */
 export async function assertNoQueuedContinuationUpload(contractId: string, userId: string) {
   const captureState = await getAuctioneerContractCaptureState(contractId, userId);
   const parents = AuctioneerWorkItem.find({ "contract.id": contractId, claimedBy: userId,
     ...(captureState?.accessRevision !== undefined ? { contractAccessRevision: captureState.accessRevision } : {}),
-    assignmentUserId: userId, queuedContinuation: { $exists: true } }).select({ selectedReportType: 1, queuedContinuation: 1 }).lean().cursor({ batchSize: 25 });
-  let blocked = false;
+    assignmentUserId: userId, queuedContinuation: { $exists: true } })
+    .select({ selectedReportType: 1, queuedContinuation: 1, linkedReportId: 1, "snapshot.lots.lotNumber": 1 }).lean().cursor({ batchSize: 25 });
+  let blocked: any = null;
   const { uploadSessionRecoveryReceipt } = await import("../controller/reportUploadSession.controller.js");
   try { for await (const parent of parents) {
     const session = await ReportUploadSession.findOne({ _id: parent.queuedContinuation?.sessionId, user: userId, type: parent.selectedReportType })
       .select("status user reportId jobId clientSubmissionId cleanupStartedAt details.auctioneer_work_item_id +finalizationClaimToken").lean();
-    if (!session || session.cleanupStartedAt) { blocked = true; break; }
+    if (!session) {
+      if (await reservedCaptureReportDeleted(parent, null)) continue;
+      blocked = parent; break;
+    }
+    if (session.cleanupStartedAt) { blocked = parent; break; }
     // Only lot captures queue a continuation; a Salvage Appraisal never does.
     const receipt = await uploadSessionRecoveryReceipt({ type: parent.selectedReportType as AuctioneerLotReportType, session });
-    if (!receipt.accepted || receipt.reportAvailable !== true) { blocked = true; break; }
+    if (receipt.accepted && receipt.reportAvailable === true) continue;
+    if (receipt.accepted && receipt.reportAvailable === false && await reservedCaptureReportDeleted(parent, session)) continue;
+    blocked = parent; break;
   } } finally { await parents.close(); }
-  if (blocked) throw new Auctioneer2ClientError("A capture with a reserved next lot is still uploading or awaiting confirmation. Finish or resume that exact queued capture before closing your part.",
-    { statusCode: 409, code: "auctioneer_queued_upload_unfinished" });
+  if (blocked) {
+    // Name the lot the phone captured, so the office knows which capture to finish.
+    const lotNumber = String(blocked.snapshot?.lots?.[0]?.lotNumber ?? "").trim();
+    const capture = lotNumber ? `The capture of lot ${lotNumber} has a reserved next lot and` : "A capture with a reserved next lot";
+    throw new Auctioneer2ClientError(`${capture} is still uploading or awaiting confirmation. Finish or resume that exact queued capture before closing your part.`,
+      { statusCode: 409, code: "auctioneer_queued_upload_unfinished" });
+  }
 }
 
 /** Must be durable BEFORE the provider write; uncertainty keeps future sends fenced. */

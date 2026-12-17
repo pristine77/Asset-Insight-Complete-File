@@ -253,6 +253,39 @@ describe.sequential("durable queued Incoming continuation", () => {
     await Session.collection.updateOne({ _id: rows[100].sessionId }, { $set: { status: "uploading" } });
     await expect(assertNoQueuedContinuationUpload("contract-incoming", String(owner._id))).rejects.toMatchObject({ code: "auctioneer_queued_upload_unfinished" });
   });
+  it("stops holding the close once the reserved capture's report was made and then deleted (NB93571)", async () => {
+    const { ReportActivityDeletion } = await import("../src/models/reportActivity.model.js");
+    const { assertNoQueuedContinuationUpload } = await import("../src/service/auctioneerContractCloseService.js");
+    const check = () => assertNoQueuedContinuationUpload("contract-incoming", String(owner._id));
+    const workId = new mongoose.Types.ObjectId(), sessionId = new mongoose.Types.ObjectId(), reportId = new mongoose.Types.ObjectId();
+    await Work.collection.insertOne({ _id: workId, cycleKey: `deleted-${workId}`, claimedBy: owner._id, assignmentUserId: owner._id, selectedReportType: "lotListing",
+      contract: { id: "contract-incoming" }, snapshot: { lots: [{ sourceKey: "lot-1429", lotNumber: "1429" }] }, linkedReportId: reportId, queuedContinuation: { sessionId: String(sessionId) } });
+    await Session.collection.insertOne({ _id: sessionId, user: owner._id, type: "lotListing", status: "processed", reportId: String(reportId), jobId: `deleted-${reportId}`,
+      details: { auctioneer_work_item_id: String(workId) } });
+    // Report gone with no deletion receipt: not proof it was deleted, so the fence stays and names the lot.
+    await expect(check()).rejects.toMatchObject({ code: "auctioneer_queued_upload_unfinished", message: expect.stringContaining("lot 1429") });
+    // An aborted deletion never removed the report.
+    await ReportActivityDeletion.create({ _id: `aborted-${reportId}`, model: "LotListing", target: reportId, state: "aborted" });
+    await expect(check()).rejects.toMatchObject({ code: "auctioneer_queued_upload_unfinished" });
+    // The user deleted the finished report: nothing is uploading, so the close may go ahead.
+    await ReportActivityDeletion.create({ _id: `deleted-${reportId}`, model: "LotListing", target: reportId, state: "completed" });
+    await expect(check()).resolves.toBeUndefined();
+    // An admin delete also removes the upload record; the linked report's receipt still releases it.
+    await Session.collection.deleteOne({ _id: sessionId });
+    await expect(check()).resolves.toBeUndefined();
+    // A receipt for a report that still exists (replaced by a type change) is not a deletion.
+    await Lot.collection.insertOne({ _id: reportId, user: owner._id });
+    await expect(check()).rejects.toMatchObject({ code: "auctioneer_queued_upload_unfinished" });
+    await Lot.collection.deleteOne({ _id: reportId });
+    // A capture still uploading keeps the fence even if a report id is recorded and deleted.
+    await Session.collection.insertOne({ _id: sessionId, user: owner._id, type: "lotListing", status: "uploading", reportId: String(reportId), jobId: `deleted-${reportId}`,
+      details: { auctioneer_work_item_id: String(workId) } });
+    await expect(check()).rejects.toMatchObject({ code: "auctioneer_queued_upload_unfinished" });
+    // A missing upload with no linked report is never released.
+    await Session.collection.deleteOne({ _id: sessionId });
+    await Work.collection.updateOne({ _id: workId }, { $unset: { linkedReportId: 1 } });
+    await expect(check()).rejects.toMatchObject({ code: "auctioneer_queued_upload_unfinished" });
+  });
   it("rejects first reservation without current device grant and rejects untrusted body fields", async () => {
     const { work } = await incoming(); await Grant.updateMany({ sessionId: session._id }, { $set: { revokedAt: new Date() } });
     expect((await reserve(work)).body.code).toBe("auctioneer_upload_transfer_required");
