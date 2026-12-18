@@ -7,6 +7,7 @@
 import mongoose from "mongoose";
 import AssetReport from "../models/asset.model.js";
 import ReportJob from "../models/reportJob.model.js";
+import User from "../models/user.model.js";
 import { generateValuationTable, type ValuationMethod } from "./assetValuationService.js";
 import { getCrDisclaimerLotKey } from "../utils/crDisclaimers.js";
 import {
@@ -186,6 +187,57 @@ function displayLotNumber(lot: any, index: number): string {
   return String(lot?.lot_number ?? lot?.lot_id ?? index + 1)
     .trim()
     .replace(/^(?:lot\s*#?\s*|#\s*)/i, "") || String(index + 1);
+}
+
+/*
+   A MERGED REPORT KEEPS EACH INSPECTOR'S LOTS TOGETHER (owner 2026-12-18)
+
+   "If 10 lots is done by Mr A and 20 by Mr B and 30 by Mr C, when merged
+   together it should be in the order of Mr A, Mr B and Mr C. It doesn't
+   matter which is first but it should be grouped together by each person.
+   Also, put a little label on each lot of the person that did the lot."
+
+   The merge used to sort every lot by its old number across all reports, so
+   everyone's lot 1 came first, then everyone's lot 2, and the inspectors were
+   mixed together. Now the lots of one person stay together: the primary
+   report's inspector first, then the others in the order their reports were
+   picked. Inside one person's lots the old order stands (by lot number, so
+   one person's lots 1-50 and 51-100 in two reports still read in order).
+   The visible numbers are then 1..N straight through, as before.
+
+   The inspector is the person whose account owns the source report (their
+   username, the name the Proposal Evaluators tabs show), or the report's
+   appraiser when the account has no username. A lot that already carries a
+   name from an earlier merge keeps it. The name is saved on each lot as
+   merge_inspected_by, only when two or more people's lots are merged. Only
+   the website shows it (the preview and the Proposal valuation sheet); the
+   owner chose no label in the Word, PDF and Excel files.
+*/
+const MERGE_INSPECTOR_NAME_MAX = 160;
+
+function sourceOwnerId(source: any): string {
+  return String(source?.user?._id || source?.user || "");
+}
+
+function cleanInspectorName(value: unknown): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, MERGE_INSPECTOR_NAME_MAX);
+}
+
+async function sourceInspectorNames(sources: any[]): Promise<Map<string, string>> {
+  const ownerIds = Array.from(new Set(sources.map(sourceOwnerId)))
+    .filter((id) => mongoose.isValidObjectId(id));
+  const users = ownerIds.length
+    ? await User.find({ _id: { $in: ownerIds } }).select("username").lean<any[]>()
+    : [];
+  const usernames = new Map(users.map((user) => [String(user._id), cleanInspectorName(user?.username)]));
+  const names = new Map<string, string>();
+  for (const source of sources) {
+    const name =
+      usernames.get(sourceOwnerId(source)) ||
+      cleanInspectorName(source?.appraiser || source?.preview_data?.appraiser);
+    if (name) names.set(String(source._id), name);
+  }
+  return names;
 }
 
 function firstLotImage(report: any): string | undefined {
@@ -640,10 +692,27 @@ export async function mergeAssetReports(input: {
   const mergedVideoUrls: string[] = [];
   const seenVideoUrls = new Set<string>();
   const mergedLots: any[] = [];
-  const stableLotOrder = new Map<string, { sourceOrder: number; lotOrder: number }>();
+  const stableLotOrder = new Map<string, {
+    personOrder: number; sourceOrder: number; lotOrder: number; inspector: string;
+  }>();
   const disclaimersByLot: Record<string, any> = {};
-  for (const [sourceOrder, source] of sources.entries()) {
+  const inspectorNames = await sourceInspectorNames(sources);
+  // The primary report's inspector comes first; then the others as picked.
+  const orderedSources = [primary, ...sources.filter((source) => source !== primary)];
+  const personOrder = new Map<string, number>();
+  const personKey = (source: any, inspector: string) =>
+    inspector ? `name:${inspector.toLowerCase()}` : `owner:${sourceOwnerId(source) || String(source._id)}`;
+  for (const source of orderedSources) {
+    const sourceInspector = inspectorNames.get(String(source._id)) || "";
+    for (const lot of reportLots(source)) {
+      const key = personKey(source, cleanInspectorName(lot?.merge_inspected_by) || sourceInspector);
+      if (!personOrder.has(key)) personOrder.set(key, personOrder.size);
+    }
+  }
+  for (const [sourceIndex, source] of orderedSources.entries()) {
+    const sourceOrder = sourceIndex;
     const sourceId = String(source._id);
+    const sourceInspector = inspectorNames.get(sourceId) || "";
     // Only original report manifests authorize media reads. Keep unassigned
     // clips too; copied editable preview URLs must not expand that authority.
     const sourceVideoUrls = new Set<string>(
@@ -679,26 +748,54 @@ export async function mergeAssetReports(input: {
         .filter((url: unknown): url is string => typeof url === "string" && sourceVideoUrls.has(url.trim()))
         .map((url: string) => url.trim());
       mergedLots.push(mergedLot);
-      stableLotOrder.set(mergedLot.lot_id, { sourceOrder, lotOrder: lotIndex });
+      const inspector = cleanInspectorName(sourceLot?.merge_inspected_by) || sourceInspector;
+      stableLotOrder.set(mergedLot.lot_id, {
+        personOrder: personOrder.get(personKey(source, inspector)) ?? 0,
+        sourceOrder,
+        lotOrder: lotIndex,
+        inspector,
+      });
       if (Object.prototype.hasOwnProperty.call(sourceDisclaimers, oldKey)) {
         disclaimersByLot[mergedLot.lot_id] = clonePlain(sourceDisclaimers[oldKey]);
       }
     });
   }
 
+  const noOrder = { personOrder: 0, sourceOrder: 0, lotOrder: 0, inspector: "" };
   mergedLots.sort((left, right) => {
+    const leftOrder = stableLotOrder.get(String(left.lot_id)) || noOrder;
+    const rightOrder = stableLotOrder.get(String(right.lot_id)) || noOrder;
+    // One person's lots stay together (see A MERGED REPORT KEEPS EACH
+    // INSPECTOR'S LOTS TOGETHER above); inside them, the old order.
+    const personResult = leftOrder.personOrder - rightOrder.personOrder;
+    if (personResult !== 0) return personResult;
     const result = lotNumberCollator.compare(displayLotNumber(left, 0), displayLotNumber(right, 0));
     if (result !== 0) return result;
-    const leftOrder = stableLotOrder.get(String(left.lot_id)) || { sourceOrder: 0, lotOrder: 0 };
-    const rightOrder = stableLotOrder.get(String(right.lot_id)) || { sourceOrder: 0, lotOrder: 0 };
     const sourceResult = leftOrder.sourceOrder - rightOrder.sourceOrder;
     if (sourceResult !== 0) return sourceResult;
     return leftOrder.lotOrder - rightOrder.lotOrder;
   });
+  // The website preview lists lots by mixed_group_index, and every source
+  // report numbers its groups from 1, so everyone's group 1 would still be
+  // shown together. Number the groups again in the merged order, one per
+  // source report's group.
+  const mergedGroupNumbers = new Map<string, number>();
+  for (const lot of mergedLots) {
+    const key = `${lot.merge_source_report_id}:${Number(lot?.mixed_group_index) || 0}`;
+    if (!mergedGroupNumbers.has(key)) mergedGroupNumbers.set(key, mergedGroupNumbers.size + 1);
+    lot.mixed_group_index = mergedGroupNumbers.get(key);
+  }
+  if (personOrder.size > 1) {
+    for (const lot of mergedLots) {
+      const inspector = stableLotOrder.get(String(lot.lot_id))?.inspector;
+      if (inspector) lot.merge_inspected_by = inspector;
+      else delete lot.merge_inspected_by;
+    }
+  }
 
   // Source reports can legitimately reuse lot numbers. The merged report is a
-  // new document, so assign its visible sequence only after deterministic
-  // natural sorting. Every output then reads the same persisted lot_number.
+  // new document, so assign its visible sequence only after the
+  // deterministic sort. Every output then reads the same persisted lot_number.
   const sequentialMergedLots = enforceLotsDamageAnalysisPolicy(
     assignSequentialMergedLotNumbers(mergedLots),
     primary?.preview_data?.include_damage_analysis !== false &&

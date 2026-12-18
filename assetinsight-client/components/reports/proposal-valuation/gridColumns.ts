@@ -59,7 +59,10 @@ export function columnLetter(columnNumber: number) {
  * market-check, risk and projected-cost columns are not on screen; their letters are
  * skipped, as hidden columns are in Excel. Keep both lists in step.
  */
-export function buildGridColumns(evaluators: ProposalValuationEvaluator[]): GridColumn[] {
+export function buildGridColumns(
+  evaluators: ProposalValuationEvaluator[],
+  options: { inspectorNames?: boolean } = {}
+): GridColumn[] {
   const n = evaluators.length;
   const at = (exportColumn: number) => columnLetter(exportColumn);
   const text = (
@@ -98,7 +101,9 @@ export function buildGridColumns(evaluators: ProposalValuationEvaluator[]): Grid
   });
 
   return [
-    { id: "asset_id", kind: "asset", label: "Asset ID", width: 84, letter: at(1) },
+    // A merge of several people's reports names each lot's inspector beside
+    // its Asset ID (InspectedByChip.tsx), so the column is wider then.
+    { id: "asset_id", kind: "asset", label: "Asset ID", width: options.inspectorNames ? 184 : 84, letter: at(1) },
     text("asset_category", "Asset Category", 168, 2, "Asset category"),
     text("year", "Year", 80, 3, "Year"),
     text("make", "Make", 120, 4, "Make"),

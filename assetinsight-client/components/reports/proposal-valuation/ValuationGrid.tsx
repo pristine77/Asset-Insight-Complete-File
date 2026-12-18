@@ -25,6 +25,7 @@ import {
   type GridColumn,
 } from "./gridColumns";
 import { assetLabel, validPictureUrls } from "./rowDisplay";
+import { InspectedByChip } from "../InspectedByChip";
 import type { ProposalValuationEvaluator, ProposalValuationRow } from "./types";
 
 type RowFieldChange = (
@@ -101,6 +102,7 @@ const GridRow = memo(function GridRow({
   editingDraft,
   onCellInput,
   onOpenGallery,
+  inspectorStarts = false,
 }: {
   row: ProposalValuationRow;
   rowIndex: number;
@@ -117,6 +119,8 @@ const GridRow = memo(function GridRow({
   editingDraft: string;
   onCellInput: (rowIndex: number, columnIndex: number, value: string) => void;
   onOpenGallery: Props["onOpenGallery"];
+  /** The first row of another inspector's lots: a line above it. */
+  inspectorStarts?: boolean;
 }) {
   const label = assetLabel(row);
   const rowSelected = selectedFrom >= 0;
@@ -180,6 +184,13 @@ const GridRow = memo(function GridRow({
           ) : (
             <span className="block truncate px-2 text-xs text-[var(--app-text-muted)]">{text}</span>
           );
+        } else if (column.kind === "asset" && row.inspected_by) {
+          content = (
+            <span className="flex h-full min-w-0 items-center gap-1.5 px-2">
+              <span className="shrink-0 text-xs font-bold text-[var(--app-text-strong)]">{text}</span>
+              <InspectedByChip name={row.inspected_by} className="!py-0" />
+            </span>
+          );
         } else {
           content = (
             <span
@@ -211,7 +222,11 @@ const GridRow = memo(function GridRow({
             className={`h-7 overflow-hidden border-b border-r border-[var(--app-border)] p-0 align-middle outline-none ${background} ${
               frozen ? "sticky z-[2]" : ""
             } ${columnIndex === FROZEN_COLUMNS - 1 ? "border-r-2 border-r-[var(--app-border-strong)]" : ""} ${
-              active ? "shadow-[inset_0_0_0_2px_var(--app-success)]" : ""
+              active
+                ? "shadow-[inset_0_0_0_2px_var(--app-success)]"
+                : inspectorStarts
+                  ? "shadow-[inset_0_2px_0_var(--app-accent)]"
+                  : ""
             }`}
           >
             {content}
@@ -384,7 +399,11 @@ export default function ValuationGrid({
   onOpenGallery,
   onStatusChange,
 }: Props) {
-  const columns = useMemo(() => buildGridColumns(evaluators), [evaluators]);
+  const showInspectors = useMemo(() => rows.some((row) => Boolean(row.inspected_by)), [rows]);
+  const columns = useMemo(
+    () => buildGridColumns(evaluators, { inspectorNames: showInspectors }),
+    [evaluators, showInspectors]
+  );
   const columnIndex = useMemo(() => new Map(columns.map((column, index) => [column.id, index])), [columns]);
   const frozenLeft = useMemo(() => {
     const offsets: number[] = [];
@@ -1300,6 +1319,11 @@ export default function ValuationGrid({
                   editingDraft={editingHere >= 0 && editing ? editing.draft : ""}
                   onCellInput={onCellInput}
                   onOpenGallery={onOpenGallery}
+                  inspectorStarts={
+                    rowIndex > 0 &&
+                    Boolean(row.inspected_by) &&
+                    displayRows[rowIndex - 1]?.inspected_by !== row.inspected_by
+                  }
                 />
               );
             })}

@@ -6,6 +6,7 @@
  * newly added source lots are appended and deleted source lots are removed.
  */
 import type { IAssetReport } from "../models/asset.model.js";
+import { lotInspectedBy } from "../utils/lotInspectedBy.js";
 import {
   collectAuctioneerSpecRecord,
   resolveAuctioneerSerialOverride,
@@ -86,6 +87,12 @@ export type AssetAdminScheduleRow = {
   video_cost: number | null;
   lotting_fee: number | null;
   advertising: number | null;
+  /**
+   * Who inspected the lot, on a merge of two or more people's reports
+   * (lotInspectedBy.ts). Shown as a small label beside the Asset ID; it comes
+   * from the report's lots, never from an edited sheet.
+   */
+  inspected_by?: string;
 };
 
 export type AssetAdminScheduleSheet = {
@@ -434,6 +441,7 @@ function buildDefaultRow(lot: any, index: number, evaluatorColumns: AssetAdminSc
     video_cost: null,
     lotting_fee: null,
     advertising: null,
+    ...(lotInspectedBy(lot) ? { inspected_by: lotInspectedBy(lot) } : {}),
   };
 }
 
@@ -536,6 +544,9 @@ export function calculateAssetAdminScheduleSheet(input: any, fallbackReport?: Pi
     const fallbackRow = sourceLotsOwnRows
       ? defaultSheet.rows[index]
       : defaultRowMap.get(safeString(row?.lot_id)) || defaultSheet.rows[index];
+    const inspectedBy = fallbackReport
+      ? fallbackRow?.inspected_by || ""
+      : lotInspectedBy({ merge_inspected_by: row?.inspected_by });
     const normalizedEvaluatorValues = Object.fromEntries(
       evaluator_columns.map((column) => [
         column.id,
@@ -608,6 +619,9 @@ export function calculateAssetAdminScheduleSheet(input: any, fallbackReport?: Pi
       video_cost: toNumberOrNull(row?.video_cost),
       lotting_fee,
       advertising,
+      // The report's lots decide the inspector; without them (a sheet the
+      // server already calculated) the row keeps the name it carries.
+      ...(inspectedBy ? { inspected_by: inspectedBy } : {}),
     };
   });
 

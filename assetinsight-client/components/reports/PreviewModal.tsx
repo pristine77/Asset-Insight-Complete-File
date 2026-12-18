@@ -68,6 +68,7 @@ import {
 } from "@/lib/assetConditionSelections";
 
 import PreviewCurrencyDisplay from "./PreviewCurrencyDisplay";
+import { InspectedByChip, inspectorRunRange, inspectorRuns, lotInspectedBy } from "./InspectedByChip";
 import {
   PREVIEW_FIELD_INPUT as FIELD_INPUT,
   PREVIEW_FIELD_LABEL as FIELD_LABEL,
@@ -1080,6 +1081,18 @@ export default function PreviewModal({
         return { gid, subMode: inferredMode, items };
       });
   }, [firstVisibleLotIndex, lastVisibleLotIndex, lotsArray]);
+
+  // A merge of several people's reports keeps each person's lots together and
+  // names them (InspectedByChip.tsx); a heading starts each person's lots.
+  const lotInspectorRuns = React.useMemo(
+    () => inspectorRuns(lotsArray, (lot, index) => String(getLotDisplayNumber(lot, index))),
+    [lotsArray]
+  );
+  // The heading goes on a person's first lot, and again at the top of a page.
+  const inspectorRunStartingAt = (idx: number) => {
+    const run = lotInspectorRuns[idx];
+    return run && (run.start === idx || idx === firstVisibleLotIndex) ? run : undefined;
+  };
 
   const sharedSelectedConditionValues = React.useMemo(
     () => Object.fromEntries(
@@ -2130,6 +2143,7 @@ export default function PreviewModal({
                       <div className="space-y-3">
                         {group.items.map(({ lot, idx }) => {
                           const lotLabel = getLotDisplayNumber(lot, idx);
+                          const inspectorRun = inspectorRunStartingAt(idx);
                           const valuationLines = buildLotValuationLines(
                             lot.estimated_value,
                             previewData?.valuation_methods,
@@ -2137,8 +2151,14 @@ export default function PreviewModal({
                             previewData?.include_valuation_table === true
                           );
                           return (
+                          <React.Fragment key={idx}>
+                          {inspectorRun ? (
+                            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs font-semibold text-[var(--app-text-muted)]">
+                              <InspectedByChip name={inspectorRun.name} />
+                              <span>{inspectorRunRange(inspectorRun)}</span>
+                            </div>
+                          ) : null}
                           <div
-                            key={idx}
                             className={`rounded-[1.25rem] border bg-[var(--app-panel-soft)] p-3 shadow-sm transition-colors ${
                               validSelectedLotIndexes.has(idx)
                                 ? "border-[var(--app-accent)]"
@@ -2146,9 +2166,10 @@ export default function PreviewModal({
                             }`}
                           >
                             <div className="flex items-center justify-between mb-2">
-                              <div className="flex items-center gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
                                 {renderLotSelectionCheckbox(lot, idx, "mobile")}
                                 <div className="text-sm font-semibold text-[var(--app-text)]">Lot {getLotDisplayNumber(lot, idx)}</div>
+                                <InspectedByChip name={lotInspectedBy(lot)} />
                               </div>
                               <div className="flex items-center gap-2">
                                 <button
@@ -2339,6 +2360,7 @@ export default function PreviewModal({
                               </div>
                             </div>
                           </div>
+                          </React.Fragment>
                           );
                         })}
                       </div>
@@ -2367,6 +2389,7 @@ export default function PreviewModal({
                         </thead>
                         <tbody>
                           {group.items.map(({ lot, idx }, i) => {
+                            const inspectorRun = inspectorRunStartingAt(idx);
                             const lotImages = getLotPhotoEntries(lot);
                             const lotLabel = getLotDisplayNumber(lot, idx);
                             const valuationLines = buildLotValuationLines(
@@ -2385,6 +2408,16 @@ export default function PreviewModal({
                             };
                             return (
                             <React.Fragment key={idx}>
+                            {inspectorRun ? (
+                              <tr className="bg-[var(--app-panel-alt)]">
+                                <td colSpan={7} className="px-2 py-1.5 text-xs font-semibold text-[var(--app-text-muted)]">
+                                  <span className="inline-flex items-center gap-2">
+                                    <InspectedByChip name={inspectorRun.name} />
+                                    <span>{inspectorRunRange(inspectorRun)}</span>
+                                  </span>
+                                </td>
+                              </tr>
+                            ) : null}
                             <tr
                               className={
                                 validSelectedLotIndexes.has(idx)
@@ -2411,6 +2444,11 @@ export default function PreviewModal({
                                   placeholder={String(idx + 1)}
                                 />
                                 <div className="mt-1">{renderFieldEditorButton(idx, "lot_number", "desktop")}</div>
+                                {lotInspectedBy(lot) ? (
+                                  <div className="mt-1 min-w-0">
+                                    <InspectedByChip name={lotInspectedBy(lot)} />
+                                  </div>
+                                ) : null}
                               </td>
                               <td className="px-2 py-2 align-top">
                                 <input

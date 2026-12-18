@@ -110,6 +110,8 @@ export interface IAssetLot {
   merge_source_report_id?: string;
   merge_source_lot_id?: string;
   merge_source_lot_number?: string;
+  /** Who inspected this lot, on a merge of two or more people's reports. */
+  merge_inspected_by?: string;
 }
 
 export interface IAssetMergeConflict {
@@ -406,6 +408,7 @@ const AssetLotSchema: Schema<IAssetLot> = new Schema(
     merge_source_report_id: { type: String },
     merge_source_lot_id: { type: String },
     merge_source_lot_number: { type: String },
+    merge_inspected_by: { type: String },
   },
   { _id: false }
 );

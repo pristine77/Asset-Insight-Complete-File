@@ -68,6 +68,8 @@ export type ProposalValuationRow = {
   video_cost: number | null;
   lotting_fee: number | null;
   advertising: number | null;
+  /** Who inspected the lot, on a merge of several people's reports (InspectedByChip.tsx). */
+  inspected_by?: string;
 };
 
 export type ProposalValuationFileSummary = {

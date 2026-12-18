@@ -290,6 +290,30 @@ describe("ValuationGrid", () => {
     expect(latestStatus.lots).toBe("3 lots");
   });
 
+  it("names who inspected each lot of a merge and marks where each person's lots start", () => {
+    const rows = rowsFixture();
+    render(<Harness initial={[
+      { ...rows[0], inspected_by: "Chad Guay" },
+      { ...rows[1], inspected_by: "Chad Guay" },
+      { ...rows[2], inspected_by: "Jay Francis" },
+    ]} />);
+    expect(screen.getAllByLabelText("Inspected by Chad Guay")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Inspected by Jay Francis")).toHaveLength(1);
+    const assetCell = (id: string) =>
+      Array.from(grid().querySelectorAll("tbody tr")).find((row) => row.children[1]?.textContent?.startsWith(id))!
+        .children[1] as HTMLElement;
+    expect(assetCell("20").style.width).toBe("184px");
+    expect(assetCell("21").className).not.toContain("inset_0_2px_0");
+    expect(assetCell("22").className).toContain("shadow-[inset_0_2px_0_var(--app-accent)]");
+  });
+
+  it("keeps the narrow Asset ID column when no lot names an inspector", () => {
+    render(<Harness initial={rowsFixture()} />);
+    expect(screen.queryByLabelText(/^Inspected by /)).not.toBeInTheDocument();
+    const firstAsset = grid().querySelector("tbody tr")!.children[1] as HTMLElement;
+    expect(firstAsset.style.width).toBe("84px");
+  });
+
   it("totals every lot in the footer under its own column", () => {
     render(<Harness initial={rowsFixture()} />);
     const footer = screen.getByRole("rowgroup", { name: "All-lot valuation totals" });
