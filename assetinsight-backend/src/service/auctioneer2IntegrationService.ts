@@ -716,6 +716,23 @@ function describeAssignedLots(lots: readonly IAuctioneerSourceLot[]): string {
   }));
 }
 
+/*
+   THE ASSIGNED ITEM COMES FIRST (owner 2026-12-18, contract 826154). A lot
+   assigned on its own (one Incoming row per lot) is described by its item:
+   lot number, year, make, model and serial. Before, that showed only when
+   the contract's description was blank or "See Schedule A"; with the
+   office's own description ("Wholesale vehicles") all four rows read the
+   same and only "Schedule A" told them apart. The office's description
+   still follows the item when it adds anything.
+       "Lot 1389 – 2014 Chevrolet Trax (S/N 3GNCJSSB0EL177458) · Wholesale vehicles"
+*/
+function withAssignedItem(item: string, contractDescription: unknown): string {
+  const own = typeof contractDescription === "string" ? contractDescription.trim() : "";
+  if (!item) return own;
+  if (!own || isScheduleAReference(own) || item.toLowerCase().includes(own.toLowerCase())) return item;
+  return `${item} · ${own}`;
+}
+
 /** A task can describe its assigned lot without granting access to the rest of the contract. */
 function assignedLotDescription(tasks: readonly NormalizedTask[], contractId: string): string {
   const lots = tasks.flatMap((task) => {
@@ -2174,10 +2191,13 @@ async function buildAuctioneerIncoming(
         : "";
       const publicContract = ownedWorkItem?.contract || contract;
       const publicKind = ownedWorkItem?.kind || kind;
-      const description = options.describeScheduleA !== false && cycleSource === "task" &&
-        (!publicContract.description || isScheduleAReference(publicContract.description))
-        ? savedAssignedLotDescription(ownedWorkItem, contractTasks[0]?.lotId) ||
-          assignedLotDescription(contractTasks, contract.id) || publicContract.description
+      // THE ASSIGNED ITEM COMES FIRST (withAssignedItem).
+      const description = options.describeScheduleA !== false && cycleSource === "task"
+        ? withAssignedItem(
+          savedAssignedLotDescription(ownedWorkItem, contractTasks[0]?.lotId) ||
+            assignedLotDescription(contractTasks, contract.id),
+          publicContract.description
+        )
         : publicContract.description;
       const frozenLotCount = ownedWorkItem
         ? ownedWorkItem.snapshot?.lots?.length ||
@@ -2250,9 +2270,8 @@ async function buildAuctioneerIncoming(
     .map((workItem: any) => {
       const claimedBy = publicClaimedBy(workItem.claimedBy);
       const contract = workItem.contract;
-      const description = options.describeScheduleA !== false &&
-        (!contract.description || isScheduleAReference(contract.description))
-        ? savedAssignedLotDescription(workItem) || contract.description
+      const description = options.describeScheduleA !== false
+        ? withAssignedItem(savedAssignedLotDescription(workItem), contract.description)
         : contract.description;
       const assignmentUserId = workItem.assignmentUserId
         ? String(workItem.assignmentUserId)

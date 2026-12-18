@@ -161,14 +161,15 @@ describe("Auctioneer contract contact names", () => {
     upstream.listIncomingTasks.mockResolvedValue([context === "contract" ? { ...task, contract: block } : { ...task, lot: { ...task.lot, contract: block } }]);
     upstream.getLot.mockResolvedValue({ rowGuid: "lot-1", contractId: "contract-1" });
     const [incoming] = await integration.listAuctioneerIncoming(true, owner);
+    // The assigned lot comes first, then the office's description (owner 2026-12-18).
     expect(incoming).toMatchObject({ customerName: "Task Customer", consignorName: "Task Customer", salespersonName: "Task Salesperson",
-      description: "Farm equipment", eventTitle: "Spring sale", eventDate: "2026-09-30", location: "Regina, SK" });
+      description: "Excavator 1 · Farm equipment", eventTitle: "Spring sale", eventDate: "2026-09-30", location: "Regina, SK" });
     const claim = await integration.claimAuctioneerIncoming(incoming.cycleKey, owner, "lotListing");
     const saved = await AuctioneerWorkItem.findById(claim.workItemId).lean();
     upstream.listIncomingTasks.mockResolvedValue([{ ...task, contract: { ...block,
       description: "Changed live description", customerName: "Changed live customer" } }]);
     expect((await integration.listAuctioneerIncoming(true, owner))[0])
-      .toMatchObject({ customerName: "Task Customer", description: "Farm equipment" });
+      .toMatchObject({ customerName: "Task Customer", description: "Excavator 1 · Farm equipment" });
     expect((await integration.getAuctioneerWorkItemSetup(claim.workItemId, owner)).contract)
       .toMatchObject({ customerName: "Task Customer", description: "Farm equipment", eventTitle: "Spring sale", location: "Regina, SK" });
     expect(await AuctioneerWorkItem.findById(claim.workItemId).lean()).toEqual(saved);
@@ -1793,6 +1794,43 @@ describe("Incoming 'See Schedule A' descriptions (owner 2026-12-03)", () => {
     const [saved] = await integration.listAuctioneerIncoming(true, owner);
     expect(saved).toMatchObject({ workItemId: claim.workItemId, description: "Lot 0563 – 2017 Case 580 – Loader" });
     expect((await AuctioneerWorkItem.findById(claim.workItemId).lean())?.contract.description).toBe("See Schedule A");
+  });
+
+  it.each(["task feed only", "contract feed too"])("names each lot assigned on its own row before the office's description (%s; owner 2026-12-18, contract 826154)", async (feed) => {
+    const owner = String((await createUser(`assigned-lot-ymm-${feed.length}`))._id);
+    const contract = { ...proposalContract(owner, "825291"), status: "OpToDo", description: "Wholesale vehicles" };
+    const block = { id: contract.id, eventId: contract.eventId, description: "Wholesale vehicles" };
+    const first = assignedTask(owner, "1", contract.id);
+    const second = assignedTask(owner, "2", contract.id);
+    const trax = { ...first.lot, eventId: contract.eventId, lotNumber: "1389", year: 2014, make: "Chevrolet", model: "Trax",
+      serialNumber: "3GNCJSSB0EL177458", description: undefined };
+    // A lot whose own description repeats the contract's says it once.
+    const civic = { ...second.lot, eventId: contract.eventId, lotNumber: "1390", year: 2005, make: "Honda", model: "Civic",
+      serialNumber: "2HGES163X5H039335", description: "Wholesale vehicles" };
+    upstream.listIncomingContracts.mockResolvedValue(feed === "contract feed too" ? [contract] : []);
+    upstream.listIncomingTasks.mockResolvedValue([
+      { ...first, contract: block, lot: trax },
+      { ...second, contract: block, lot: civic },
+    ]);
+    upstream.getLot.mockImplementation(async (lotId: string) => ({ ...(lotId === trax.id ? trax : civic), rowGuid: lotId }));
+
+    const incoming = await integration.listAuctioneerIncoming(true, owner);
+    expect(incoming.map((row) => row.description).sort()).toEqual([
+      "Lot 1389 – 2014 Chevrolet Trax (S/N 3GNCJSSB0EL177458) · Wholesale vehicles",
+      "Lot 1390 – 2005 Honda Civic – Wholesale vehicles (S/N 2HGES163X5H039335)",
+    ]);
+    expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
+
+    const traxRow = incoming.find((row) => row.description?.startsWith("Lot 1389"))!;
+    const claim = await integration.claimAuctioneerIncoming(traxRow.cycleKey, owner, "asset");
+    const claimed = (await integration.listAuctioneerIncoming(false, owner)).find((row) => row.workItemId === claim.workItemId);
+    expect(claimed?.description).toBe("Lot 1389 – 2014 Chevrolet Trax (S/N 3GNCJSSB0EL177458) · Wholesale vehicles");
+    // The report form starts from the same item.
+    const setup = await integration.getAuctioneerWorkItemSetup(claim.workItemId, owner);
+    expect(setup.lots).toEqual([expect.objectContaining({
+      lotNumber: "1389", year: 2014, make: "Chevrolet", model: "Trax", serialNumber: "3GNCJSSB0EL177458",
+    })]);
+    expect((await AuctioneerWorkItem.findById(claim.workItemId).lean())?.contract.description).toBe("Wholesale vehicles");
   });
 
   it("ignores the description of an embedded lot belonging to a different task", async () => {
