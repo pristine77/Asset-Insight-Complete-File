@@ -969,4 +969,122 @@ describe("Auctioneer 2.0 client", () => {
       expect(await getLot("lot-1")).not.toHaveProperty("awaitingAssetInsightReinspection");
     });
   });
+
+  /*
+     Owner 2026-12-17, contract 826258 ("make real reason show everywhere
+     when there is error"): Auctioneer 2.0 answers every refusal in one
+     envelope, { success: false, code: "conflict", message, error: message },
+     with its route code swapped for a lower-case one (its server/externalApi.ts
+     requestLogger and externalApiContract.ts normalizeExternalError). These
+     bodies are that real shape; the older tests above send the route code.
+  */
+  describe("Auctioneer 2.0's real reason (826258, 2026-12-17)", () => {
+    const envelope = (status: number, message: string) => {
+      const code = status === 409 ? "conflict" : status === 404 ? "not_found" : status === 401 ? "unauthorized"
+        : status === 503 ? "service_unavailable" : status >= 500 ? "internal_error"
+        : /photo|image|base64|checksum/i.test(message) ? "invalid_photo_payload" : "invalid_request";
+      return new Response(JSON.stringify({ success: false, code, message, error: message }), { status });
+    };
+
+    it("explains Erik Parker's lot 12 as a lot-number clash, not status 409", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(409, "Lot number 12 is already assigned within this event.")));
+      const error = await completeConditionReport("row-guid", { lotNumber: "12" }).catch(value => value);
+      expect(error).toMatchObject({ statusCode: 409, upstreamStatus: 409, code: "LOT_NUMBER_CONFLICT", ambiguousWrite: false });
+      expect(error.message).toContain("Lot number 12 is already assigned within this event.");
+      expect(error.message).not.toContain("status 409");
+    });
+
+    it.each([
+      ["Contract 826258 has been marked completed and cannot accept new lots.", "CONTRACT_ALREADY_COMPLETED", "already been completed"],
+      ["This contract has already been marked completed and cannot accept more review items", "CONTRACT_ALREADY_COMPLETED", "already been completed"],
+      ["Contract 826301 is an Appraisal and takes no lots.", "SALVAGE_APPRAISAL_NO_LOTS", "takes no lots"],
+      ["This Proposal already has an approved Schedule A and cannot accept more items", "PROPOSAL_SCHEDULE_A_APPROVED", "Schedule A has already been approved"],
+      ["Contract 826258 has a Schedule A. Choose which Schedule A item this lot belongs to.", "SCHEDULE_A_ITEM_REQUIRED", "which Schedule A item"],
+      ['Schedule A item "2019 Ford Police Interceptor" on contract 826258 is not ticked "Several lots" in Auctioneer 2.0, so it takes no extra lots. Ask the office to tick it, or choose another item.', "SCHEDULE_A_ITEM_NOT_SEVERAL_LOTS", "not marked Several lots"],
+      ["This contract has more than one Asset Insight user still working. Send completedByUserId to finish your own work.", "AMBIGUOUS_COMPLETION_USER", "whose part"],
+    ])("explains Auctioneer's 409 \"%s\"", async (sentence, code, words) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(409, sentence)));
+      const error = await submitLot({ contractId: "c-1", contractLotRef: "ref-1" }).catch(value => value);
+      expect(error).toMatchObject({ statusCode: 409, upstreamStatus: 409, code });
+      expect(error.message).toContain(words);
+      expect(error.message).not.toMatch(/status 409|Police Interceptor/);
+    });
+
+    it.each([
+      ["The sale event is closed or cancelled, so this contract can no longer be re-opened.", "EVENT_CLOSED"],
+      ["The sale's lots have started closing, so this contract can no longer be re-opened.", "LOTS_CLOSING_STARTED"],
+      ["Staff have already reviewed this Proposal, so it can no longer be re-opened from Asset Insight.", "PROPOSAL_REVIEWED"],
+      ["This user was taken off the contract in Auctioneer 2.0; it has to be assigned to them again there.", "REVOKED"],
+      ["This user was never assigned this contract.", "NO_GRANT"],
+      ["This contract has more than one Asset Insight user. Send userId to re-open your own part.", "AMBIGUOUS_REOPEN_USER"],
+    ])("keeps a refused Re-Open's reason: %s", async (sentence, code) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(409, sentence)));
+      const error = await reopenContractForUser("contract", { userId: "owner", reopenedBy: "Appraiser" }).catch(e => e);
+      expect(error).toMatchObject({ statusCode: 409, upstreamStatus: 409, code });
+      expect(error.message).not.toMatch(/could not confirm this request|status 409/);
+    });
+
+    it("explains a closed event and a refused photo inside the invalid_request envelope", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(400, 'Event "Jan 14th 2027" is closed.')));
+      const closed = await submitLot({ contractId: "c-1" }).catch(value => value);
+      expect(closed).toMatchObject({ code: "EVENT_CLOSED", upstreamStatus: 400 });
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(400, "Photo exceeds the 20 MB maximum")));
+      const photo = { buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0]), filename: "lot-001-photo-001.jpg", contentType: "image/jpeg", order: 0 };
+      const refused = await uploadLotPhotos("lot-guid", [photo]).catch(value => value);
+      expect(refused).toMatchObject({ code: "AUCTIONEER_PHOTO_REJECTED", upstreamStatus: 400 });
+      expect(refused.message).toContain("Photo exceeds the 20 MB maximum");
+    });
+
+    it.each([
+      [409, "Lot 1515 is already linked to another Asset Insight report.", 502, "auctioneer2_upstream_error"],
+      [400, "lotNumber must be 40 characters or fewer", 502, "auctioneer2_upstream_error"],
+      [404, "Contract not found", 502, "auctioneer2_upstream_error"],
+      [500, "The request could not be completed.", 502, "auctioneer2_upstream_error"],
+      [503, "Database unavailable", 503, "auctioneer2_upstream_error"],
+      [401, "Invalid API key", 502, "auctioneer2_auth_failed"],
+    ])("shows Auctioneer's own words for an unexplained %s", async (status, sentence, statusCode, code) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(status, sentence)));
+      const error = await submitLot({ contractId: "c-1" }).catch(value => value);
+      expect(error).toMatchObject({ statusCode, code, upstreamStatus: status, ambiguousWrite: false, upstreamReason: sentence });
+      expect(error.message).toBe(`Auctioneer 2.0 rejected the request with status ${status}: ${/[.!?]$/.test(sentence) ? sentence : `${sentence}.`}`);
+    });
+
+    it("shows a plain-text reason too", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Too many photos for this lot", { status: 409 })));
+      const error = await submitLot({ contractId: "c-1" }).catch(value => value);
+      expect(error.message).toBe("Auctioneer 2.0 rejected the request with status 409: Too many photos for this lot.");
+    });
+
+    it.each([
+      "Lot 12 failed: test-secret",
+      "See https://auctioneer.example/admin for details",
+      "Upstream 10.0.0.12 refused",
+      "Cannot reach localhost:5432",
+      "duplicate key value violates unique constraint \"lots_number_key\"",
+      "SELECT id FROM lots WHERE event_id = 4 failed",
+      "TypeError: Cannot read properties of undefined (reading 'id')",
+      "at submitLot (/app/server/externalApi.ts:2746:9)",
+      "<html><body>502 Bad Gateway</body></html>",
+      "x-api-key: something",
+      "External API request failed.",
+      "OTHER_CONFLICT",
+      "x".repeat(301),
+    ])("keeps a private or empty reason out of the message: %s", async sentence => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(409, sentence)));
+      const error = await submitLot({ contractId: "c-1" }).catch(value => value);
+      expect(error.message).toBe("Auctioneer 2.0 rejected the request with status 409.");
+      expect(error.upstreamReason).toBeUndefined();
+    });
+
+    it("passes a plain Re-Open refusal through with its reason, and adds the reason to an unclear one", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(404, "Contract not found")));
+      const refused = await reopenContractForUser("contract", { userId: "owner", reopenedBy: "Appraiser" }).catch(e => e);
+      expect(refused).toMatchObject({ upstreamStatus: 404, code: "auctioneer2_upstream_error" });
+      expect(refused.message).toBe("Auctioneer 2.0 rejected the request with status 404: Contract not found.");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope(500, "The request could not be completed.")));
+      const unclear = await reopenContractForUser("contract", { userId: "owner", reopenedBy: "Appraiser" }).catch(e => e);
+      expect(unclear).toMatchObject({ upstreamStatus: 500, code: "auctioneer2_upstream_error" });
+      expect(unclear.message).toBe('Auctioneer could not confirm this request. Refresh Incoming and check the same contract before trying again. Auctioneer 2.0 said: "The request could not be completed."');
+    });
+  });
 });

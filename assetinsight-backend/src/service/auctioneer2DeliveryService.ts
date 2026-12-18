@@ -55,9 +55,11 @@ import {
 import { collectApprovedPhotoUrls, loadAuctioneerPhoto, trustedPhotoSource } from "./auctioneer2PhotoService.js";
 import { createLotPhotoResolver, firstReportImageManifest } from "../utils/lotPhotoOrder.js";
 import {
+  AUCTIONEER_CONTRACT_WAIT_DELAYS_MS,
   AUCTIONEER_DELIVERY_RETRY_DELAYS_MS,
   AuctioneerDeliveryError,
   AuctioneerDeliveryRetryLater,
+  auctioneerContractBusy,
   auctioneerWasUnavailable,
   deliveryErrorDiagnostic,
 } from "./auctioneer2DeliveryError.js";
@@ -1222,7 +1224,7 @@ async function closeContractAfterDelivery(
   await withAuctioneerContractOperation(workItem.contract.id, assignedUserId, async (lease) => {
     await assertAuctioneerContractCaptureRevision(workItem.contract.id, assignedUserId, workItem.contractAccessRevision);
     await assertNoQueuedContinuationUpload(workItem.contract.id, assignedUserId);
-    const outstanding = await AuctioneerWorkItem.exists({
+    const outstanding: any = await AuctioneerWorkItem.findOne({
       _id: { $ne: workItem._id }, "contract.id": workItem.contract.id,
       claimedBy: workItem.claimedBy,
       ...(workItem.contractAccessRevision !== undefined ? { contractAccessRevision: workItem.contractAccessRevision } : {}),
@@ -1236,10 +1238,29 @@ async function closeContractAfterDelivery(
         { "delivery.lots.0": { $exists: false } },
         { "delivery.lots": { $elemMatch: { status: { $ne: "sent" } } } },
       ],
-    });
-    if (outstanding) throw new AuctioneerDeliveryError(
-      "Every lot in this delivery was sent, but another delivery for this contract is unfinished. Finish or retry that delivery before closing your part."
-    );
+    }).select("delivery.status delivery.manifest.previewData.lots.lot_number snapshot.lots.lotNumber").lean();
+    if (outstanding) {
+      // Named by its lot numbers (the report's, else Auctioneer's), so the user can tell which send it is.
+      const numbers = (lots: unknown, field: string) => (Array.isArray(lots) ? lots : [])
+        .map((lot: any) => clean(lot?.[field])).filter(Boolean)
+        .filter((value, index, all) => all.indexOf(value) === index);
+      const reportNumbers = numbers(outstanding.delivery?.manifest?.previewData?.lots, "lot_number");
+      const lotNumbers = reportNumbers.length ? reportNumbers : numbers(outstanding.snapshot?.lots, "lotNumber");
+      const which = lotNumbers.length
+        ? ` (lot${lotNumbers.length === 1 ? "" : "s"} ${lotNumbers.slice(0, 3).join(", ")}${lotNumbers.length > 3 ? "…" : ""})`
+        : "";
+      // Still sending: wait for it and close afterwards (A SEND WAITS FOR THE
+      // OTHER SEND ON ITS CONTRACT, auctioneer2DeliveryError.ts).
+      if (["queued", "sending"].includes(clean(outstanding.delivery?.status))) {
+        throw new AuctioneerDeliveryError(
+          `Every lot in this delivery was sent. Your other delivery for this contract${which} is still sending, so this one waits and closes your part once it finishes.`,
+          { waitForContract: true }
+        );
+      }
+      throw new AuctioneerDeliveryError(
+        `Every lot in this delivery was sent, but your other delivery for this contract${which} failed or needs attention. Retry that delivery first, then retry this one to close your part.`
+      );
+    }
     await lease.assertOwned();
     await beginAuctioneerContractClose(workItem.contract.id, assignedUserId);
     let outcome: Awaited<ReturnType<typeof closeContractPartForUser>>;
@@ -1640,15 +1661,30 @@ export async function runAuctioneerDeliveryJob(
       message: safeDeliveryError(error),
       ...deliveryErrorDiagnostic(error),
     });
-    const message = safeDeliveryError(error);
+    let message = safeDeliveryError(error);
     const needsReconciliation =
       clean((workItem.delivery as any).status) === "needs_reconciliation";
+    const canWait = Boolean(run) && !needsReconciliation && !isDeliverySaveConflict(error);
+    // Another send or close of this contract is still running: wait for it and
+    // close afterwards (A SEND WAITS FOR THE OTHER SEND ON ITS CONTRACT,
+    // auctioneer2DeliveryError.ts).
+    const contractBusy = auctioneerContractBusy(error);
     // Auctioneer 2.0 slow, busy or unreachable: wait and resume from the saved
     // checkpoints (A SEND TRIES AGAIN BY ITSELF, auctioneer2DeliveryError.ts).
-    const retryDelay =
-      run && !needsReconciliation && !isDeliverySaveConflict(error) && auctioneerWasUnavailable(error)
-        ? AUCTIONEER_DELIVERY_RETRY_DELAYS_MS[run.attempt - 1]
-        : undefined;
+    const retryDelay = !canWait
+      ? undefined
+      : contractBusy
+        ? AUCTIONEER_CONTRACT_WAIT_DELAYS_MS[run!.attempt - 1]
+        : auctioneerWasUnavailable(error)
+          ? AUCTIONEER_DELIVERY_RETRY_DELAYS_MS[run!.attempt - 1]
+          : undefined;
+    if (contractBusy) {
+      message = retryDelay === undefined
+        ? "Every lot in this delivery was sent, but your other delivery for this contract has still not finished. Retry this delivery once it has, to close your part."
+        : error instanceof AuctioneerDeliveryError
+          ? message
+          : "Every lot in this delivery was sent. Another delivery or close for this contract is in progress, so this one waits and closes your part once it finishes.";
+    }
     if (retryDelay !== undefined) {
       const retryAt = new Date(Date.now() + retryDelay);
       if (activeCheckpoint && activeCheckpoint.status !== "sent") {
@@ -1666,7 +1702,7 @@ export async function runAuctioneerDeliveryJob(
         }
       );
       if (waiting) {
-        console.warn("[Auctioneer2Delivery] Auctioneer unavailable; the send tries again", {
+        console.warn(contractBusy ? "[Auctioneer2Delivery] contract busy; the send waits" : "[Auctioneer2Delivery] Auctioneer unavailable; the send tries again", {
           workItemId: String(workItem._id),
           contractNo: clean(workItem.contract?.contractNo),
           attempt: run!.attempt,

@@ -854,6 +854,42 @@ describe("Auctioneer CR lot numbers", () => {
     expect((await AuctioneerWorkItem.findById(workItem._id))?.delivery.status).toBe("sent");
   });
 
+  // Deep check 2026-12-17 (826258 lot tag 12 and 32 other failed sends): a
+  // Retry kept sending the refused number after the user had corrected it.
+  it("sends the number corrected in the report when Retry follows a lot-number refusal", async () => {
+    const { workItem, report } = await queued("asset", "12");
+    upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError(
+      "LOT_NUMBER_CONFLICT: Lot number 12 is already assigned within this event. Change this lot's number in the report (or the other lot's number in Auctioneer), then retry sending.",
+      { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: 409 }
+    ));
+    await expect(runAuctioneerDeliveryJob(String(workItem._id))).rejects.toThrow("Lot number 12 is already assigned");
+    // The user puts Auctioneer's own number back in the report, then taps Retry.
+    await AssetReport.updateOne({ _id: report._id }, { $set: { "preview_data.lots.0.lot_number": "1515", "preview_data.lots.0.title": "Edited title" } });
+    await queueAuctioneerDelivery(String(workItem._id), String(report.user), { destination: "LottingBoard", completeContract: false });
+    upstream.getLot.mockImplementation(async () => upstream.completeConditionReport.mock.calls.length >= 2
+      ? { id: "upstream-lot", status: "Lotting", lotNumber: "1515", conditionReportDone: true, photos: [] }
+      : { id: "upstream-lot", status: "OpToDo", conditionReportDone: false, photos: [] });
+    await runAuctioneerDeliveryJob(String(workItem._id));
+
+    expect(upstream.completeConditionReport.mock.calls[0][1]).toMatchObject({ lotNumber: "12" });
+    expect(upstream.completeConditionReport.mock.calls[1][1]).toMatchObject({ lotNumber: "1515" });
+    expect(upstream.patchLot).toHaveBeenCalledTimes(1);
+    const saved: any = await AuctioneerWorkItem.findById(workItem._id).lean();
+    expect(saved?.delivery.status).toBe("sent");
+    // Only the number follows the report; the rest of the frozen copy stays as sent.
+    expect(saved.delivery.manifest.previewData.lots[0]).toMatchObject({ lot_number: "1515", title: "Reviewed vehicle" });
+  });
+
+  it("keeps the frozen lot number when Retry follows any other failure", async () => {
+    const { workItem, report } = await queued("asset", "12");
+    upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError("Auctioneer 2.0 rejected the request with status 400: Estimated value is invalid.", { statusCode: 400, code: "auctioneer2_validation_error", upstreamStatus: 400 }));
+    await expect(runAuctioneerDeliveryJob(String(workItem._id))).rejects.toThrow("Estimated value is invalid");
+    await AssetReport.updateOne({ _id: report._id }, { $set: { "preview_data.lots.0.lot_number": "1515" } });
+    await queueAuctioneerDelivery(String(workItem._id), String(report.user), { destination: "LottingBoard", completeContract: false });
+    await runAuctioneerDeliveryJob(String(workItem._id));
+    expect(upstream.completeConditionReport.mock.calls[1][1]).toMatchObject({ lotNumber: "12" });
+  });
+
   it("does not mark delivery sent if read-back still has the placeholder", async () => {
     const { workItem } = await queued("asset");
     upstream.getLot.mockResolvedValue({ status: "Lotting", lotNumber: "LOT-4321" });
@@ -864,7 +900,7 @@ describe("Auctioneer CR lot numbers", () => {
   it("persists an actionable conflict and retries the same lot without replaying prior steps", async () => {
     const { workItem } = await queued("asset");
     upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError(
-      "Another lot in the same auction event already uses this lot number. Resolve the conflicting number in Auctioneer, then retry sending.",
+      "Another lot in the same auction event already uses this lot number. Change this lot's number in the report (or the other lot's number in Auctioneer), then retry sending.",
       { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: 409 }
     ));
     await expect(runAuctioneerDeliveryJob(String(workItem._id))).rejects.toThrow("same auction event");
@@ -1791,7 +1827,10 @@ describe("Closing a user's part of the contract after delivery", () => {
     expect((await AuctioneerWorkItem.findById(workItem._id).lean())?.delivery.contractClose).toMatchObject({ taskCompleted: true });
   });
 
-  it("lets two closing deliveries finish without deadlocking or resending already-sent lots", async () => {
+  // Deep check 2026-12-17 (826236, 826152): the first of two sends of one
+  // contract used to fail as soon as its lots were in; it now waits for the
+  // other send and closes the part by itself.
+  async function twoClosingDeliveries() {
     const { user, workItem: first } = await scopedWorkItem();
     const userId = String(user._id);
     const secondLots = [{ lot_id: "second-lot", auctioneer_source_key: "source-second", title: "Second loader", description: "Second delivery", image_indexes: [] }];
@@ -1800,22 +1839,92 @@ describe("Closing a user's part of the contract after delivery", () => {
     const settings = { destination: "LottingBoard" as const, completeContract: true };
     await queueAuctioneerDelivery(String(first._id), userId, settings);
     await queueAuctioneerDelivery(String(second._id), userId, settings);
+    return { userId, first: String(first._id), second: String(second._id), settings };
+  }
 
-    // A cannot close while B still has media to send; A's completed lots stay saved.
-    await expect(runAuctioneerDeliveryJob(String(first._id))).rejects.toThrow("another delivery for this contract is unfinished");
+  it("lets two closing deliveries finish without deadlocking or resending already-sent lots", async () => {
+    const { userId, first, second } = await twoClosingDeliveries();
+
+    // A cannot close while B still has media to send: A's lots stay saved and
+    // A waits for B instead of failing.
+    const before = Date.now();
+    const waiting = await runAuctioneerDeliveryJob(first, { attempt: 1 }).then(() => null, (caught) => caught);
+    expect(waiting).toMatchObject({ name: "AuctioneerDeliveryRetryLater" });
+    expect(waiting.retryAt.getTime() - before).toBeGreaterThanOrEqual(60_000);
+    expect(waiting.retryAt.getTime() - before).toBeLessThan(90_000);
     expect(upstream.closeContractPartForUser).not.toHaveBeenCalled();
-    expect((await AuctioneerWorkItem.findById(first._id).lean())?.delivery).toMatchObject({ status: "failed", lots: [{ status: "sent" }] });
+    expect((await AuctioneerWorkItem.findById(first).lean())?.delivery).toMatchObject({
+      status: "queued",
+      retryAt: waiting.retryAt,
+      lastError: expect.stringMatching(/other delivery for this contract \(lot .+\) is still sending, so this one waits/),
+      lots: [{ status: "sent" }],
+    });
+    await expect(getAuctioneerDeliverySummary(first, userId)).resolves.toMatchObject({ state: "queued", error: null });
 
-    // Once B finishes its lots, A's close-only failure must not prevent B closing.
-    await runAuctioneerDeliveryJob(String(second._id));
-    expect((await AuctioneerWorkItem.findById(second._id).lean())?.delivery.status).toBe("sent");
-    await queueAuctioneerDelivery(String(first._id), userId, settings);
-    await runAuctioneerDeliveryJob(String(first._id));
-    expect((await AuctioneerWorkItem.findById(first._id).lean())?.delivery.status).toBe("sent");
+    // A waiting A must not hold B up either; B finishes and closes.
+    await runAuctioneerDeliveryJob(second, { attempt: 1 });
+    expect((await AuctioneerWorkItem.findById(second).lean())?.delivery.status).toBe("sent");
+
+    // A's next run closes by itself, with no Retry from the user.
+    await runAuctioneerDeliveryJob(first, { attempt: 2 });
+    expect((await AuctioneerWorkItem.findById(first).lean())?.delivery.status).toBe("sent");
     expect(upstream.patchLot).toHaveBeenCalledTimes(2);
     expect(upstream.completeConditionReport).toHaveBeenCalledTimes(2);
     expect(upstream.closeContractPartForUser).toHaveBeenCalledTimes(2);
     expect(upstream.closeContractPartForUser.mock.calls.every(([contractId, input]) => contractId === "contract-scoped" && input.completedByUserId === userId)).toBe(true);
+  });
+
+  it("does not wait for a send of the same contract that already failed, and names it", async () => {
+    const { first, second } = await twoClosingDeliveries();
+    upstream.patchLot.mockImplementation(async (lotId: string, input: any) => {
+      if (String(JSON.stringify(input)).includes("Second loader")) {
+        throw new Auctioneer2ClientError("Auctioneer 2.0 rejected the request with status 400: Lot title is too long.", { statusCode: 400, code: "auctioneer2_validation_error", upstreamStatus: 400 });
+      }
+      return { id: lotId };
+    });
+    await expect(runAuctioneerDeliveryJob(second, { attempt: 1 })).rejects.toThrow("Lot title is too long");
+    upstream.patchLot.mockReset();
+    upstream.patchLot.mockResolvedValue({ success: true });
+
+    const error = await runAuctioneerDeliveryJob(first, { attempt: 1 }).then(() => null, (caught) => caught);
+    expect(error?.name).not.toBe("AuctioneerDeliveryRetryLater");
+    expect(error?.message).toMatch(/your other delivery for this contract \(lot .+\) failed or needs attention\. Retry that delivery first/);
+    expect((await AuctioneerWorkItem.findById(first).lean())?.delivery).toMatchObject({ status: "failed", lots: [{ status: "sent" }] });
+    expect(upstream.closeContractPartForUser).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting after about an hour and asks for a Retry", async () => {
+    const { first } = await twoClosingDeliveries();
+    const { AUCTIONEER_CONTRACT_WAIT_DELAYS_MS } = await import("../src/service/auctioneer2DeliveryError.js");
+    expect(AUCTIONEER_CONTRACT_WAIT_DELAYS_MS.reduce((total, wait) => total + wait, 0) / 60_000).toBe(54);
+    const last = AUCTIONEER_CONTRACT_WAIT_DELAYS_MS.length + 1;
+    await expect(runAuctioneerDeliveryJob(first, { attempt: last })).rejects.toThrow(
+      "Every lot in this delivery was sent, but your other delivery for this contract has still not finished. Retry this delivery once it has, to close your part."
+    );
+    expect((await AuctioneerWorkItem.findById(first).lean())?.delivery).toMatchObject({ status: "failed", lots: [{ status: "sent" }] });
+  });
+
+  it("waits while another close of the same contract holds it", async () => {
+    const { user, workItem } = await scopedWorkItem();
+    const first = String(workItem._id);
+    const userId = String(user._id);
+    await queueAuctioneerDelivery(first, userId, { destination: "LottingBoard", completeContract: true });
+    const { withAuctioneerContractOperation } = await import("../src/service/auctioneerContractCloseService.js");
+    const { default: ReportSubmissionAdmission } = await import("../src/models/reportSubmissionAdmission.model.js");
+    await ReportSubmissionAdmission.syncIndexes();
+    // Another close holds the contract for longer than the send's 10-second wait.
+    const waiting = await withAuctioneerContractOperation("contract-scoped", userId, () =>
+      runAuctioneerDeliveryJob(first, { attempt: 1 }).then(() => null, (caught) => caught));
+    expect(waiting).toMatchObject({ name: "AuctioneerDeliveryRetryLater" });
+    expect(upstream.closeContractPartForUser).not.toHaveBeenCalled();
+    expect((await AuctioneerWorkItem.findById(first).lean())?.delivery).toMatchObject({
+      status: "queued",
+      lastError: "Every lot in this delivery was sent. Another delivery or close for this contract is in progress, so this one waits and closes your part once it finishes.",
+      lots: [{ status: "sent" }],
+    });
+    await runAuctioneerDeliveryJob(first, { attempt: 2 });
+    expect((await AuctioneerWorkItem.findById(first).lean())?.delivery.status).toBe("sent");
+    expect(upstream.closeContractPartForUser).toHaveBeenCalledTimes(1);
   });
 
   // The client error class is imported in beforeAll, so build it lazily.
@@ -2164,7 +2273,7 @@ describe.sequential("A send tries again by itself while Auctioneer is unavailabl
   it("fails at once when Auctioneer refuses the send for a reason waiting cannot fix", async () => {
     const { workItemId } = await photoDelivery();
     upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError(
-      "Another lot in the same auction event already uses this lot number. Resolve the conflicting number in Auctioneer, then retry sending.",
+      "Another lot in the same auction event already uses this lot number. Change this lot's number in the report (or the other lot's number in Auctioneer), then retry sending.",
       { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: 409 }
     ));
     const error = await runAuctioneerDeliveryJob(workItemId, { attempt: 1 }).then(() => null, (caught) => caught);

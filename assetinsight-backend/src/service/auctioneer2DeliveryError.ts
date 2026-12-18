@@ -20,11 +20,34 @@
 export class AuctioneerDeliveryError extends Error {
   /** Auctioneer 2.0 was slow, busy or unreachable underneath this failure. */
   readonly auctioneerUnavailable: boolean;
-  constructor(message: string, options: { auctioneerUnavailable?: boolean } = {}) {
+  /** Another send or close for the same contract is still running; this one waits for it. */
+  readonly waitForContract: boolean;
+  constructor(message: string, options: { auctioneerUnavailable?: boolean; waitForContract?: boolean } = {}) {
     super(message);
     this.name = "AuctioneerDeliveryError";
     this.auctioneerUnavailable = Boolean(options.auctioneerUnavailable);
+    this.waitForContract = Boolean(options.waitForContract);
   }
+}
+
+/*
+   ── A SEND WAITS FOR THE OTHER SEND ON ITS CONTRACT (deep check 2026-12-17)
+
+   A user who sent two reports of one contract together, both with "close my
+   part", saw one fail as soon as its lots were in: "another delivery for this
+   contract is unfinished" (826236, 826152), and only a Retry a minute later
+   finished it. A send whose lots are all in now waits while the other send
+   is still sending, or while another close of the contract holds it, and
+   closes the part by itself afterwards. It waits up to about an hour; a send
+   that has failed is named instead, since waiting would not help.
+*/
+export const AUCTIONEER_CONTRACT_WAIT_DELAYS_MS = [1, 1, 2, 2, 3, 5, 5, 10, 10, 15].map((minutes) => minutes * 60_000);
+
+/** True when the send should wait for another send or close of the same contract. */
+export function auctioneerContractBusy(error: unknown): boolean {
+  if (error instanceof AuctioneerDeliveryError) return error.waitForContract;
+  return error instanceof Error && error.name === "Auctioneer2ClientError" &&
+    (error as Error & { code?: string }).code === "auctioneer_contract_operation_busy";
 }
 
 /*

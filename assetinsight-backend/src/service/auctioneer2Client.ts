@@ -42,6 +42,8 @@ export class Auctioneer2ClientError extends Error {
   readonly code: string;
   readonly upstreamStatus?: number;
   readonly ambiguousWrite: boolean;
+  /** Auctioneer 2.0's own sentence for this refusal, already checked by auctioneerReason. */
+  readonly upstreamReason?: string;
 
   constructor(
     message: string,
@@ -50,6 +52,7 @@ export class Auctioneer2ClientError extends Error {
       code: string;
       upstreamStatus?: number;
       ambiguousWrite?: boolean;
+      upstreamReason?: string;
     }
   ) {
     super(message);
@@ -58,6 +61,7 @@ export class Auctioneer2ClientError extends Error {
     this.code = options.code;
     this.upstreamStatus = options.upstreamStatus;
     this.ambiguousWrite = Boolean(options.ambiguousWrite);
+    if (options.upstreamReason) this.upstreamReason = options.upstreamReason;
   }
 }
 
@@ -173,6 +177,99 @@ function mapUpstreamStatus(status: number): number {
   return 502;
 }
 
+/*
+   AUCTIONEER'S REAL REASON, EVERYWHERE (owner 2026-12-17, contract 826258:
+   "make real reason show everywhere when there is error").
+
+   Erik Parker's police car failed as "Auctioneer 2.0 rejected the request
+   with status 409", and so did every Retry. Auctioneer 2.0 had said why:
+   another lot in the January 14 sale was already lot 12. The reason was lost
+   because Auctioneer's external API rewrites every error reply into one
+   envelope (its server/externalApi.ts requestLogger and
+   externalApiContract.ts normalizeExternalError, since 2026-08-26):
+   { success: false, code: "conflict", message, error: message }. The route's
+   own code (LOT_NUMBER_CONFLICT, CONTRACT_ALREADY_COMPLETED, …) is replaced
+   by a lower-case one that only repeats the HTTP status, and the sentence is
+   kept. Asset Insight looked its explanations up by the route code, and took
+   the lower-case code for one, so every refusal read as "status 409".
+
+   So the lower-case code is ignored, Auctioneer's own sentences below give
+   the meaning back, and any refusal not explained here still shows
+   Auctioneer's own sentence (auctioneerReason) instead of only the number.
+*/
+const AUCTIONEER_ROUTE_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const CONTRACT_NUMBER = String.raw`[A-Za-z0-9._/-]{1,40}`;
+
+/** Auctioneer 2.0's fixed 409 sentences (current server/externalApi.ts), each with its route code. */
+const AUCTIONEER_CONFLICT_SENTENCES: ReadonlyArray<{ pattern: RegExp; code: string }> = [
+  {
+    pattern: new RegExp(`^(?:Contract ${CONTRACT_NUMBER} has been marked completed and cannot accept new lots|This contract has already been marked completed and cannot accept more review items)\\.?$`),
+    code: "CONTRACT_ALREADY_COMPLETED",
+  },
+  { pattern: new RegExp(`^Contract ${CONTRACT_NUMBER} is (?:an Appraisal|a Salvage Appraisal) and takes no lots\\.?$`), code: "SALVAGE_APPRAISAL_NO_LOTS" },
+  { pattern: /^This Proposal already has an approved Schedule A and cannot accept more items\.?$/, code: "PROPOSAL_SCHEDULE_A_APPROVED" },
+  { pattern: new RegExp(`^Contract ${CONTRACT_NUMBER} has a Schedule A\\. Choose which Schedule A item this lot belongs to\\.?$`), code: "SCHEDULE_A_ITEM_REQUIRED" },
+  { pattern: new RegExp(`^Schedule A item ".{0,240}" on contract ${CONTRACT_NUMBER} is not ticked "Several lots"`), code: "SCHEDULE_A_ITEM_NOT_SEVERAL_LOTS" },
+  { pattern: /^This contract has more than one Asset Insight user still working\./, code: "AMBIGUOUS_COMPLETION_USER" },
+  { pattern: /^This contract has more than one Asset Insight user\. Send userId to re-open your own part\.?$/, code: "AMBIGUOUS_REOPEN_USER" },
+  { pattern: /^The sale event is closed or cancelled, so this contract can no longer be re-opened\.?$/, code: "EVENT_CLOSED" },
+  { pattern: /^The sale's lots have started closing, so this contract can no longer be re-opened\.?$/, code: "LOTS_CLOSING_STARTED" },
+  { pattern: /^Staff have already reviewed this Proposal, so it can no longer be re-opened from Asset Insight\.?$/, code: "PROPOSAL_REVIEWED" },
+  { pattern: /^This user was taken off the contract in Auctioneer 2\.0; it has to be assigned to them again there\.?$/, code: "REVOKED" },
+  { pattern: /^This user was never assigned this contract\.?$/, code: "NO_GRANT" },
+];
+
+/*
+   What still stays private in a reason: the API key, web addresses and
+   server addresses, HTML pages (a proxy's error page), and the shapes of
+   database errors and program crashes. Auctioneer answers its own crashes
+   with a fixed "The request could not be completed." (respondServerError),
+   so a reason like that is still shown.
+*/
+const AUCTIONEER_PRIVATE_DIAGNOSTIC = new RegExp([
+  String.raw`<[a-z!/?][^>]*>`,
+  String.raw`\b(?:https?|wss?|ftp|mongodb(?:\+srv)?|postgres(?:ql)?|redis):\/\/`,
+  String.raw`\bwww\.[a-z0-9-]+\.`,
+  String.raw`\blocalhost\b`,
+  String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`,
+  String.raw`\[::1?\]`,
+  String.raw`x-api-key\s*[:=]`,
+  String.raw`\bbearer\s+\S`,
+  String.raw`\b(?:select|insert|update|delete)\b[^.]{0,80}\b(?:from|into|set|where)\b`,
+  String.raw`\b(?:sql|sqlstate|postgres|mongo(?:db|ose)?|drizzle|duplicate key|violates [a-z ]*constraint|relation "[^"]*" does not exist)\b`,
+  String.raw`\b(?:TypeError|ReferenceError|SyntaxError|RangeError|is not a function|Cannot read propert|stack trace|ECONN[A-Z]*|ENOTFOUND|EAI_AGAIN)\b`,
+  String.raw`\bat (?:\S+ \()?[^\s()]+:\d+:\d+`,
+  String.raw`[A-Za-z]:\\|\/(?:home|var|usr|srv|opt|app|tmp)\/`,
+].join("|"), "i");
+
+/**
+ * Auctioneer 2.0's own sentence for a failed request, or undefined when it
+ * gave none, or one that is too long or could carry a secret or internals.
+ */
+export function auctioneerReason(responseText: string, apiKey: string): string | undefined {
+  if (!responseText.trim() || responseText.length > 8_192) return undefined;
+  let body: unknown = responseText.trim();
+  try {
+    body = JSON.parse(responseText.replace(/^﻿/, ""));
+  } catch {
+    // A plain-text reply is its own reason.
+  }
+  const nested = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+  const raw = typeof body === "string"
+    ? body
+    : isRecord(body)
+      ? [body.message, body.error, nested?.message].find((value): value is string => typeof value === "string" && value.trim() !== "")
+      : undefined;
+  if (!raw) return undefined;
+  const text = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!text || text.length > 300 || /^External API request failed\.?$/i.test(text)) return undefined;
+  if (AUCTIONEER_ROUTE_CODE.test(text)) return undefined;
+  const key = apiKey.trim().toLowerCase();
+  if (key && text.toLowerCase().includes(key)) return undefined;
+  if (AUCTIONEER_PRIVATE_DIAGNOSTIC.test(text)) return undefined;
+  return text;
+}
+
 /** Only documented validation meanings cross the provider trust boundary. */
 function safeUpstreamValidation(
   status: number,
@@ -199,7 +296,9 @@ function safeUpstreamValidation(
       return;
     }
     if (!isRecord(value)) return;
-    if (typeof value.code === "string" && value.code.length <= 64) {
+    // Route codes only (LOT_NUMBER_CONFLICT, …). Auctioneer's envelope code is
+    // lower case and says no more than the HTTP status; see AUCTIONEER_CONFLICT_SENTENCES.
+    if (typeof value.code === "string" && AUCTIONEER_ROUTE_CODE.test(value.code.trim())) {
       codes.add(value.code.trim());
     }
     if (typeof value.message === "string") collect(value.message, depth + 1);
@@ -208,6 +307,11 @@ function safeUpstreamValidation(
     collect(value.data, depth + 1);
   };
   collect(body, 0);
+
+  if (status === 409 && codes.size === 0) {
+    const known = AUCTIONEER_CONFLICT_SENTENCES.find(sentence => messages.some(message => sentence.pattern.test(message)));
+    if (known) codes.add(known.code);
+  }
 
   if (status === 409) {
     const refusal = [...codes].find(code => Object.prototype.hasOwnProperty.call(AUCTIONEER_REOPEN_ERRORS, code));
@@ -230,7 +334,7 @@ function safeUpstreamValidation(
       ? `Lot number ${lotConflict[1]} is already assigned within this event.`
       : "Another lot in the same auction event already uses this lot number.";
     return new Auctioneer2ClientError(
-      `LOT_NUMBER_CONFLICT: ${explanation} Resolve the conflicting number in Auctioneer, then retry sending.`,
+      `LOT_NUMBER_CONFLICT: ${explanation} Change this lot's number in the report (or the other lot's number in Auctioneer), then retry sending.`,
       { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: status }
     );
   }
@@ -543,16 +647,19 @@ async function sendAuctioneer2Request<T = Auctioneer2Record>(
 
   const readBody = async (): Promise<T> => {
     if (!response.ok) {
+      const text = await response.text().catch(() => "");
       if (response.status === 400 || response.status === 409) {
-        const text = await response.text().catch(() => "");
         const validation = safeUpstreamValidation(response.status, text, apiKey);
         if (validation) throw validation;
-      } else {
-        await response.arrayBuffer().catch(() => undefined);
       }
+      // Not one explained above: Auctioneer's own sentence, when it gave a safe one.
+      const reason = auctioneerReason(text, apiKey);
       throw new Auctioneer2ClientError(
-        `Auctioneer 2.0 rejected the request with status ${response.status}.`,
+        reason
+          ? `Auctioneer 2.0 rejected the request with status ${response.status}: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}`
+          : `Auctioneer 2.0 rejected the request with status ${response.status}.`,
         {
+          ...(reason ? { upstreamReason: reason } : {}),
           statusCode: mapUpstreamStatus(response.status),
           code:
             response.status === 429
@@ -767,8 +874,15 @@ async function contractReopenRequest(path: string, init: RequestInit = {}) {
     { expectedStatuses: [200], ambiguousWriteOnNetworkFailure: init.method === "POST" }); }
   catch (error) {
     if (!(error instanceof Auctioneer2ClientError) || Object.prototype.hasOwnProperty.call(AUCTIONEER_REOPEN_ERRORS, error.code)) throw error;
-    throw new Auctioneer2ClientError("Auctioneer could not confirm this request. Refresh Incoming and check the same contract before trying again.",
-      { statusCode: error.statusCode, code: error.code, upstreamStatus: error.upstreamStatus, ambiguousWrite: error.ambiguousWrite });
+    // A plain refusal (4xx) is a definite answer, so its own reason is shown
+    // (owner 2026-12-17: the real reason everywhere). Only an unclear outcome
+    // asks the user to check, still with Auctioneer's reason when it gave one.
+    const status = error.upstreamStatus ?? 0;
+    if (status >= 400 && status < 500 && !error.ambiguousWrite) throw error;
+    const said = error.upstreamReason ? ` Auctioneer 2.0 said: "${error.upstreamReason}"` : "";
+    throw new Auctioneer2ClientError(`Auctioneer could not confirm this request. Refresh Incoming and check the same contract before trying again.${said}`,
+      { statusCode: error.statusCode, code: error.code, upstreamStatus: error.upstreamStatus, ambiguousWrite: error.ambiguousWrite,
+        ...(error.upstreamReason ? { upstreamReason: error.upstreamReason } : {}) });
   }
 }
 

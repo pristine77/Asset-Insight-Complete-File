@@ -89,6 +89,19 @@ const MAX_DRAFT_JSON_BYTES = 2 * 1024 * 1024;
 
 const setNoStore = (res: Response) => res.setHeader("Cache-Control", "no-store");
 
+const isEmptyPlainObject = (value: unknown): boolean =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value) &&
+  !(value instanceof Date) && Object.keys(value as object).length === 0;
+
+/*
+   A key holding an empty object is left out (deep check 2026-12-17, contract
+   826138). The database drops empty objects when a draft is saved (Mongoose
+   "minimize"), so the stored copy never has the `formData.auctionServiceSelections:
+   {}` every Lot Listing draft sends. A retry of the very same save after a
+   dropped connection then hashed differently and was refused as
+   DRAFT_REVISION_CONFLICT; the phone showed "request_conflict" and stopped
+   backing up the draft until it was edited.
+*/
 function stableDraftValue(value: any): any {
   if (Array.isArray(value)) return value.map(stableDraftValue);
   if (value instanceof Date) return value.toISOString();
@@ -97,7 +110,9 @@ function stableDraftValue(value: any): any {
   return Object.keys(value)
     .sort()
     .reduce<Record<string, any>>((result, key) => {
-      if (value[key] !== undefined) result[key] = stableDraftValue(value[key]);
+      if (value[key] === undefined) return result;
+      const stable = stableDraftValue(value[key]);
+      if (!isEmptyPlainObject(stable)) result[key] = stable;
       return result;
     }, {});
 }

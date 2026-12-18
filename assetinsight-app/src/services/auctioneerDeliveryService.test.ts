@@ -227,6 +227,15 @@ it.each([
   expect(parseAuctioneerDelivery(fixture({ error: message })).error).toContain('needs attention');
 });
 
+// Owner 2026-12-17 (826258): the real reason everywhere, including the server's timeout sentence.
+it.each([
+  'Auctioneer 2.0 did not respond before the timeout.',
+  'Auctioneer 2.0 rejected the request with status 409: Lot 1515 is already linked to another Asset Insight report.',
+])('shows the server\'s own reason: %s', (message) => {
+  expect(auctioneerDeliveryErrorMessage({ response: { status: 502, data: { message } } })).toBe(message);
+  expect(parseAuctioneerDelivery(fixture({ error: message })).error).toBe(message);
+});
+
 it('preserves the real safe business refusal instead of exposing an HTTP code', async () => {
   const message = 'The Asset Listing must be approved, released, and have all required files before sending.';
   jest.mocked(api.post).mockRejectedValue({ response: { status: 409, data: { code: 'delivery_not_ready', message } }, message: 'Request failed with status code 409' });

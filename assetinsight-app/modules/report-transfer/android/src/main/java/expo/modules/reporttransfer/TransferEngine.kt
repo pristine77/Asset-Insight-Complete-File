@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit
 
 object TransferEngine {
     enum class Outcome { DONE, RETRY }
+    /** One file's server state: stored, still needs bytes, or the session moved on (accepted / preparing). */
+    private enum class FileStep { VERIFIED, NEEDS_BYTES, ACCEPTED, PREPARING }
     // Single report transfer at a time across UIDT and legacy WorkManager paths.
     private val slot = Semaphore(1, true)
     private val eventSlot = Semaphore(1, true)
@@ -113,6 +115,61 @@ object TransferEngine {
                 }
                 TransferNotifications.show(context, job); TransferCoordinator.scheduleEvents(context, id); return true
             }
+            fun lockStep(error: TransferHttpFailure): FileStep {
+                val fresh = checkedStatus()
+                if (accepted(fresh)) return FileStep.ACCEPTED
+                if (fresh.optString("status") == "preparing") return FileStep.PREPARING
+                // Another same-session file mutation can win the verify CAS
+                // while the session is still ready. Back off and reconcile
+                // next attempt; do not immediately resend original bytes.
+                if (fresh.optString("status") == "ready") throw IOException("File verification changed; retry this same report session")
+                throw error
+            }
+            fun verifyStep(fileId: String, media: JSONObject): FileStep = try {
+                val receipt = request("files/$fileId/verify", JSONObject())
+                require(receipt.optString("fileId") == fileId && receipt.optBoolean("verified") && receipt.optLong("size") == media.getLong("size")) { "File verification did not match" }
+                FileStep.VERIFIED
+            } catch (error: TransferHttpFailure) {
+                if (error.status == 409 && error.code in setOf("UPLOAD_NOT_VERIFIED", "UPLOAD_FILE_SIZE_MISMATCH")) FileStep.NEEDS_BYTES
+                else if (error.status == 409 && error.code == "UPLOAD_SESSION_LOCKED") lockStep(error)
+                else throw error
+            }
+            val targets = TransferTargets { suffix -> request(suffix, null) }
+            fun targetFailure(error: TransferHttpFailure): FileStep = when {
+                error.status in setOf(401, 403) -> throw error // The transfer grant itself was refused.
+                error.status == 409 && error.code == "UPLOAD_SESSION_LOCKED" -> lockStep(error)
+                else -> FileStep.NEEDS_BYTES // The server route gives this file's authoritative answer.
+            }
+            // Direct storage PUT, as the JavaScript uploader does (directR2UploadService.ts). The API
+            // route caps a request (nginx 32 MB), so walkthrough videos must go straight to storage.
+            // NEEDS_BYTES means direct upload was not possible: the caller uses the server route.
+            fun direct(index: Int, media: JSONObject, fileId: String, digest: String): FileStep {
+                var refreshed = false
+                var target = try { targets.get(fileId, index) } catch (error: TransferHttpFailure) { return targetFailure(error) }
+                while (true) {
+                    val current = target
+                    if (current == null) {
+                        if (refreshed || targets.unsupported) return FileStep.NEEDS_BYTES
+                        refreshed = true
+                        target = try { targets.get(fileId, index, refresh = true) } catch (error: TransferHttpFailure) { return targetFailure(error) }
+                        continue
+                    }
+                    assertCurrent(true)
+                    val status = try { TransferTransport.put(context, job, media, digest, current) { assertCurrent() } }
+                        catch (_: TransferStorageUnreachable) { assertCurrent(true); return FileStep.NEEDS_BYTES }
+                    when {
+                        // 412: If-None-Match found an object from an earlier attempt. Verify; never resend.
+                        status in 200..299 || status == 412 -> return verifyStep(fileId, media)
+                        status == 408 || status == 429 || status >= 500 -> throw IOException("Storage is temporarily unavailable ($status)")
+                        // 403 is an expired or refused URL; any other answer gets one fresh target too.
+                        refreshed -> return FileStep.NEEDS_BYTES
+                        else -> {
+                            refreshed = true
+                            target = try { targets.get(fileId, index, refresh = true) } catch (error: TransferHttpFailure) { return targetFailure(error) }
+                        }
+                    }
+                }
+            }
             // Events are best effort: failure must not block a user's authorized byte transfer.
             if (events(context, id, stopped) == Outcome.RETRY) TransferCoordinator.scheduleEvents(context, id)
             val status = checkedStatus()
@@ -129,27 +186,17 @@ object TransferEngine {
                 val hashes = (TransferStore.read(context, id)!!.optJSONObject("hashes") ?: JSONObject())
                 if (hashes.has(fileId) && hashes.getString(fileId) != digest) throw TransferOriginalUnavailable()
                 job = update { if (!it.has("hashes")) it.put("hashes", JSONObject()); it.getJSONObject("hashes").put(fileId, digest) }
-                val verified = try {
-                    val receipt = request("files/$fileId/verify", JSONObject())
-                    require(receipt.optString("fileId") == fileId && receipt.optBoolean("verified") && receipt.optLong("size") == media.getLong("size")) { "File verification did not match" }
-                    true
-                } catch (error: TransferHttpFailure) {
-                    if (error.status == 409 && error.code in setOf("UPLOAD_NOT_VERIFIED", "UPLOAD_FILE_SIZE_MISMATCH")) false
-                    else if (error.status == 409 && error.code == "UPLOAD_SESSION_LOCKED") {
-                        val fresh = checkedStatus()
-                        if (accepted(fresh)) return Outcome.DONE
-                        if (fresh.optString("status") == "preparing") break@mediaLoop
-                        // Another same-session file mutation can win the verify CAS
-                        // while the session is still ready. Back off and reconcile
-                        // next attempt; do not immediately resend original bytes.
-                        if (fresh.optString("status") == "ready") throw IOException("File verification changed; retry this same report session")
-                        throw error
+                var step = verifyStep(fileId, media)
+                if (step == FileStep.NEEDS_BYTES) step = direct(index, media, fileId, digest)
+                when (step) {
+                    FileStep.ACCEPTED -> return Outcome.DONE
+                    FileStep.PREPARING -> break@mediaLoop
+                    FileStep.VERIFIED -> Unit
+                    FileStep.NEEDS_BYTES -> {
+                        // Server route: older backends, unreachable storage, or no usable target.
+                        val receipt = TransferTransport.upload(context, job, media, digest) { assertCurrent() }
+                        require(receipt.optString("fileId") == fileId && receipt.optLong("size") == media.getLong("size") && receipt.optString("key").isNotBlank()) { "Uploaded file receipt did not match" }
                     }
-                    else throw error
-                }
-                if (!verified) {
-                    val receipt = TransferTransport.upload(context, job, media, digest) { assertCurrent() }
-                    require(receipt.optString("fileId") == fileId && receipt.optLong("size") == media.getLong("size") && receipt.optString("key").isNotBlank()) { "Uploaded file receipt did not match" }
                 }
                 job = update {
                     val prior = it.getJSONArray("verifiedIds"); if ((0 until prior.length()).none { position -> prior.getString(position) == fileId }) prior.put(fileId)
@@ -188,7 +235,12 @@ object TransferEngine {
                     TransferStore.event(context, it, "upload_interrupted", "authentication_required")
                 }
                 error is TransferOriginalUnavailable || error is IllegalArgumentException || error is org.json.JSONException || (error is TransferHttpFailure && error.status in 400..499 && error.status !in setOf(408, 429) && error.code != "UPLOAD_SESSION_COMPLETION_STALE") -> TransferStore.update(context, id) {
-                    it.put("status", "needs_attention").put("finalizing", false).put("message", if (error is TransferOriginalUnavailable) error.message else "This upload needs review. Open its saved draft; originals remain on this phone.")
+                    it.put("status", "needs_attention").put("finalizing", false).put("message", when {
+                        error is TransferOriginalUnavailable -> error.message
+                        error is TransferHttpFailure && error.code == "file_too_large" -> "${error.detail.ifBlank { "A file" }} is too big to send through the server, " +
+                            "and the direct upload to storage was not available. Tap Resume to try again; originals remain on this phone."
+                        else -> "This upload needs review. Open its saved draft; originals remain on this phone."
+                    })
                     TransferStore.event(context, it, "upload_failed", "unknown")
                 }
                 else -> {

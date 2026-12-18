@@ -461,7 +461,16 @@ const REOPEN_REFUSALS: Record<string, string> = {
   AMBIGUOUS_REOPEN_USER: "Auctioneer could not identify your contract assignment. Ask your office to check your user assignment.",
 };
 
-/** Only known business reasons reach this lifecycle action; transport details stay private. */
+/*
+   The server's reason, when it gave one (owner 2026-12-17: "make real reason
+   show everywhere when there is error"). Until then any refusal without a
+   known code, such as "Finish or resolve the existing delivery before
+   reopening this contract.", read only as "Re-opening was not confirmed".
+   Web and server addresses, HTML and program errors still stay private.
+*/
+const PRIVATE_REOPEN_DETAIL = /https?:\/\/|localhost|127\.\d+\.\d+\.\d+|\[::1\]|status code|<!doctype|<html|stack trace|is not a function|TypeError|SyntaxError|ECONN|ENOTFOUND/i;
+
+/** Known business reasons first, then the server's own reason; transport details stay private. */
 export function auctioneerReopenErrorMessage(error: unknown): string {
   const raw = asRecord(error);
   const response = asRecord(raw.response);
@@ -471,6 +480,8 @@ export function auctioneerReopenErrorMessage(error: unknown): string {
   if (typeof code === "string" && Object.hasOwn(REOPEN_REFUSALS, code)) return REOPEN_REFUSALS[code];
   if (response.status === 401) return "Your sign-in needs refreshing. Sign in again, then check this contract before re-opening it.";
   if (response.status === 403) return "You no longer have permission to re-open this contract. Contact your office to check access.";
+  const said = [data.message, nested.message].find((value): value is string => typeof value === "string" && value.trim() !== "");
+  if (said && said.length < 500 && !PRIVATE_REOPEN_DETAIL.test(said)) return said.trim();
   return "Re-opening was not confirmed. Refresh Incoming to check this contract before trying again. Your existing reports are unchanged.";
 }
 

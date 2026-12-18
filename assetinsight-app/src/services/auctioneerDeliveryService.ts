@@ -95,9 +95,12 @@ export function auctioneerDeliveryErrorMessage(
   const nested = record(body.error) ? body.error : {};
   const candidate = body.message ?? nested.message ??
     (error instanceof AuctioneerDeliveryError ? error.message : undefined);
+  // Only the server's own message reaches this check (never Axios's), so
+  // "timeout" is not filtered: "Auctioneer 2.0 did not respond before the
+  // timeout." is the real reason (owner 2026-12-17, the real reason everywhere).
   if (
     typeof candidate === 'string' && candidate.trim() && candidate.length <= 1000 &&
-    !/https?:\/\/|localhost|127\.\d+\.\d+\.\d+|\[::1\]|status code|fetch failed|network error|timeout|ECONN|ENOTFOUND|<!doctype|<html|stack trace|is not a function|TypeError|SyntaxError/i.test(candidate)
+    !/https?:\/\/|localhost|127\.\d+\.\d+\.\d+|\[::1\]|status code|fetch failed|network error|ECONN|ENOTFOUND|<!doctype|<html|stack trace|is not a function|TypeError|SyntaxError/i.test(candidate)
   ) return candidate.trim();
   if (response.status === 401) return 'Your session has expired. Sign in again before sending this report.';
   if (response.status === 403) return 'Your account no longer has access to send this report. Refresh Reports or contact your administrator.';

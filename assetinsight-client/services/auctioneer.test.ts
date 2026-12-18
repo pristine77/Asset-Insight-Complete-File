@@ -666,6 +666,16 @@ describe("AuctioneerService contract close", () => {
     }
   });
 
+  // Owner 2026-12-17 (contract 826258): the real reason, everywhere.
+  it("shows the server's own reason for a refusal without a known code", () => {
+    expect(auctioneerReopenErrorMessage({ response: { status: 409, data: { code: "auctioneer_contract_delivery_unfinished",
+      message: "Finish or resolve the existing delivery before reopening this contract." } } }))
+      .toBe("Finish or resolve the existing delivery before reopening this contract.");
+    expect(auctioneerReopenErrorMessage({ response: { status: 502, data: { code: "auctioneer2_upstream_error",
+      message: "Auctioneer 2.0 rejected the request with status 404: Contract not found." } } }))
+      .toBe("Auctioneer 2.0 rejected the request with status 404: Contract not found.");
+  });
+
   it("rejects a missing outcome and propagates a refusal unchanged", async () => {
     vi.mocked(API.post).mockResolvedValueOnce({ data: { success: true, data: {} } });
     await expect(AuctioneerService.closeContractPart("contract-1")).rejects.toThrow("Contract completion was not confirmed");

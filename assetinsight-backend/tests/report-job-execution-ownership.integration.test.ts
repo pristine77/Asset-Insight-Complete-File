@@ -275,4 +275,61 @@ describe.sequential("ReportJob execution-attempt ownership", () => {
       }
     }
   );
+
+  /*
+     Deep check 2026-12-17: a file job whose worker died on its last attempt
+     (out of memory, restart, deploy) left its report "processing", which
+     Submit, Retry and Preview all refuse. It now gets the status its own
+     error handler would have chosen.
+  */
+  it.each([
+    ["approved", "approved"],
+    ["pending_approval", "pending_approval"],
+    ["preview", "error"],
+  ] as const)("puts a report whose file job died back to a usable status (was %s)", async (previousStatus, expected) => {
+    const progressId = `stranded-files-${previousStatus}`;
+    const executionToken = `stranded-attempt-${previousStatus}`;
+    const report = await AssetReport.create({
+      user: new mongoose.Types.ObjectId(),
+      grouping_mode: "single_lot",
+      imageUrls: [],
+      lots: [],
+      preview_data: { lots: [{ lot_id: "lot-1", title: "Loader" }] },
+      status: "processing",
+      files_generating: true,
+      files_regenerating: true,
+      job_id: progressId,
+      job_execution_token: executionToken,
+      job_status: "processing",
+      ...(previousStatus === "preview" ? {} : { generation_target_status: previousStatus }),
+      generation_progress: { stage: "generating_files", progressPercent: 40, previousStatus },
+    });
+    const job = await ReportJob.create({
+      type: "asset-preview-files",
+      reportId: String(report._id),
+      progressId,
+      payload: { progressId, notifyOwnerOnFailure: false },
+      status: "processing",
+      attempts: 3,
+      maxAttempts: 3,
+      lockedBy: "worker-that-ran-out-of-memory",
+      executionToken,
+      leaseUntil: new Date(Date.now() - 1_000),
+      queuedAt: new Date(Date.now() - 5_000),
+    });
+    const abortController = new AbortController();
+    const handler = vi.fn(async () => undefined);
+    const worker = startMongoReportWorker({ "asset-preview-files": handler }, { signal: abortController.signal });
+    try {
+      await vi.waitFor(async () => {
+        expect((await AssetReport.findById(report._id).lean())?.status).toBe(expected);
+      }, { timeout: 5_000, interval: 20 });
+      expect(handler).not.toHaveBeenCalled();
+      expect(await AssetReport.findById(report._id).lean()).toMatchObject({ job_status: "error", files_generating: false });
+      expect((await ReportJob.findById(job._id).lean())?.status).not.toBe("processing");
+    } finally {
+      abortController.abort();
+      await worker;
+    }
+  });
 });

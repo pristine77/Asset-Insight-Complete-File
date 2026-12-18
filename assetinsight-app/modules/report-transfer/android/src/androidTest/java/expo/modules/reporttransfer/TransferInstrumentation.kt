@@ -408,6 +408,8 @@ class TransferInstrumentation : Instrumentation() {
                     else { completions++; if (dropComplete && completions == 1) return; JSONObject().put("jobId", "fixture-job").put("reportId", "fixture-report")
                         .put("ownerId", "fixture-owner").put("sessionId", session).put("type", "asset").put("reusedAcceptance", reusedAcceptance) }
                 }
+                // No direct-to-storage targets here, so every scenario keeps the multipart route.
+                "/targets?" in route -> { status = 404; JSONObject() }
                 "/files/" in route -> {
                     val body = String(bytes, Charsets.ISO_8859_1); val start = body.indexOf("\r\n\r\n") + 4; val end = body.lastIndexOf("\r\n--")
                     check(start >= 4 && end > start); received = bytes.copyOfRange(start, end); check(received.contentEquals(expected))

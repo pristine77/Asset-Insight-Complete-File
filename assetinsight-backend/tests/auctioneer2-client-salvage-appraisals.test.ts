@@ -141,7 +141,7 @@ describe("Auctioneer 2.0 Salvage Appraisals (owner 2026-12-03)", () => {
       .rejects.toMatchObject({ code: "auctioneer2_invalid_response", ambiguousWrite: true });
   });
 
-  it("explains Auctioneer's own refusals and keeps other wording private", async () => {
+  it("explains Auctioneer's own refusals and shows its other wording without internals", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ error: "This Salvage Appraisal was never pushed to Asset Insight." }, 400)));
     await expect(uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }))
       .rejects.toMatchObject({ code: "SALVAGE_APPRAISAL_NOT_PUSHED", statusCode: 400 });
@@ -150,10 +150,16 @@ describe("Auctioneer 2.0 Salvage Appraisals (owner 2026-12-03)", () => {
     await expect(uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }))
       .rejects.toMatchObject({ code: "SALVAGE_APPRAISAL_NOT_FOUND", statusCode: 409 });
 
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ error: "Customer Jane Doe's secret detail" }, 400)));
+    // Owner 2026-12-17 (826258): Auctioneer's own reason is shown everywhere;
+    // only keys, addresses, HTML and program internals stay private.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ error: "This Appraisal report was already replaced today" }, 400)));
     const error = await uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }).catch((caught) => caught);
     expect(error).toBeInstanceOf(Auctioneer2ClientError);
-    expect(error.message).not.toContain("Jane");
+    expect(error.message).toBe("Auctioneer 2.0 rejected the request with status 400: This Appraisal report was already replaced today.");
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ error: "Upload failed at http://10.0.0.4/internal" }, 400)));
+    const hidden = await uploadSalvageAppraisalReportPdf("contract-sa", { bytes: PDF, filename: "r.pdf" }).catch((caught) => caught);
+    expect(hidden.message).toBe("Auctioneer 2.0 rejected the request with status 400.");
   });
 
   it("marks a lost answer as a write that may have happened", async () => {

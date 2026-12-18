@@ -105,6 +105,30 @@ describe.sequential("report draft revision compare-and-set", () => {
     expect(await ReportDraft.countDocuments()).toBe(1);
   });
 
+  // Deep check 2026-12-17 (contract 826138): every Lot Listing draft carries
+  // `auctionServiceSelections: {}`, which the database drops on save, so the
+  // retry after a dropped connection was refused as a conflict and the phone
+  // stopped backing the draft up ("request_conflict").
+  it("treats a retry as the same save when the draft holds empty objects", async () => {
+    const payload = {
+      ...draftPayload(1765900000000, "North Yard"),
+      type: "lotListing",
+      formData: { contractNo: "826138", auctionServiceSelections: {}, nested: { empty: {} } },
+      lots: [{ id: "lot-1", mainImages: [], extraImages: [], videoFiles: [], coverIndex: 0, specs: {} }],
+    };
+    const first = await request(app).post("/api/report-drafts").set(authHeaders()).send(payload);
+    const retry = await request(app).post("/api/report-drafts").set(authHeaders()).send(payload);
+
+    expect(first.status).toBe(200);
+    expect(retry.status).toBe(200);
+    expect(retry.body.idempotent).toBe(true);
+
+    const changed = await request(app).post("/api/report-drafts").set(authHeaders())
+      .send({ ...payload, formData: { ...payload.formData, auctionServiceSelections: { towing: true } } });
+    expect(changed.status).toBe(409);
+    expect(changed.body.code).toBe("DRAFT_REVISION_CONFLICT");
+  });
+
   it("rejects different content that reuses an existing revision", async () => {
     await request(app)
       .post("/api/report-drafts")

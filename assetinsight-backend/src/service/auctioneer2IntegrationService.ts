@@ -215,6 +215,45 @@ function isRecord(value: unknown): value is Auctioneer2Record {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+/*
+   A LOT NUMBER FIXED IN THE REPORT REACHES THE RETRY (deep check 2026-12-17).
+   A failed send retries its frozen copy of the report, so a lot whose number
+   Auctioneer refused (LOT_NUMBER_CONFLICT) sent the same refused number on
+   every Retry, even after the user corrected it (826258 lot tag 12, NB93571,
+   826152, 826188, 826110, 826236: 33 failed sends). On Retry, only a lot that
+   failed on its number and is not yet in Auctioneer takes its current number
+   from the report; everything else stays frozen.
+*/
+function withCorrectedLotNumbers(
+  manifest: Auctioneer2Record,
+  checkpoints: Array<{ status?: string; lastError?: string; conditionReportCompletedAt?: Date }> | undefined,
+  currentLots: unknown
+): Auctioneer2Record {
+  const frozen = isRecord(manifest.previewData) && Array.isArray(manifest.previewData.lots) ? manifest.previewData.lots : null;
+  const current = Array.isArray(currentLots) ? currentLots.filter(isRecord) : [];
+  if (!frozen || !Array.isArray(checkpoints) || current.length === 0) return manifest;
+  const text = (value: unknown) => typeof value === "string" ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+  const lotNumber = (lot: Auctioneer2Record) => text(lot.lot_number ?? lot.lotNumber);
+  const sameLot = (key: "lot_id" | "auctioneer_source_key", lot: Auctioneer2Record) => {
+    const value = text(lot[key]);
+    const matches = value ? current.filter((candidate) => text(candidate[key]) === value) : [];
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  let changed = false;
+  const lots = frozen.map((lot, index) => {
+    const checkpoint = checkpoints[index];
+    if (!isRecord(lot) || !checkpoint || checkpoint.status === "sent" || checkpoint.conditionReportCompletedAt) return lot;
+    if (!/^LOT_NUMBER_CONFLICT:|already uses this lot number|is already assigned within/.test(String(checkpoint.lastError || ""))) return lot;
+    const now = sameLot("lot_id", lot) || sameLot("auctioneer_source_key", lot);
+    const corrected = now ? lotNumber(now) : "";
+    if (!corrected || corrected === lotNumber(lot)) return lot;
+    changed = true;
+    const { lotNumber: _frozenNumber, ...rest } = lot;
+    return { ...rest, lot_number: corrected };
+  });
+  return changed ? { ...manifest, previewData: { ...(manifest.previewData as Auctioneer2Record), lots } } : manifest;
+}
+
 function getPath(record: Auctioneer2Record, path: string): unknown {
   let value: unknown = record;
   for (const part of path.split(".")) {
@@ -4175,10 +4214,10 @@ async function queueAuctioneerDeliveryLocked(
   const imageUrls = firstReportImageManifest(previewData.imageUrls, previewData.image_urls, report?.imageUrls, report?.image_urls);
   const resolvePhotos = createLotPhotoResolver(imageUrls, previewData.deleted_image_indexes, previewData.deleted_image_urls);
   const manifest = resumesCheckpoints
-    ? {
+    ? withCorrectedLotNumbers({
         ...savedManifest!,
         completeContract,
-      }
+      }, initial.delivery.lots as any, previewData.lots)
     : {
         workItemId,
         reportId: String(initial.linkedReportId),
@@ -4219,8 +4258,11 @@ async function queueAuctioneerDeliveryLocked(
       const key = lot.auctioneer_source_key;
       if (!key || !lot.lot_id || lotsToSend.filter((l: any) => l.auctioneer_source_key === key).length !== 1) continue;
       const check = checkpoints.find(cp => cp.sourceKey === key);
+      // Until 2026-12-17 Auctioneer's refusal reached here only as "status 409";
+      // since then it reads as its SCHEDULE_A_ITEM_REQUIRED explanation.
       if (!check || check.status !== "failed" || check.step !== "pending" || check.createdLotId || check.createdSubmissionId ||
-          check.lastError !== "Auctioneer 2.0 rejected the request with status 409.") continue;
+          (check.lastError !== "Auctioneer 2.0 rejected the request with status 409." &&
+            !String(check.lastError || "").startsWith("SCHEDULE_A_ITEM_REQUIRED:"))) continue;
       const matches = previewData.lots.filter((l: any) => l.auctioneer_source_key === key && l.lot_id === lot.lot_id);
       const link = matches.length === 1 ? scheduleAParentLotId(matches[0]) : "";
       if (link) replacements.set(key, link);

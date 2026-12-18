@@ -525,6 +525,37 @@ function reportGenerationToken(job: IReportJob): string {
   ).trim();
 }
 
+/*
+   A FILE JOB THAT DIES DOES NOT STRAND ITS REPORT (deep check 2026-12-17).
+   A file job's own error handler puts its report back (approved stays
+   approved, otherwise "error", which the preview can retry). A worker that
+   dies instead (out of memory on a big PDF or ZIP, a restart or deploy, a
+   lost lease) never runs it, and the report kept the "processing" that the
+   submit or the retry wrote: Submit, Retry and even Preview refused it, and
+   Delete was the only way out. Once the job has given up, such a report gets
+   the status its own handler would have chosen, from the status saved when
+   the files were queued (generation_progress.previousStatus).
+*/
+async function restoreStrandedFileJobReport(type: ReportJobType, reportId?: string): Promise<void> {
+  if (!reportId || !type.endsWith("-files")) return;
+  const lotListing = type.startsWith("lot-listing");
+  const asset = !lotListing && !type.startsWith("salvage-");
+  const Model: any = lotListing ? LotListing : asset ? AssetReport : SalvageReport;
+  const stranded = { _id: reportId, status: "processing", job_status: "error", files_generating: { $ne: true } };
+  const report = await Model.findOne(stranded)
+    .select("generation_progress.previousStatus generation_target_status")
+    .lean();
+  if (!report) return;
+  const previous = String(report.generation_progress?.previousStatus || "");
+  const target = String(report.generation_target_status || "");
+  const status = previous === "approved"
+    ? "approved"
+    : asset && (previous === "pending_approval" || target === "pending_approval")
+      ? "pending_approval"
+      : "error";
+  await Model.updateOne(stranded, { $set: { status } });
+}
+
 // Initial preview jobs can finish analysis before optional delivery artifacts.
 // Keep that durable preview visible if a later artifact step exhausts its retries.
 async function hasSavedPreviewLots(
@@ -926,6 +957,11 @@ async function claimNextJob(
           error
         );
       }
+      if (reportFailureTransitioned && isFileGenerationJob) {
+        await restoreStrandedFileJobReport(expiredJob.type, expiredJob.reportId).catch((error) =>
+          console.error("[ReportWorker] Stranded file-job report status was not restored:", error)
+        );
+      }
     }
 
     // The expired attempt can persist its final report immediately after our
@@ -1309,6 +1345,13 @@ async function failJob(
       console.error(
         "[ReportWorker] Report failure reconciliation failed:",
         reconciliationError
+      );
+    }
+    // The job's own handler normally restored the status already; this only
+    // acts when it could not (for example it lost ownership first).
+    if (!canRetry && reportFailureTransitioned && isFileGenerationJob) {
+      await restoreStrandedFileJobReport(job.type, job.reportId).catch((error) =>
+        console.error("[ReportWorker] Stranded file-job report status was not restored:", error)
       );
     }
   }
