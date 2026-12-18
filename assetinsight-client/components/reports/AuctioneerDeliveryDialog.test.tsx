@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
 }));
 
-vi.mock("@/services/auctioneer", () => ({
+vi.mock("@/services/auctioneer", async (importOriginal) => ({
+  closeAfterOtherReportsNote: (await importOriginal<typeof import("@/services/auctioneer")>()).closeAfterOtherReportsNote,
   default: {
     sendDelivery: mocks.sendDelivery,
     reconcileDelivery: mocks.reconcileDelivery,
@@ -195,6 +196,29 @@ describe("AuctioneerDeliveryDialog", () => {
         destination: "LottingBoard",
         completeContract: false,
       })
+    );
+  });
+
+  // Owner 2026-12-17: one person's reports on one contract go in any order;
+  // the close is offered on the last one, and the others say why it is not.
+  it("says the close comes on the last report while another report of the contract is unsent", async () => {
+    render(
+      <AuctioneerDeliveryDialog
+        open
+        delivery={{ ...assignedDelivery, canCompleteContract: false, closeAfterOtherReports: { count: 1, lotNumbers: ["14"] } }}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+      />
+    );
+
+    await screen.findByRole("button", { name: "Send report" });
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.getByText(
+      "Your other report for this contract (lot 14) isn't in Auctioneer yet. Send your reports in any order; the option to close your part appears on the last one."
+    )).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+    await waitFor(() =>
+      expect(mocks.sendDelivery).toHaveBeenCalledWith("work-100", { destination: "LottingBoard", completeContract: false })
     );
   });
 

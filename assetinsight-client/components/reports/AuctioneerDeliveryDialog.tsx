@@ -11,6 +11,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "@/components/ui/toast";
 import AuctioneerService, {
+  closeAfterOtherReportsNote,
   type AuctioneerDeliverySummary,
   type AuctioneerSendDeliveryInput,
 } from "@/services/auctioneer";
@@ -456,9 +457,14 @@ export default function AuctioneerDeliveryDialog({
                   </p>
                 </div>
               ) : delivery?.canCompleteContract === false ? (
-                // An older server that refuses any close for this work and
-                // names no scope: offer nothing rather than a box it rejects.
-                null
+                // The user's other reports on this contract go first (owner
+                // 2026-12-17); otherwise an older server that refuses any close
+                // for this work: offer nothing rather than a box it rejects.
+                closeAfterOtherReportsNote(delivery) ? (
+                  <p className="app-muted" style={{ margin: 0, fontSize: 13 }}>
+                    {closeAfterOtherReportsNote(delivery)}
+                  </p>
+                ) : null
               ) : (
                 <label
                   style={{

@@ -1927,6 +1927,61 @@ describe("Closing a user's part of the contract after delivery", () => {
     expect(upstream.closeContractPartForUser).toHaveBeenCalledTimes(1);
   });
 
+  // Owner 2026-12-17: one person's reports on one contract go in any order and
+  // never block each other; the close is offered only on the last one.
+  async function userWithTwoReports() {
+    const { user, workItem: first } = await scopedWorkItem();
+    const userId = String(user._id);
+    const secondLots = [{ lot_id: "second-lot", lot_number: "14", auctioneer_source_key: "source-second", title: "Second loader", description: "Second delivery", image_indexes: [] }];
+    const secondReport = await createLotListingReport(user._id, secondLots);
+    const second = await createLinkedScheduleAWorkItem({ userId: user._id, reportId: secondReport._id, reportType: "lotListing", lots: secondLots, cycleKey: "second-close", contractId: "contract-scoped", assignmentUserId: user._id, deliveryStatus: "ready" });
+    return { userId, first: String(first._id), second: String(second._id), secondReportId: secondReport._id };
+  }
+
+  it("offers Close my part only on the last of a user's reports on a contract", async () => {
+    const { userId, first, second } = await userWithTwoReports();
+    const { listAuctioneerDeliveries } = await import("../src/service/auctioneer2IntegrationService.js");
+
+    // Both unsent: neither offers the close, and each says which report is still to go.
+    await expect(getAuctioneerDeliverySummary(first, userId)).resolves.toMatchObject({
+      canCompleteContract: false, closeAfterOtherReports: { count: 1, lotNumbers: ["14"] },
+    });
+    await expect(getAuctioneerDeliverySummary(second, userId)).resolves.toMatchObject({
+      canCompleteContract: false, closeAfterOtherReports: { count: 1 },
+    });
+    const listed = await listAuctioneerDeliveries(userId);
+    expect(listed.map((row: any) => row.canCompleteContract)).toEqual([false, false]);
+
+    // Either can go first, without closing and without waiting.
+    await queueAuctioneerDelivery(second, userId, { destination: "LottingBoard", completeContract: false });
+    await runAuctioneerDeliveryJob(second, { attempt: 1 });
+    expect((await AuctioneerWorkItem.findById(second).lean())?.delivery.status).toBe("sent");
+
+    // The remaining one is now the last, so it offers the close.
+    const last: any = await getAuctioneerDeliverySummary(first, userId);
+    expect(last.canCompleteContract).toBe(true);
+    expect(last).not.toHaveProperty("closeAfterOtherReports");
+    expect((await listAuctioneerDeliveries(userId)).find((row: any) => row.workItemId === first)?.canCompleteContract).toBe(true);
+    await queueAuctioneerDelivery(first, userId, { destination: "LottingBoard", completeContract: true });
+    await runAuctioneerDeliveryJob(first, { attempt: 1 });
+    expect((await AuctioneerWorkItem.findById(first).lean())?.delivery.status).toBe("sent");
+    expect(upstream.closeContractPartForUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hold the close back for a report that was deleted", async () => {
+    const { userId, first, secondReportId } = await userWithTwoReports();
+    await LotListing.deleteOne({ _id: secondReportId });
+    await expect(getAuctioneerDeliverySummary(first, userId)).resolves.toMatchObject({ canCompleteContract: true });
+  });
+
+  it("keeps the close on Retry of a send that was already set to close", async () => {
+    const { userId, first } = await userWithTwoReports();
+    await AuctioneerWorkItem.updateOne({ _id: first }, { $set: { "delivery.status": "failed", "delivery.completeContract": true, "delivery.destination": "LottingBoard" } });
+    const retry: any = await getAuctioneerDeliverySummary(first, userId);
+    expect(retry).toMatchObject({ state: "failed", canCompleteContract: true, completeContract: true });
+    expect(retry).not.toHaveProperty("closeAfterOtherReports");
+  });
+
   // The client error class is imported in beforeAll, so build it lazily.
   it.each([
     ["a lost response", () => new Auctioneer2ClientError("Auctioneer 2.0 did not respond before the timeout.", { statusCode: 504, code: "auctioneer2_timeout" })],

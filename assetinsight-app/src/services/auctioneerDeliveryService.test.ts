@@ -368,3 +368,37 @@ it.each([
   expect(error).toBeInstanceOf(Error);
   expect(auctioneerDeliveryErrorMessage(error)).toBe(message);
 });
+
+/*
+   owner 2026-12-17: the close is offered on the last of a person's reports on
+   a contract, and a sent report can close the part when none offered it.
+*/
+describe('close my part on the last report', () => {
+  it('reads which other reports go first and drops malformed lot numbers', () => {
+    expect(parseAuctioneerDelivery({ ...fixture({ canCompleteContract: false }), closeAfterOtherReports: { count: 2, lotNumbers: ['14', '', 7, 'x'.repeat(41), '15'] } }))
+      .toMatchObject({ canCompleteContract: false, closeAfterOtherReports: { count: 2, lotNumbers: ['14', '15'] } });
+    expect(parseAuctioneerDelivery({ ...fixture(), closeAfterOtherReports: { count: 0 } })).not.toHaveProperty('closeAfterOtherReports');
+    expect(parseAuctioneerDelivery({ ...fixture(), closeAfterOtherReports: 'soon' })).not.toHaveProperty('closeAfterOtherReports');
+  });
+
+  it('closes the part of a sent report with its access revision and checks the receipt', async () => {
+    const sent = fixture({ state: 'sent', canSend: false });
+    jest.mocked(api.post).mockResolvedValue(envelope({ contractId: 'contract-1', closedAt: '2026-12-17T20:00:00.000Z', taskCompleted: false, alreadyCompleted: false, userStatus: 'completed' }));
+    await expect(service.closeContractPart(sent)).resolves.toEqual({
+      contractId: 'contract-1', closedAt: '2026-12-17T20:00:00.000Z', taskCompleted: false, userStatus: 'completed',
+    });
+    expect(api.post).toHaveBeenCalledWith('/auctioneer/contracts/contract-1/close-my-part', { accessRevision: 42 }, { skipAuthRefreshReplay: true, timeout: 30_000 });
+
+    jest.mocked(api.post).mockResolvedValue(envelope({ contractId: 'other-contract', closedAt: '2026-12-17T20:00:00.000Z', taskCompleted: true }));
+    await expect(service.closeContractPart(sent)).rejects.toThrow('Closing your part was not confirmed');
+  });
+
+  it('refuses to close from a report that is not sent, already closed or waiting for another report', async () => {
+    for (const delivery of [
+      fixture(),
+      fixture({ state: 'sent', canSend: false, contractClosedAt: '2026-12-17T20:00:00.000Z' }),
+      fixture({ state: 'sent', canSend: false, canCompleteContract: false }),
+    ]) await expect(service.closeContractPart(delivery)).rejects.toThrow('cannot be closed from here');
+    expect(api.post).not.toHaveBeenCalled();
+  });
+});

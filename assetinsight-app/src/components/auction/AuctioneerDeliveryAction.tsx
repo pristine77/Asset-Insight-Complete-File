@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   ScrollView,
   StyleSheet,
@@ -16,6 +17,8 @@ import { useAppTheme } from '../../context/ThemeContext';
 import { getAuthOperationEpoch } from '../../services/authSessionOperation';
 import auctioneerDeliveryService, {
   auctioneerDeliveryErrorMessage,
+  canCloseContractPart,
+  closeAfterOtherReportsNote,
   sameDeliveryIdentity,
   type AuctioneerDeliverySummary,
   type AuctioneerSendDeliveryInput,
@@ -99,6 +102,7 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
     useState<AuctioneerSendDeliveryInput['destination']>('LottingBoard');
   const [note, setNote] = useState('');
   const [completeContract, setCompleteContract] = useState(false);
+  const [closeError, setCloseError] = useState('');
   const mounted = useRef(true);
   const busyRef = useRef(false);
   const revision = useRef(0);
@@ -137,6 +141,7 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
     setBusy(false);
     setOpen(false);
     setError('');
+    setCloseError('');
   }, [identity, ownerId]);
   useEffect(() => {
     // A refreshed retry manifest or capability must never silently replace the choices confirmed here.
@@ -263,6 +268,62 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
     }
   };
 
+  /*
+     Close my part on a sent report (owner 2026-12-17). A person's reports on
+     one contract go in any order and the close is offered on the last one;
+     when the last two went together, neither offered it, so it is here.
+  */
+  const closePart = async () => {
+    if (busyRef.current || !ownerId || ownerId !== owner.current || !canCloseContractPart(delivery)) return;
+    const snapshot = delivery;
+    const epoch = getAuthOperationEpoch();
+    const expectedOwner = ownerId;
+    const token = ++revision.current;
+    const isCurrent = () =>
+      mounted.current &&
+      token === revision.current &&
+      expectedOwner === owner.current &&
+      epoch === getAuthOperationEpoch() &&
+      sameDeliveryIdentity(snapshot, currentDelivery.current);
+    busyRef.current = true;
+    setBusy(true);
+    setCloseError('');
+    try {
+      const result = await auctioneerDeliveryService.closeContractPart(snapshot);
+      if (!isCurrent()) return;
+      updated.current({
+        ...snapshot,
+        contractClosedAt: result.closedAt,
+        contractTaskCompleted: result.taskCompleted,
+        ...(result.userStatus ? { contractCloseUserStatus: result.userStatus } : {}),
+      });
+    } catch (cause) {
+      if (isCurrent()) setCloseError(auctioneerDeliveryErrorMessage(cause, 'Closing your part was not confirmed. Refresh Reports to check it before trying again.'));
+    } finally {
+      if (isCurrent()) {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    }
+  };
+
+  const confirmClosePart = () => {
+    if (busyRef.current || !canCloseContractPart(delivery)) return;
+    const label = delivery.contractNo ? `contract ${delivery.contractNo}` : 'this contract';
+    Alert.alert(
+      'Close your part?',
+      `Close your part of ${label}? Do this when you have nothing left to send. The contract closes in Auctioneer once every person assigned to it has closed theirs.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Close my part', style: 'destructive', onPress: () => void closePart() },
+      ]
+    );
+  };
+
+  const closeNote = !offersClose(delivery) && !(retrying && delivery.completeContract)
+    ? closeAfterOtherReportsNote(delivery)
+    : null;
+
   return (
     <View style={[styles.card, { borderColor: colors.border }]}>
       <Text accessibilityLiveRegion="polite" style={[styles.copy, { color: colors.textSecondary }]}>
@@ -291,6 +352,27 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
             {retrying ? 'Retry delivery' : 'Send to Auctioneer'}
           </Text>
         </TouchableOpacity>
+      ) : null}
+      {ownerId && canCloseContractPart(delivery) ? (
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel={`Close my part of ${delivery.contractNo ? `contract ${delivery.contractNo}` : 'this contract'}`}
+          accessibilityState={{ disabled: busy }}
+          disabled={busy}
+          onPress={confirmClosePart}
+          style={[
+            styles.button,
+            { borderWidth: 1, borderColor: colors.accent, opacity: busy ? 0.5 : 1 },
+          ]}>
+          <Text style={[styles.buttonText, { color: colors.accent }]}>
+            {busy ? 'Closing your part…' : 'Close my part'}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+      {closeError ? (
+        <Text accessibilityRole="alert" style={[styles.copy, { color: colors.danger }]}>
+          {closeError}
+        </Text>
       ) : null}
       <Modal
         visible={visible}
@@ -399,6 +481,9 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
                       : 'This closes the contract task after delivery succeeds.'}
                   </Text>
                 </TouchableOpacity>
+              ) : null}
+              {closeNote ? (
+                <Text style={[styles.copy, { color: colors.textSecondary }]}>{closeNote}</Text>
               ) : null}
               {!!error ? (
                 <Text accessibilityRole="alert" style={[styles.copy, { color: colors.danger }]}>

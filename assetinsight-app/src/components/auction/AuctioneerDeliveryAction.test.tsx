@@ -1,4 +1,5 @@
 import React from 'react';
+import { Alert } from 'react-native';
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { ThemeProvider } from '../../context/ThemeContext';
 import { invalidateAuthOperations } from '../../services/authSessionOperation';
@@ -20,7 +21,7 @@ jest.mock('../../services/auctioneerDeliveryService', () => {
   return {
     ...actual,
     __esModule: true,
-    default: { getDelivery: jest.fn(), sendDelivery: jest.fn() },
+    default: { getDelivery: jest.fn(), sendDelivery: jest.fn(), closeContractPart: jest.fn() },
   };
 });
 
@@ -475,5 +476,58 @@ describe('Proposal list delivery', () => {
   ])('says after sending whether the Proposal still waits (%p)', async (remainsInAssetInsight, text) => {
     await mount({ ...list, state: 'sent', canSend: false, proposalReturn: { itemCount: 2, remainsInAssetInsight } });
     expect(screen.getByText(text)).toBeTruthy();
+  });
+});
+
+/*
+   owner 2026-12-17: one person's reports on one contract go in any order and
+   never block each other; the close is offered on the last one only.
+*/
+describe('Close my part on the last report', () => {
+  it('offers no close while another report of the contract is unsent, says why, and sends false', async () => {
+    const waiting = { ...ready, canCompleteContract: false, closeAfterOtherReports: { count: 1, lotNumbers: ['14'] } };
+    jest.mocked(auctioneerDeliveryService.getDelivery).mockResolvedValue(waiting);
+    await mount(waiting);
+    await open();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByText(
+      "Your other report for this contract (lot 14) isn't in Auctioneer yet. Send your reports in any order; the option to close your part appears on the last one."
+    )).toBeTruthy();
+    await confirm();
+    await act(async () => {});
+    expect(auctioneerDeliveryService.sendDelivery).toHaveBeenCalledWith(
+      waiting,
+      expect.objectContaining({ completeContract: false })
+    );
+  });
+
+  it('closes the part from a sent report after confirmation', async () => {
+    const sent = { ...ready, state: 'sent' as const, canSend: false };
+    jest.mocked(auctioneerDeliveryService.closeContractPart).mockResolvedValue({
+      contractId: 'contract-a', closedAt: '2026-12-17T20:00:00.000Z', taskCompleted: true, userStatus: 'completed',
+    });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation((_title, _message, buttons) => {
+      void buttons?.find((button) => button.text === 'Close my part')?.onPress?.();
+    });
+    const { onUpdated } = await mount(sent);
+    await fireEvent.press(screen.getByRole('button', { name: 'Close my part of contract 93530' }));
+    await act(async () => {});
+    expect(alert).toHaveBeenCalledWith('Close your part?', expect.stringContaining('contract 93530'), expect.any(Array));
+    expect(auctioneerDeliveryService.closeContractPart).toHaveBeenCalledWith(sent);
+    expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({
+      contractClosedAt: '2026-12-17T20:00:00.000Z', contractTaskCompleted: true, contractCloseUserStatus: 'completed',
+    }));
+    alert.mockRestore();
+  });
+
+  it('offers no Close my part on a sent report while another report is unsent or once closed', async () => {
+    const view = await mount({ ...ready, state: 'sent', canSend: false, canCompleteContract: false, closeAfterOtherReports: { count: 1, lotNumbers: [] } });
+    expect(screen.queryByRole('button', { name: /Close my part/ })).toBeNull();
+    await view.rerender(
+      <ThemeProvider>
+        <AuctioneerDeliveryAction delivery={{ ...ready, state: 'sent', canSend: false, contractClosedAt: '2026-12-17T20:00:00.000Z' }} onUpdated={jest.fn()} />
+      </ThemeProvider>
+    );
+    expect(screen.queryByRole('button', { name: /Close my part/ })).toBeNull();
   });
 });

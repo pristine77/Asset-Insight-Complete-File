@@ -347,6 +347,12 @@ export type AuctioneerDeliverySummary = {
    * servers.
    */
   contractCompletionScope?: "user" | "contract";
+  /**
+   * The user's other reports on this contract that are not in Auctioneer yet
+   * (owner 2026-12-17: close my part goes on the last report). While any is
+   * left, canCompleteContract is false and the dialog says why.
+   */
+  closeAfterOtherReports?: { count: number; lotNumbers: string[] };
   destination?: "LottingBoard" | "OpToDoBoard";
   opTaskDescription?: string;
   completeContract?: boolean;
@@ -1026,6 +1032,24 @@ function normalizeSetup(value: unknown): AuctioneerWorkItemSetup {
   };
 }
 
+/**
+ * Why the close is not offered on this send (owner 2026-12-17): the user's
+ * other reports on the contract go first, in any order; the close appears on
+ * the last one.
+ */
+export function closeAfterOtherReportsNote(delivery: Pick<AuctioneerDeliverySummary, "closeAfterOtherReports" | "contractCompletionScope">): string | null {
+  const waiting = delivery.closeAfterOtherReports;
+  if (!waiting || waiting.count < 1) return null;
+  const lots = waiting.lotNumbers.length
+    ? ` (lot${waiting.lotNumbers.length === 1 ? "" : "s"} ${waiting.lotNumbers.join(", ")})`
+    : "";
+  const which = waiting.count === 1
+    ? `Your other report for this contract${lots} isn't`
+    : `Your ${waiting.count} other reports for this contract${lots} aren't`;
+  const close = delivery.contractCompletionScope === "user" ? "close your part" : "complete the contract";
+  return `${which} in Auctioneer yet. Send your reports in any order; the option to ${close} appears on the last one.`;
+}
+
 function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
   const raw = asRecord(value);
   const delivery = asRecord(raw.delivery);
@@ -1084,6 +1108,14 @@ function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
     completeContract: Boolean(
       delivery.completeContract ?? raw.completeContract
     ),
+    ...(() => {
+      const waiting = asRecord(raw.closeAfterOtherReports);
+      if (!Number.isSafeInteger(waiting.count) || waiting.count < 1) return {};
+      const lotNumbers = (Array.isArray(waiting.lotNumbers) ? waiting.lotNumbers : [])
+        .filter((value: unknown): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= 40)
+        .slice(0, 5);
+      return { closeAfterOtherReports: { count: waiting.count as number, lotNumbers } };
+    })(),
     contractClosedAt:
       textValue(delivery.contractClosedAt, raw.contractClosedAt) || undefined,
     contractTaskCompleted:

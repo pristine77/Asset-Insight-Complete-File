@@ -3887,21 +3887,81 @@ function effectiveDeliveryState(
   return stored;
 }
 
+/*
+   CLOSE MY PART GOES ON THE LAST REPORT (owner 2026-12-17). One person may
+   have several reports on one contract. They send them in any order, and no
+   send waits for or blocks another. Closing a part stops any further send on
+   that contract, so the close (the box on a send, and Close my part on a sent
+   report) is offered only once every other report of theirs on the contract,
+   in the same opening, is in Auctioneer. Until then the summary names those
+   reports' lot numbers so the screen can say why. A deleted report no longer
+   counts. A failed send that was set to close keeps that choice: a retry must
+   keep its original settings.
+*/
+type UnsentReportsOnContract = { count: number; lotNumbers: string[] };
+type DeliveryCandidate = { workItem: any; report: Record<string, any> | null };
+
+function reportLotNumbers(report: Record<string, any> | null): string[] {
+  const lots = Array.isArray(report?.preview_data?.lots) ? report!.preview_data.lots : Array.isArray(report?.lots) ? report!.lots : [];
+  return lots.map((lot: any) => {
+    const value = lot?.lot_number ?? lot?.lotNumber;
+    return typeof value === "string" ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+  }).filter(Boolean);
+}
+
+function unsentReportsBesides(
+  workItem: any,
+  revisionOf: (item: any) => unknown,
+  candidates: ReadonlyArray<DeliveryCandidate>
+): UnsentReportsOnContract {
+  const opening = String(revisionOf(workItem) ?? "");
+  const unsent = candidates.filter(({ workItem: other, report }) =>
+    String(other._id) !== String(workItem._id) &&
+    other.contract?.id === workItem.contract?.id &&
+    String(revisionOf(other) ?? "") === opening &&
+    other.status !== "abandoned" &&
+    other.delivery?.status !== "sent" &&
+    Boolean(report));
+  const lotNumbers = [...new Set(unsent.flatMap(({ report }) => reportLotNumbers(report)))];
+  return { count: unsent.length, lotNumbers };
+}
+
+/** The user's other linked reports on this work item's contract (not Salvage), with their reports. */
+async function otherDeliveriesOnContract(workItem: any, userId: string): Promise<DeliveryCandidate[]> {
+  const others = await AuctioneerWorkItem.find({
+    _id: { $ne: workItem._id },
+    claimedBy: userId,
+    "contract.id": workItem.contract.id,
+    linkedReportId: { $exists: true },
+    selectedReportType: { $ne: "salvage" },
+    kind: { $ne: SALVAGE_APPRAISAL_KIND },
+    status: { $ne: "abandoned" },
+    "delivery.status": { $ne: "sent" },
+  }).lean();
+  const reports = await Promise.all(others.map((other) => loadLinkedReport(other)));
+  return others.map((other, index) => ({ workItem: other, report: reports[index] as Record<string, any> | null }));
+}
+
 /**
  * `captureState` is the contract's capture state for the work item's user, when
  * read: a never-sent capture from an earlier opening then reports the current
- * opening it carries into on send (reportedCaptureRevision).
+ * opening it carries into on send (reportedCaptureRevision). `unsentReports`,
+ * when read, holds back the close until the user's other reports on the
+ * contract are in (CLOSE MY PART GOES ON THE LAST REPORT).
  */
 function publicDeliverySummary(
   workItem: IAuctioneerWorkItem | any,
   report: Record<string, any> | null,
-  captureState?: { status?: string | null; accessRevision?: string | number | null } | null
+  captureState?: { status?: string | null; accessRevision?: string | number | null } | null,
+  unsentReports?: UnsentReportsOnContract
 ) {
   const accessRevision = captureState === undefined
     ? workItem.contractAccessRevision
     : reportedCaptureRevision(workItem, captureState);
   const readiness = linkedReportEligibility(workItem.selectedReportType, report);
   const state = effectiveDeliveryState(workItem, readiness.eligible);
+  const closeWaitsForOtherReports = Boolean(unsentReports?.count) &&
+    !(state === "failed" && workItem.delivery?.completeContract === true);
   /*
      What "complete the contract" means for this delivery. Assigned work closes
      the user's OWN part — Auctioneer completes the contract once every
@@ -3933,7 +3993,10 @@ function publicDeliverySummary(
     opTaskDescription: workItem.delivery?.opTaskDescription || null,
     // A Proposal list leaves the queue by itself once every listed item is
     // back (owner 2026-10-28); nobody closes it, so the choice is not offered.
-    canCompleteContract: !proposalList,
+    canCompleteContract: !proposalList && !closeWaitsForOtherReports,
+    ...(closeWaitsForOtherReports && !proposalList ? {
+      closeAfterOtherReports: { count: unsentReports!.count, lotNumbers: unsentReports!.lotNumbers.slice(0, 5) },
+    } : {}),
     ...(proposalList ? { proposalList: true } : {}),
     ...(proposalReturn ? {
       proposalReturn: {
@@ -3995,11 +4058,15 @@ export async function listAuctioneerDeliveries(userId: string) {
     Promise.all(workItems.map((workItem) => loadLinkedReport(workItem))),
     getAuctioneerContractCaptureStates(workItems.map((workItem) => ({ contractId: workItem.contract.id, userId }))),
   ]);
+  const stateOf = (item: any) => states.get(auctioneerContractStateId(item.contract.id, userId)) ?? null;
+  const openingOf = (item: any) => reportedCaptureRevision(item, stateOf(item));
+  const candidates = workItems.map((workItem, index) => ({ workItem, report: reports[index] as Record<string, any> | null }));
   return workItems.map((workItem, index) =>
     publicDeliverySummary(
       workItem,
       reports[index] as Record<string, any> | null,
-      states.get(auctioneerContractStateId(workItem.contract.id, userId)) ?? null
+      stateOf(workItem),
+      unsentReportsBesides(workItem, openingOf, candidates)
     )
   );
 }
@@ -4015,11 +4082,13 @@ export async function getAuctioneerDeliverySummary(workItemId: string, userId: s
   if (!workItem || !workItem.linkedReportId || workItem.selectedReportType === "salvage" || workItem.kind === SALVAGE_APPRAISAL_KIND) {
     throw new Auctioneer2ServiceError("Delivery not found.", 404, "delivery_not_found");
   }
-  const [report, captureState] = await Promise.all([
+  const [report, captureState, others] = await Promise.all([
     loadLinkedReport(workItem) as Promise<Record<string, any> | null>,
     getAuctioneerContractCaptureState(workItem.contract.id, userId),
+    otherDeliveriesOnContract(workItem, userId),
   ]);
-  return publicDeliverySummary(workItem, report, captureState ?? null);
+  const openingOf = (item: any) => reportedCaptureRevision(item, captureState ?? null);
+  return publicDeliverySummary(workItem, report, captureState ?? null, unsentReportsBesides(workItem, openingOf, others));
 }
 
 function validateDestination(

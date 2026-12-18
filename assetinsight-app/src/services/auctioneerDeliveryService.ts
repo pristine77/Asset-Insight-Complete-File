@@ -44,6 +44,43 @@ export interface AuctioneerDeliverySummary {
   proposalList?: boolean;
   /** What the last send returned to Auctioneer; null before it is sent. */
   proposalReturn?: AuctioneerProposalReturn | null;
+  /**
+   * owner 2026-12-17: the user's other reports on this contract that are not
+   * in Auctioneer yet. They send in any order; the close is offered on the
+   * last one, so while any is left canCompleteContract is false.
+   */
+  closeAfterOtherReports?: { count: number; lotNumbers: string[] };
+}
+
+/** Auctioneer's answer to Close my part. */
+export interface AuctioneerContractPartClose {
+  contractId: string;
+  closedAt: string;
+  taskCompleted: boolean;
+  userStatus?: 'completed' | 'revoked';
+}
+
+/** Why the close is not offered on this send (owner 2026-12-17). */
+export function closeAfterOtherReportsNote(delivery: Pick<AuctioneerDeliverySummary, 'closeAfterOtherReports' | 'contractCompletionScope'>): string | null {
+  const waiting = delivery.closeAfterOtherReports;
+  if (!waiting || waiting.count < 1) return null;
+  const lots = waiting.lotNumbers.length
+    ? ` (lot${waiting.lotNumbers.length === 1 ? '' : 's'} ${waiting.lotNumbers.join(', ')})`
+    : '';
+  const which = waiting.count === 1
+    ? `Your other report for this contract${lots} isn't`
+    : `Your ${waiting.count} other reports for this contract${lots} aren't`;
+  const close = delivery.contractCompletionScope === 'user' ? 'close your part' : 'complete the contract';
+  return `${which} in Auctioneer yet. Send your reports in any order; the option to ${close} appears on the last one.`;
+}
+
+/**
+ * Close my part on a sent report (owner 2026-12-17): for when the last two
+ * reports of a contract went together, so neither offered the close.
+ */
+export function canCloseContractPart(delivery: AuctioneerDeliverySummary): boolean {
+  return delivery.state === 'sent' && delivery.contractCompletionScope === 'user' &&
+    delivery.canCompleteContract === true && delivery.proposalList !== true && !delivery.contractClosedAt;
 }
 
 export interface AuctioneerProposalReturn {
@@ -199,6 +236,15 @@ export function parseAuctioneerDelivery(value: unknown): AuctioneerDeliverySumma
     result.proposalList = true;
     result.proposalReturn = parseProposalReturn(value.proposalReturn);
   }
+  const waiting = record(value.closeAfterOtherReports) ? value.closeAfterOtherReports : null;
+  if (waiting && typeof waiting.count === 'number' && Number.isSafeInteger(waiting.count) && waiting.count >= 1) {
+    result.closeAfterOtherReports = {
+      count: waiting.count,
+      lotNumbers: (Array.isArray(waiting.lotNumbers) ? waiting.lotNumbers : [])
+        .filter((lot): lot is string => typeof lot === 'string' && Boolean(lot.trim()) && lot.length <= 40)
+        .slice(0, 5),
+    };
+  }
   return result;
 }
 
@@ -325,6 +371,31 @@ class AuctioneerDeliveryService {
       }
       return { workItemId: expected.workItemId, reportId: value.reportId, reportType: target, previousReportId: expected.reportId };
     }, REPORT_TYPE_CHANGE_UNCONFIRMED, reportTypeChangeErrorMessage);
+  }
+
+  /** Closes the signed-in user's own part of the contract; the server takes the user from the session. */
+  closeContractPart(delivery: AuctioneerDeliverySummary): Promise<AuctioneerContractPartClose> {
+    return scoped(async () => {
+      const expected = parseAuctioneerDelivery(delivery);
+      if (!canCloseContractPart(expected)) throw deliveryError('Your part of this contract cannot be closed from here. Refresh Reports to check it.');
+      const value = readEnvelope(await api.post(
+        `/auctioneer/contracts/${encodeURIComponent(expected.contractId)}/close-my-part`,
+        expected.accessRevision === undefined ? {} : { accessRevision: expected.accessRevision },
+        { skipAuthRefreshReplay: true, timeout: 30_000 }
+      ));
+      // An empty or mismatched success is not a receipt for closing this contract.
+      if (!record(value) || value.contractId !== expected.contractId ||
+        typeof value.closedAt !== 'string' || !Number.isFinite(Date.parse(value.closedAt)) ||
+        typeof value.taskCompleted !== 'boolean' ||
+        (value.taskCompleted !== true && value.userStatus !== 'completed' && value.userStatus !== 'revoked')
+      ) throw deliveryError('Closing your part was not confirmed. Refresh Reports to check it before trying again.');
+      return {
+        contractId: expected.contractId,
+        closedAt: value.closedAt,
+        taskCompleted: value.taskCompleted,
+        ...(value.userStatus === 'completed' || value.userStatus === 'revoked' ? { userStatus: value.userStatus } : {}),
+      };
+    }, 'Closing your part was not confirmed. Refresh Reports to check it before trying again.');
   }
 
   reconcileDelivery(delivery: AuctioneerDeliverySummary, input: AuctioneerReconcileDeliveryInput): Promise<AuctioneerDeliverySummary> {
