@@ -223,7 +223,15 @@ function isRecord(value: unknown): value is Auctioneer2Record {
    826152, 826188, 826110, 826236: 33 failed sends). On Retry, only a lot that
    failed on its number and is not yet in Auctioneer takes its current number
    from the report; everything else stays frozen.
+
+   A send that failed before 2026-12-17 saved Auctioneer's refusal only as
+   "status 409" (its reason was dropped; see auctioneer2Client.ts), and most
+   of those were this refusal. Such a lot takes the corrected number too, so
+   the user's first Retry after fixing it sends it (owner 2026-12-18, 826188:
+   lot 40 refused four times). If the 409 was something else, Auctioneer now
+   says what, and the number is the one the user chose.
 */
+const LEGACY_AUCTIONEER_409 = "Auctioneer 2.0 rejected the request with status 409.";
 function withCorrectedLotNumbers(
   manifest: Auctioneer2Record,
   checkpoints: Array<{ status?: string; lastError?: string; conditionReportCompletedAt?: Date }> | undefined,
@@ -243,7 +251,9 @@ function withCorrectedLotNumbers(
   const lots = frozen.map((lot, index) => {
     const checkpoint = checkpoints[index];
     if (!isRecord(lot) || !checkpoint || checkpoint.status === "sent" || checkpoint.conditionReportCompletedAt) return lot;
-    if (!/^LOT_NUMBER_CONFLICT:|already uses this lot number|is already assigned within/.test(String(checkpoint.lastError || ""))) return lot;
+    const lastError = String(checkpoint.lastError || "").trim();
+    if (lastError !== LEGACY_AUCTIONEER_409 &&
+        !/^LOT_NUMBER_CONFLICT:|already uses this lot number|is already assigned within/.test(lastError)) return lot;
     const now = sameLot("lot_id", lot) || sameLot("auctioneer_source_key", lot);
     const corrected = now ? lotNumber(now) : "";
     if (!corrected || corrected === lotNumber(lot)) return lot;

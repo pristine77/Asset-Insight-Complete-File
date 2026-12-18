@@ -880,6 +880,30 @@ describe("Auctioneer CR lot numbers", () => {
     expect(saved.delivery.manifest.previewData.lots[0]).toMatchObject({ lot_number: "1515", title: "Reviewed vehicle" });
   });
 
+  // Owner 2026-12-18 (826188, lot 40 refused four times): a send that failed
+  // before Auctioneer's reason was read saved only "status 409". The first
+  // Retry after the number is corrected sends the corrected number.
+  it("sends the corrected number when Retry follows a refusal saved only as status 409", async () => {
+    const { workItem, report } = await queued("asset", "40");
+    upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError(
+      "Auctioneer 2.0 rejected the request with status 409.",
+      { statusCode: 409, code: "auctioneer2_upstream_error", upstreamStatus: 409 }
+    ));
+    await expect(runAuctioneerDeliveryJob(String(workItem._id))).rejects.toThrow("status 409");
+    expect((await AuctioneerWorkItem.findById(workItem._id).lean())?.delivery.lots[0].lastError)
+      .toBe("Auctioneer 2.0 rejected the request with status 409.");
+    await AssetReport.updateOne({ _id: report._id }, { $set: { "preview_data.lots.0.lot_number": "1438" } });
+    await queueAuctioneerDelivery(String(workItem._id), String(report.user), { destination: "LottingBoard", completeContract: false });
+    upstream.getLot.mockImplementation(async () => upstream.completeConditionReport.mock.calls.length >= 2
+      ? { id: "upstream-lot", status: "Lotting", lotNumber: "1438", conditionReportDone: true, photos: [] }
+      : { id: "upstream-lot", status: "OpToDo", conditionReportDone: false, photos: [] });
+    await runAuctioneerDeliveryJob(String(workItem._id));
+
+    expect(upstream.completeConditionReport.mock.calls[0][1]).toMatchObject({ lotNumber: "40" });
+    expect(upstream.completeConditionReport.mock.calls[1][1]).toMatchObject({ lotNumber: "1438" });
+    expect((await AuctioneerWorkItem.findById(workItem._id).lean())?.delivery.status).toBe("sent");
+  });
+
   it("keeps the frozen lot number when Retry follows any other failure", async () => {
     const { workItem, report } = await queued("asset", "12");
     upstream.completeConditionReport.mockRejectedValueOnce(new Auctioneer2ClientError("Auctioneer 2.0 rejected the request with status 400: Estimated value is invalid.", { statusCode: 400, code: "auctioneer2_validation_error", upstreamStatus: 400 }));
