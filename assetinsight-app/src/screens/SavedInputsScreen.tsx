@@ -13,6 +13,7 @@ import { Feather } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppTheme, type AppThemeColors } from '../context/ThemeContext';
 import api from '../services/api';
+import { serverReason } from '../services/serverReason';
 import ListNumberBadge from '../components/ListNumberBadge';
 
 interface SavedInput {
@@ -58,7 +59,8 @@ export default function SavedInputsScreen({
       setSavedInputs(Array.isArray(data?.data) ? data.data : []);
     } catch (error) {
       console.error('Error fetching saved inputs:', error);
-      Alert.alert('Unable to load', 'Saved inputs could not be loaded. Pull down to try again.');
+      const reason = serverReason(error);
+      Alert.alert('Unable to load', reason ? `Saved inputs could not be loaded. ${reason}` : 'Saved inputs could not be loaded. Pull down to try again.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -85,8 +87,8 @@ export default function SavedInputsScreen({
           try {
             await api.delete(`/saved-inputs/${id}`);
             setSavedInputs((current) => current.filter((item) => item._id !== id));
-          } catch {
-            Alert.alert('Delete failed', 'The saved input could not be deleted.');
+          } catch (error) {
+            Alert.alert('Delete failed', serverReason(error) || 'The saved input could not be deleted.');
           }
         },
       },

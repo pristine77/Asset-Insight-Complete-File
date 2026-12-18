@@ -16,6 +16,7 @@ import {
 import { getAndroidReinstallId } from "./deviceReinstallIdentity";
 import { getAppVersionLabel } from './appVersion';
 import { captureAuthOperation, getAuthOperationEpoch, mutateAuthSession, staleAuthOperation } from './authSessionOperation';
+import { withServerReason } from './serverReason';
 
 declare module 'axios' {
   interface AxiosRequestConfig {
@@ -134,6 +135,9 @@ api.interceptors.response.use(
   async (error: any) => {
     const originalRequest = error.config;
     if (originalRequest?._authEpoch != null && originalRequest._authEpoch !== getAuthOperationEpoch()) return Promise.reject(staleAuthOperation());
+    // Every screen that shows error.message shows what the server said (services/serverReason.ts).
+    const reading = withServerReason(error);
+    if (reading instanceof Promise) await reading;
     const assertCurrent = captureAuthOperation();
     const status = error.response?.status;
     const responseData = error.response?.data;

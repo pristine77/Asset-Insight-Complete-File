@@ -31,6 +31,9 @@ import type { ReportTypeChangeResult } from '../services/auctioneerDeliveryServi
 import useReportDeliveries from '../components/auction/useReportDeliveries';
 import ListNumberBadge from '../components/ListNumberBadge';
 
+import { downloadRefusal } from "../services/downloadRefusal";
+import { serverReason } from "../services/serverReason";
+
 // Expo SDK 54 keeps downloadAsync in the legacy file-system surface.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const FileSystem = require('expo-file-system/legacy');
@@ -335,9 +338,10 @@ const ReportsScreenModern = ({
 
       next.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setReports(next);
-    } catch {
+    } catch (error) {
       if (!current()) return;
-      setLoadError('Reports could not be loaded. Check your connection and try again.');
+      const reason = serverReason(error);
+      setLoadError(reason ? `Reports could not be loaded. ${reason}` : 'Reports could not be loaded. Check your connection and try again.');
     } finally {
       if (current()) {
         setLoading(false);
@@ -411,7 +415,7 @@ const ReportsScreenModern = ({
       const result = protectedFile
         ? await downloadApprovedReportFile(url, path)
         : await FileSystem.downloadAsync(url, path);
-      if (result.status < 200 || result.status >= 300) throw new Error(`Server returned ${result.status}`);
+      if (result.status < 200 || result.status >= 300) throw await downloadRefusal(result);
       if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is not available on this device.');
       await Sharing.shareAsync(result.uri, { dialogTitle: `Save ${filename}` });
       setTimeout(() => void FileSystem.deleteAsync(result.uri, { idempotent: true }).catch(() => undefined), 10_000);

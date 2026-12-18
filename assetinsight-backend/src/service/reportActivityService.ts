@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 import { randomUUID } from "node:crypto";
 import { ReportActivity, ReportActivityEvent, ReportActivityDeletion } from "../models/reportActivity.model.js";
 import { activityChanges, activityHash, activitySnapshot, CLIENT_ACTIVITY_ACTIONS } from "../utils/reportActivitySnapshot.js";
-import { currentActivityContext } from "../utils/reportActivityContext.js";
+import { currentActivityContext, reportActivityContext } from "../utils/reportActivityContext.js";
+import { readableReason } from "../utils/privateDiagnostic.js";
 
 export class ActivityError extends Error {
   constructor(message: string, public statusCode = 400, public code = "INVALID_ACTIVITY") { super(message); }
@@ -247,8 +248,11 @@ export async function recordRejectedActivityRequest(req: any, status: number, at
     match[3] === "preview" ? "preview_saved" : match[3] === "cancel-processing" ? "cancelled" :
       ["resubmit", "retry-processing"].includes(match[3]) ? "retry_requested" : "submission_requested";
   const eventId = randomUUID(), now = new Date();
+  // The reason the user was given, when it is safe to keep (owner 2026-12-18).
+  const reason = readableReason(reportActivityContext.getStore()?.rejectedReason, 400);
+  const said = reason ? `: ${/[.!?…]$/.test(reason) ? reason : `${reason}.`}` : ".";
   const data = { beforeCounts: snapshot.counts, afterCounts: snapshot.counts, fields: [], lots: [], uploadLogo: snapshot.watermark,
-    cameraStamp: "not_recorded", error: `Request rejected (HTTP ${status}). No successful ${action.includes("deleted") ? "deletion" : "operation"} was confirmed.` };
+    cameraStamp: "not_recorded", error: `Request rejected (HTTP ${status})${said} No successful ${action.includes("deleted") ? "deletion" : "operation"} was confirmed.` };
   const entry: ActivityEntry = { stream: { _id: streamId, activityId: row.activity_id || snapshot.activityId, owner: snapshot.owner,
     reportType: snapshot.reportType, contract: snapshot.contract, reportId: snapshot.reportId, source: context.source, latestCounts: snapshot.counts },
     event: { _id: activityHash(`${streamId}\0${eventId}`), activity: streamId, eventId, owner: snapshot.owner,

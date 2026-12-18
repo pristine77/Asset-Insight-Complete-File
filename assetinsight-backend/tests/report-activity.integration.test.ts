@@ -263,6 +263,32 @@ describe("durable report activity", () => {
     expect((await ReportActivity.findOne().lean() as any).deleted).toBe(false);
     expect(await Asset.findById(row._id)).not.toBeNull();
   });
+  let refusal: { status: number; body: unknown } = { status: 400, body: {} }, refusalRoute = false;
+  // Owner 2026-12-18, "can all error speak clear reason?": a refused request
+  // keeps the reason the user was given, unless it could carry internals.
+  it.each([
+    [400, { success: false, message: "Lot 3 needs a fair market value before you submit." },
+      "Request rejected (HTTP 400): Lot 3 needs a fair market value before you submit. No successful operation was confirmed."],
+    [409, { error: "This report is already being processed" },
+      "Request rejected (HTTP 409): This report is already being processed. No successful operation was confirmed."],
+    [500, { message: "E11000 duplicate key error collection: reports index: _id_" },
+      "Request rejected (HTTP 500). No successful operation was confirmed."],
+  ])("records the reason a refused report request was given (HTTP %s)", async (status, body, expected) => {
+    const row = await fixture();
+    refusal = { status, body };
+    if (!refusalRoute) {
+      refusalRoute = true;
+      app.post("/api/asset/:id/submit-approval", (_req, res) => { res.status(refusal.status).json(refusal.body); });
+    }
+    await request(app).post(`/api/asset/${row._id}/submit-approval`).set("test-role", "user").send({}).expect(status);
+    let event: any = null;
+    for (let i = 0; i < 40 && !event; i++) {
+      await waitForActivityDispatch();
+      event = await ReportActivityEvent.findOne({ action: "submission_requested" }).lean();
+      if (!event) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(event).toMatchObject({ outcome: "failed", data: { error: expected } });
+  });
   it("fences an account change between reading a local outbox and sending it", async () => {
     const response = await request(app).post("/events").set("test-role", "user").send({ ownerId: String(other), events: [rawEvent()] });
     expect(response.status).toBe(403); expect(await ReportActivity.countDocuments()).toBe(0);

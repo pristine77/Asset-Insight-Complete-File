@@ -74,6 +74,7 @@ import {
   AssetLotConditionEditor,
 } from "../components/reports/AssetConditionControls";
 
+import { downloadRefusal } from "../services/downloadRefusal";
 const FileSystem = require("expo-file-system/legacy");
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
 type SpecFieldEditorState = {
@@ -2741,7 +2742,7 @@ const PreviewScreen = ({
       const downloadPath = `${docDir}${Date.now()}_CR_${safeReportId}.pdf`;
       const downloadResult = await FileSystem.downloadAsync(conditionalReportUrl, downloadPath);
       if (downloadResult.status !== 200) {
-        throw new Error(`Server returned status ${downloadResult.status}`);
+        throw await downloadRefusal(downloadResult);
       }
       const sharingAvailable = await Sharing.isAvailableAsync();
       if (sharingAvailable) {
@@ -2771,7 +2772,7 @@ const PreviewScreen = ({
       const downloadPath = `${docDir}${Date.now()}_CR_${safeReportId}.docx`;
       const downloadResult = await FileSystem.downloadAsync(conditionalReportDocxUrl, downloadPath);
       if (downloadResult.status !== 200) {
-        throw new Error(`Server returned status ${downloadResult.status}`);
+        throw await downloadRefusal(downloadResult);
       }
       const sharingAvailable = await Sharing.isAvailableAsync();
       if (sharingAvailable) {

@@ -6,6 +6,7 @@ import { ArrowLeft, Bell, CheckCheck, ChevronRight, ListChecks, Trash2, X } from
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import useSWR, { mutate } from "swr";
 import { toast } from "@/components/ui/toast";
+import { serverReason } from "@/lib/serverReason";
 import {
   notificationCacheKey,
   NotificationsService,
@@ -129,8 +130,8 @@ function NotificationInbox({ onClose, ownerId, session }: {
     try {
       await NotificationsService.markAllRead();
       await refreshNotificationCaches();
-    } catch {
-      if (isCurrent()) toast.error("Notifications could not be marked as read.");
+    } catch (error) {
+      if (isCurrent()) toast.error(serverReason(error) || "Notifications could not be marked as read.");
     }
   };
 

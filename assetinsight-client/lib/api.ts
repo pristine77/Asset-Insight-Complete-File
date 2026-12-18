@@ -12,6 +12,7 @@ import {
   type AuthSessionSnapshot,
 } from "./auth-storage";
 import { getDeviceKey, type RestrictedDeviceAccess } from "./device-access";
+import { withServerReason } from "./serverReason";
 
 const API = axios.create({
   baseURL: API_BASE,
@@ -106,6 +107,9 @@ API.interceptors.response.use(
     const originalRequest: RetriableAxiosConfig = error.config || {};
     const session = originalRequest._authSession;
     if (session && !isAuthSessionCurrent(session)) return Promise.reject(new AuthSessionChangedError());
+    // Every screen that shows error.message shows what the server said (lib/serverReason.ts).
+    const reading = withServerReason(error);
+    if (reading instanceof Promise) await reading;
     const status = error?.response?.status;
     const responseData = error?.response?.data as RestrictedDeviceAccess | undefined;
     const responseCode = String((responseData as any)?.code || "");

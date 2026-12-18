@@ -122,3 +122,15 @@ it('continues enforcing real device rejection on public auth requests', async ()
   expect(storage.clearSecureSession).toHaveBeenCalledTimes(1);
   expect(storage.emitRestrictedDeviceAccess).toHaveBeenCalledWith(expect.objectContaining({ authState: 'revoked' }), expect.any(Function));
 });
+
+// Owner 2026-12-18, "can all error speak clear reason?": a refused request
+// reaches every screen with the server's sentence, not axios's status text.
+it('puts the server\'s reason in a refused request\'s message', async () => {
+  const error = Object.assign(new Error('Request failed with status code 409'), {
+    response: { status: 409, data: { message: 'Your part of this contract is already closed.' } }, config: { headers: {} },
+  });
+  await expect(rejectResponse(error)).rejects.toMatchObject({
+    message: 'Your part of this contract is already closed.',
+    transportMessage: 'Request failed with status code 409',
+  });
+});

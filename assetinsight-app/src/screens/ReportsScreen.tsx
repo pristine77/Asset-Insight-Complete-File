@@ -22,6 +22,8 @@ import * as MediaLibrary from "expo-media-library";
 import * as Sharing from "expo-sharing";
 import assetService, { AssetReport } from "../services/assetService";
 import api from "../services/api";
+import { downloadRefusal } from "../services/downloadRefusal";
+import { serverReason } from "../services/serverReason";
 import AssetMergeSheet from "../components/AssetMergeSheet";
 
 interface RealEstateReport {
@@ -332,7 +334,8 @@ const ReportsScreen = ({
       setReports(groups);
     } catch (e: any) {
       console.error("Failed to fetch reports:", e);
-      Alert.alert("Error", "Failed to load reports");
+      const reason = serverReason(e);
+      Alert.alert("Error", reason ? `Failed to load reports. ${reason}` : "Failed to load reports");
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -418,7 +421,7 @@ const ReportsScreen = ({
       console.log("[Download] Result uri:", downloadResult.uri);
       
       if (downloadResult.status !== 200) {
-        throw new Error(`Server returned status ${downloadResult.status}`);
+        throw await downloadRefusal(downloadResult);
       }
       
       // Verify file exists
@@ -517,7 +520,7 @@ const ReportsScreen = ({
       console.log("[ZipDownload] Status:", downloadResult.status);
       
       if (downloadResult.status !== 200) {
-        throw new Error(`Server returned status ${downloadResult.status}`);
+        throw await downloadRefusal(downloadResult);
       }
       
       const fileInfo = await FileSystem.getInfoAsync(downloadResult.uri);
@@ -576,7 +579,7 @@ const ReportsScreen = ({
       console.log("[ExtractDownload] Status:", downloadResult.status);
 
       if (downloadResult.status !== 200) {
-        throw new Error(`Server returned status ${downloadResult.status}`);
+        throw await downloadRefusal(downloadResult);
       }
 
       const fileInfo = await FileSystem.getInfoAsync(downloadResult.uri);

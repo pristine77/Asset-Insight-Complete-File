@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { hasRequiredReportFiles } from "./reportFileState.js";
+import { readableReason } from "./privateDiagnostic.js";
 
 export const activityHash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 export const DRAFT_UPLOAD_ACTIONS = ["draft_upload_started", "draft_upload_resumed", "draft_upload_progress", "draft_upload_interrupted", "draft_upload_finished"] as const;
@@ -82,12 +83,17 @@ export function activitySnapshot(raw: any, model: string) {
     error: safeActivityIssue(doc.job_error || doc.error_message || doc.lastError || doc.delivery?.lastError),
   };
 }
+/*
+   The admin activity log shows what went wrong in its own words (owner
+   2026-12-18, "can all error speak clear reason?"; 826188's four failed
+   sends read only "The operation did not complete"). Only words that could
+   carry a secret or internals fall back to the fixed sentence
+   (utils/privateDiagnostic.ts).
+*/
 export function safeActivityIssue(value: unknown): string | null {
   if (!value) return null;
-  const text = String(value).slice(0, 1500);
-  if (/^(Please enter FMV for Lot |Lot number [a-zA-Z0-9, .-]+ is already assigned within this event|No active processing job or complete source upload was found)/.test(text) &&
-      !/(?:https?:|file:|content:|bearer |sk-|password|secret|token|\bat \w+\s*\()/i.test(text)) return text;
-  return "The operation did not complete. Open the related preview to review the current issue, or contact Operations with the report number.";
+  return readableReason(typeof value === "string" ? value : String(value), 1500) ??
+    "The operation did not complete. Open the related preview to review the current issue, or contact Operations with the report number.";
 }
 export function activityChanges(before: ReturnType<typeof activitySnapshot> | null, after: ReturnType<typeof activitySnapshot>) {
   const changes: any[] = [];

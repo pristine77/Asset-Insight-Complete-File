@@ -6,6 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { auctioneerYoutubeUrl } from "./auctioneer2VideoPolicy.js";
+import { PRIVATE_DIAGNOSTIC } from "../utils/privateDiagnostic.js";
 
 export type Auctioneer2Record = Record<string, unknown>;
 
@@ -220,27 +221,13 @@ const AUCTIONEER_CONFLICT_SENTENCES: ReadonlyArray<{ pattern: RegExp; code: stri
 ];
 
 /*
-   What still stays private in a reason: the API key, web addresses and
-   server addresses, HTML pages (a proxy's error page), and the shapes of
-   database errors and program crashes. Auctioneer answers its own crashes
-   with a fixed "The request could not be completed." (respondServerError),
-   so a reason like that is still shown.
+   What still stays private in a reason (utils/privateDiagnostic.ts): the API
+   key, web and server addresses, HTML pages (a proxy's error page), and the
+   shapes of database errors and program crashes. Auctioneer answers its own
+   crashes with a fixed "The request could not be completed."
+   (respondServerError), so a reason like that is still shown.
 */
-const AUCTIONEER_PRIVATE_DIAGNOSTIC = new RegExp([
-  String.raw`<[a-z!/?][^>]*>`,
-  String.raw`\b(?:https?|wss?|ftp|mongodb(?:\+srv)?|postgres(?:ql)?|redis):\/\/`,
-  String.raw`\bwww\.[a-z0-9-]+\.`,
-  String.raw`\blocalhost\b`,
-  String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`,
-  String.raw`\[::1?\]`,
-  String.raw`x-api-key\s*[:=]`,
-  String.raw`\bbearer\s+\S`,
-  String.raw`\b(?:select|insert|update|delete)\b[^.]{0,80}\b(?:from|into|set|where)\b`,
-  String.raw`\b(?:sql|sqlstate|postgres|mongo(?:db|ose)?|drizzle|duplicate key|violates [a-z ]*constraint|relation "[^"]*" does not exist)\b`,
-  String.raw`\b(?:TypeError|ReferenceError|SyntaxError|RangeError|is not a function|Cannot read propert|stack trace|ECONN[A-Z]*|ENOTFOUND|EAI_AGAIN)\b`,
-  String.raw`\bat (?:\S+ \()?[^\s()]+:\d+:\d+`,
-  String.raw`[A-Za-z]:\\|\/(?:home|var|usr|srv|opt|app|tmp)\/`,
-].join("|"), "i");
+const AUCTIONEER_PRIVATE_DIAGNOSTIC = PRIVATE_DIAGNOSTIC;
 
 /**
  * Auctioneer 2.0's own sentence for a failed request, or undefined when it

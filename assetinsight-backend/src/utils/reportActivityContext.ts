@@ -1,10 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { RequestHandler } from "express";
 
-type Context = { request?: any; actor?: string; source?: string; action?: string; disabled?: boolean; verifiedLogoReceipts?: Set<string> };
+type Context = { request?: any; actor?: string; source?: string; action?: string; disabled?: boolean; verifiedLogoReceipts?: Set<string>; rejectedReason?: string };
 export const reportActivityContext = new AsyncLocalStorage<Context>();
 export const reportActivityRequestContext: RequestHandler = (req, res, next) => {
   const context: Context = { request: req, verifiedLogoReceipts: new Set() };
+  // The reason a refused report request was given, for its activity entry
+  // (owner 2026-12-18: every error says why). Read only; the reply is unchanged.
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
+      /^\/api\/(?:asset|lot-listing)\/[a-f\d]{24}(?:\/|$)/i.test(req.originalUrl)) {
+    const json = res.json.bind(res);
+    res.json = ((body: any) => {
+      if (res.statusCode >= 400 && body && typeof body === "object") {
+        const reason = [body.message, body.error, body.error?.message].find((value) => typeof value === "string" && value.trim());
+        if (reason) context.rejectedReason = reason;
+      }
+      return json(body);
+    }) as typeof res.json;
+  }
   res.once("finish", () => {
     if (res.statusCode < 400 || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method) ||
         !/^\/api\/(?:asset|lot-listing)\/[a-f\d]{24}(?:\/|$)/i.test(req.originalUrl)) return;
