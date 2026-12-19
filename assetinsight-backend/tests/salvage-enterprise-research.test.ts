@@ -249,8 +249,9 @@ describe("Enterprise Salvage orchestration", () => {
       .toEqual([["Remove and replace front bumper", 2.2, null, "software"], ["Realign hood", 1, null, "software"]]);
     expect(assessment.references.some((ref: any) => ref.kind === "photo" && ref.photoIds.includes("photo-001"))).toBe(true);
     expect(assessment.repairs.parts[0]).toMatchObject({ total: 120, estimate: "software" });
-    // No labour rate yet, so labour has no amount and the repair total stays unknown.
-    expect(assessment.repairs.labour.map((line: any) => line.total)).toEqual([null, null]); expect(assessment.repairs.total).toBeNull();
+    // No labour rate was entered, so labour uses the software's standard CAD 150 an hour, marked as an estimate.
+    expect(assessment.repairs.labour.map((line: any) => [line.rate, line.rateEstimated, line.total])).toEqual([[150, true, 330], [150, true, 150]]);
+    expect(assessment.softwareEstimates.labourRate).toMatchObject({ amount: 150 });
     expect(result.software_drafts).toMatchObject({ photo_captions: ["Broken front bumper"], tax_rate: 13 });
     const repairRequest = mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_repair_source_evidence")![0];
     expect(repairRequest.input).toContain("no Markdown, citation syntax, quotation wrappers");
@@ -520,7 +521,9 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(assessment.valuations.preLoss).toMatchObject({ amount: 4200, status: "software_estimate" });
     expect(assessment.valuations.asIs).toMatchObject({ amount: 900, status: "software_estimate" });
     expect(assessment.inputs.repairItems[0]).toMatchObject({ unitPrice: 450, estimate: "software", appraiserReason: expect.stringContaining("Unit price is a software estimate: Aftermarket hood price.") });
-    expect(assessment.repairs).toMatchObject({ total: 950, status: "complete" });
+    // 4 h of labour at the standard CAD 150, not the CAD 125 the model returned.
+    expect(assessment.repairs).toMatchObject({ labourTotal: 600, total: 1050, status: "complete" });
+    expect(assessment.softwareEstimates.labourRate).toMatchObject({ amount: 150 });
     expect(assessment.netRecovery).toMatchObject({ total: 490, status: "complete" });
     expect(assessment.confidence.level).toBe("Low");
     expect((result.valuation as any).confidence_level).toBe("Low");
@@ -528,7 +531,9 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(mocks.create.mock.calls.some(([params]) => params.text.format.name === "salvage_market_candidates")).toBe(false);
     expect(assessment.limitations.map((item: any) => item.message)).toContain("Make and model are needed for market matching; automated comparable searches were not run.");
     const request = JSON.parse(mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_software_estimates")![0].input);
-    expect(request.needed).toMatchObject({ preLoss: true, asIs: true, labourRate: true, parts: ["Replace the buckled hood."], sellerCosts: ["fees", "transport", "storage", "disposal"] });
+    // The model is no longer asked for a labour rate.
+    expect(request.needed).toMatchObject({ preLoss: true, asIs: true, labourRate: false, parts: ["Replace the buckled hood."], sellerCosts: ["fees", "transport", "storage", "disposal"] });
+    expect(request.task).not.toContain("labourRate");
   });
 
   it("searches on make and model when the year is unknown", async () => {
@@ -567,8 +572,8 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(assessment.repairs.parts[0]).toMatchObject({ unitPrice: 450, total: 450 });
     expect(assessment.repairs.labour[0].referenceIds).toEqual([savedRef.id]);
     expect(assessment.references.filter((ref: any) => ref.kind === "photo")).toHaveLength(1);
-    // Plus the labour line drafted from the photo in this run: 4 h at the estimated CAD 125.
-    expect(assessment.repairs).toMatchObject({ partsTotal: 450, labourTotal: 500, status: "complete", total: 950 });
+    // Plus the labour line drafted from the photo in this run: 4 h at the standard CAD 150.
+    expect(assessment.repairs).toMatchObject({ partsTotal: 450, labourTotal: 600, status: "complete", total: 1050 });
   });
 
   it("retains the original part evidence and links new labour to changed observations of the same photo", async () => {
@@ -594,7 +599,7 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(newId).not.toEqual(originalId);
     expect(updated.references.find((ref: any) => ref.id === originalId).excerpt).toBe("Hood is buckled.");
     expect(updated.references.find((ref: any) => ref.id === newId).excerpt).toBe("The front edge of the hood is buckled.");
-    expect(updated.repairs.total).toBe(950);
+    expect(updated.repairs.total).toBe(1050);
   });
 
   it("drafts the report text when the quality check returns nothing usable", async () => {

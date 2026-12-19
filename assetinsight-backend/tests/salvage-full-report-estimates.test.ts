@@ -82,8 +82,10 @@ describe("Full report at a stated confidence", () => {
     expect(report.inputs).toMatchObject({ year: 2009, make: "Dodge", model: "Avenger", trim: "SXT" });
     expect(report.valuations.preLoss).toMatchObject({ amount: 4200, low: 3500, high: 5000, status: "software_estimate", priceBasis: null, comparableIds: [] });
     expect(report.valuations.asIs).toMatchObject({ amount: 900, status: "software_estimate" });
-    expect(report.repairs.labour[0]).toMatchObject({ rate: 125, rateEstimated: true, total: 687.5 });
-    expect(report.repairs).toMatchObject({ total: 1137.5, status: "complete" });
+    // The saved estimate says CAD 125; the software's standard rate of CAD 150 is used instead (owner, 2026-12-19).
+    expect(report.repairs.labour[0]).toMatchObject({ rate: 150, rateEstimated: true, total: 825 });
+    expect(report.repairs).toMatchObject({ total: 1275, status: "complete" });
+    expect(report.softwareEstimates?.labourRate).toEqual({ amount: 150, rationale: "Standard software labour rate of CA$150 per hour; confirm the shop's rate." });
     expect(report.netRecovery).toMatchObject({ gross: 900, total: 490, status: "complete" });
     expect(report.netRecovery.deductions.fees).toMatchObject({ amount: 150, estimate: "software", appraiserReason: "Software estimate: Typical salvage auction seller fee." });
     expect(report.netRecovery.deductions.disposal).toMatchObject({ amount: 0, estimate: "software" });
@@ -118,6 +120,14 @@ describe("Full report at a stated confidence", () => {
     expect(stale.confidence?.reasons).toContain("Vehicle details changed after the research; research again.");
   });
 
+  it("rebuilds a report saved with a model-guessed rate (CA$105) at the standard CA$150", () => {
+    const saved = build({}, { softwareEstimates: { ...estimates, labourRate: { amount: 105, rationale: "Typical Ontario collision shop rate." } } });
+    const rebuilt = refreshSalvageAssessment({ ...saved, softwareEstimates: { ...estimates, labourRate: { amount: 105, rationale: "Typical Ontario collision shop rate." } } } as any, saved.inputs);
+    expect(rebuilt.repairs.labour[0]).toMatchObject({ rate: 150, rateEstimated: true, total: 825 });
+    expect(rebuilt.softwareEstimates?.labourRate?.amount).toBe(150);
+    expect((projectSalvageAssessmentLegacyFields(rebuilt) as any).labour_rate_default).toBe(150);
+  });
+
   it("stays Unavailable only when no estimate exists (older reports)", () => {
     const report = build({}, { softwareEstimates: undefined });
     expect(report.valuations.asIs).toMatchObject({ amount: null, status: "insufficient_evidence" });
@@ -129,7 +139,7 @@ describe("Full report at a stated confidence", () => {
     const report = build();
     const legacy = projectSalvageAssessmentLegacyFields(report) as any;
     expect(legacy.valuation).toMatchObject({ confidence_level: "Low", fairMarketValue: "CAD 900.00", status: "software_estimate" });
-    expect(legacy.labour_rate_default).toBe(125);
+    expect(legacy.labour_rate_default).toBe(150);
     const sections = buildSalvageReportEnrichment({ ...legacy, assessment: report, language: "en", currency: "CAD" }).sections;
     const summary = sections.find((item) => item.id === "executive-summary")!.tables[0].rows;
     expect(summary).toContainEqual(["Pre-loss market value", expect.stringContaining("4,200"), "Software estimate — low confidence"]);

@@ -3,7 +3,7 @@ import { prepareSalvagePhotos, salvagePhotoBatches, SALVAGE_MAX_PHOTOS, SALVAGE_
 import { SalvagePhotoReconciliation } from "./salvagePhotoReconciliation.js";
 import { damageMarksByPhoto, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
 import { fetchSalvageEvidence, fetchSalvageExchangeRate, safeSalvageEvidenceUrl, salvageProvincialGuidanceExcerpt } from "./salvageEvidenceFetch.js";
-import { applySalvageVehicleDetails, buildSalvageAssessment, normalizeSalvageAssessmentInputs, normalizeSalvageSoftwareEstimates, projectSalvageAssessmentLegacyFields, SALVAGE_COMPARABLE_YEAR_RANGE, type SalvageAssessmentInputs, type SalvagePhotoFinding, type SalvageSoftwareEstimates } from "./salvageAssessment.js";
+import { applySalvageVehicleDetails, buildSalvageAssessment, normalizeSalvageAssessmentInputs, normalizeSalvageSoftwareEstimates, projectSalvageAssessmentLegacyFields, SALVAGE_COMPARABLE_YEAR_RANGE, salvageStandardLabourRate, type SalvageAssessmentInputs, type SalvagePhotoFinding, type SalvageSoftwareEstimates } from "./salvageAssessment.js";
 import { decodeSalvageVin, normalizeSalvageVinDecode, type SalvageVinDecode } from "./salvageVinDecode.js";
 import { buildSalvageVehicleDetails, canonicalSalvageVehiclePhotoFactField, normalizeSalvageVehicleOverrides, salvageVehiclePhotoPrompt } from "./salvageVehicleDetails.js";
 import { newSalvageResearchCheckpoint, SalvageModelAccessError, SalvageResearchExecution, SalvageResearchLimitError, salvageModel, type SalvageResearchCheckpoint } from "./salvageResearchExecution.js";
@@ -419,12 +419,18 @@ async function estimateMissingFigures(execution: SalvageResearchExecution, input
       parts: unpriced,
       sellerCosts: (["fees", "transport", "storage", "disposal"] as const).filter((key) => !inputs.sellerCosts[key] || inputs.sellerCosts[key]!.amount === null),
     };
-    if (!needed.preLoss && !needed.asIs && !needed.labourRate && !unpriced.length && !needed.sellerCosts.length) return null;
-    await progress("Estimating figures the evidence did not settle", 85);
-    try {
+    // The labour rate is the software's standard rate, never a model guess.
+    const labourRate = needed.labourRate ? salvageStandardLabourRate() : null;
+    const askModel = needed.preLoss || needed.asIs || unpriced.length > 0 || needed.sellerCosts.length > 0;
+    if (!askModel && !labourRate) return null;
+    const emptySellerCosts = { fees: null, transport: null, storage: null, disposal: null };
+    const standardOnly = () => labourRate ? { generatedAt: new Date().toISOString(), preLoss: null, asIs: null, labourRate, sellerCosts: emptySellerCosts, parts: [] } : null;
+    if (askModel) await progress("Estimating figures the evidence did not settle", 85);
+    if (!askModel) stages.softwareEstimates = standardOnly();
+    else try {
       const estimated = await execution.json("software-estimates", { instructions: ESTIMATE_INSTRUCTIONS,
-        input: JSON.stringify({ task: "Estimate only the figures marked as needed, in CAD as of the effective date. preLoss: the market value of this vehicle undamaged, just before the loss. asIs: what it would likely sell for now, damaged as described, at a Canadian salvage auction. Give each value an amount with a realistic low–high range. labourRate: the typical hourly labour rate of a repair shop in the subject's province for this kind of repair. parts: a unit price before tax for each listed part, keeping each description exactly as given. sellerCosts, in dollars (not percentages) for selling this unit at a salvage auction in the province: fees (seller commission and fees), transport (to the auction yard), storage (until the sale), disposal (0 unless the unit has to be scrapped). Return null for any figure not marked as needed.",
-          needed, subject: publicSubject(inputs, findings, decoded, filter),
+        input: JSON.stringify({ task: "Estimate only the figures marked as needed, in CAD as of the effective date. preLoss: the market value of this vehicle undamaged, just before the loss. asIs: what it would likely sell for now, damaged as described, at a Canadian salvage auction. Give each value an amount with a realistic low–high range. parts: a unit price before tax for each listed part, keeping each description exactly as given. sellerCosts, in dollars (not percentages) for selling this unit at a salvage auction in the province: fees (seller commission and fees), transport (to the auction yard), storage (until the sale), disposal (0 unless the unit has to be scrapped). Return null for any figure not marked as needed.",
+          needed: { ...needed, labourRate: false }, subject: publicSubject(inputs, findings, decoded, filter),
           damage: photoNotes(findings, filter),
           labourTasks: inputs.labourItems.slice(0, 30).map((line) => ({ task: filter(line.description), hours: line.hours })),
           listingsSeen: candidates.slice(0, 20).map((candidate) => ({ basket: candidate.basket, title: filter(candidate.title, 200), year: candidate.year ?? null,
@@ -434,14 +440,14 @@ async function estimateMissingFigures(execution: SalvageResearchExecution, input
       const data = estimated.data as Json, sellers = (data.sellerCosts || {}) as Json;
       const keep = (flag: boolean, value: unknown) => flag ? value : null;
       stages.softwareEstimates = { generatedAt: new Date().toISOString(), preLoss: keep(needed.preLoss, data.preLoss), asIs: keep(needed.asIs, data.asIs),
-        labourRate: keep(needed.labourRate, data.labourRate),
+        labourRate,
         sellerCosts: Object.fromEntries((["fees", "transport", "storage", "disposal"] as const).map((key) => [key, keep(needed.sellerCosts.includes(key), sellers[key])])),
         parts: (Array.isArray(data.parts) ? data.parts : []).slice(0, 30).map((part: Json) => ({ description: cleanText(part?.description, 300),
           unitPrice: typeof part?.unitPrice === "number" && Number.isFinite(part.unitPrice) && part.unitPrice > 0 && part.unitPrice < 1_000_000 ? Math.round(part.unitPrice * 100) / 100 : null,
           rationale: cleanText(part?.rationale, 400) })).filter((part: Json) => part.description && part.unitPrice !== null && part.rationale) };
     } catch (error) {
       if (!(error instanceof SalvageResearchLimitError) && !(error instanceof SalvageModelAccessError)) throw error;
-      stages.softwareEstimates = null;
+      stages.softwareEstimates = standardOnly();
       warnings.push("The software could not estimate the missing figures in this run; they stay unavailable until entered or researched again.");
     }
     await execution.save();

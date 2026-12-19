@@ -334,6 +334,15 @@ function cost(value: unknown): SalvageCostInput | null {
     referenceIds: strings(item.referenceIds), appraiserReason: string(item.appraiserReason, 6000) };
 }
 const MAX_ESTIMATE = 50_000_000;
+/**
+ * The labour rate the software uses when no rate is entered (owner, 2026-12-19:
+ * CA$150 an hour, in place of a rate the model guessed). It is still marked as a
+ * software estimate for the appraiser to confirm.
+ */
+export const SALVAGE_STANDARD_LABOUR_RATE = 150;
+export function salvageStandardLabourRate(): SalvageEstimatedAmount {
+  return { amount: SALVAGE_STANDARD_LABOUR_RATE, rationale: `Standard software labour rate of CA$${SALVAGE_STANDARD_LABOUR_RATE} per hour; confirm the shop's rate.` };
+}
 /** A seller cost may be estimated at zero (no disposal); a labour rate may not. */
 function estimatedAmount(value: unknown, allowZero = false): SalvageEstimatedAmount | null {
   const item = object(value), amount = positive(item.amount), rationale = string(item.rationale, 600);
@@ -346,12 +355,16 @@ function estimatedValue(value: unknown): SalvageEstimatedValue | null {
   const lo = low !== null && low > 0 && low <= amount ? low : amount, hi = high !== null && high >= amount && high < MAX_ESTIMATE ? high : amount;
   return { amount: round(amount), low: round(lo), high: round(hi), rationale };
 }
-/** Saved estimates are re-checked on every rebuild; they never come from preview inputs. */
+/**
+ * Saved estimates are re-checked on every rebuild; they never come from preview inputs.
+ * A saved labour rate estimate (including an older model-guessed rate) becomes the
+ * standard rate, so a saved report picks it up the next time it is rebuilt.
+ */
 export function normalizeSalvageSoftwareEstimates(value: unknown): SalvageSoftwareEstimates | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = object(value), sellers = object(raw.sellerCosts);
   const estimates: SalvageSoftwareEstimates = { generatedAt: date(raw.generatedAt) ? String(raw.generatedAt) : new Date(0).toISOString(),
-    preLoss: estimatedValue(raw.preLoss), asIs: estimatedValue(raw.asIs), labourRate: estimatedAmount(raw.labourRate),
+    preLoss: estimatedValue(raw.preLoss), asIs: estimatedValue(raw.asIs), labourRate: estimatedAmount(raw.labourRate) ? salvageStandardLabourRate() : null,
     sellerCosts: { fees: estimatedAmount(sellers.fees, true), transport: estimatedAmount(sellers.transport, true), storage: estimatedAmount(sellers.storage, true), disposal: estimatedAmount(sellers.disposal, true) } };
   return estimates.preLoss || estimates.asIs || estimates.labourRate || Object.values(estimates.sellerCosts).some(Boolean) ? estimates : null;
 }
