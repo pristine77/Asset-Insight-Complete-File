@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, ExternalLink, FileText, ImageIcon, Plus, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, ExternalLink, FileText, ImageIcon, Plus, Trash2, Upload, X } from "lucide-react";
 import {
   SalvageService, SALVAGE_LOSS_STATUSES, SALVAGE_MAX_ADDITIONAL_UNITS,
   type SalvageAppendix, type SalvageDamageMark, type SalvageReport, type SalvageUnit,
@@ -259,19 +259,24 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices, num
   </PreviewCard>;
 }
 
+/** The most appendices one report holds (the server's SALVAGE_MAX_APPENDICES). */
+export const SALVAGE_MAX_APPENDICES = 20;
+/** One appendix waiting to be attached. */
+type NewAppendix = { key: number; title: string; note: string; file: File | null };
+let newAppendixKey = 0;
+const newAppendix = (): NewAppendix => ({ key: ++newAppendixKey, title: "", note: "", file: null });
+
 /** Uploaded documents printed as appendices; each change saves at once. */
 export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutation, endMutation, number }: {
   report: SalvageReport; disabled: boolean; onReport: (report: SalvageReport) => void;
   beginMutation?: () => boolean; endMutation?: () => void; number?: number | string;
 }) {
   const appendices = report.appendices || [];
-  const [title, setTitle] = useState("");
-  const [note, setNote] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  // Owner 2026-12-19: "add attachement to allow more than with a + sign for more".
+  const [rows, setRows] = useState<NewAppendix[]>(() => [newAppendix()]);
   const [edits, setEdits] = useState<Record<string, { title: string; note: string }>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
-  const input = useRef<HTMLInputElement>(null);
   const version = Number(report.appendices_version || 0);
   const reportId = report.reportId || report._id;
   const request = useRef<symbol | null>(null);
@@ -306,6 +311,51 @@ export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutati
     void act(() => SalvageService.updateAppendices(reportId, listed(next), version), "Order saved.");
   };
   const off = disabled || busy;
+  const changeRow = (key: number, change: Partial<NewAppendix>) => setRows((all) => all.map((row) => row.key === key ? { ...row, ...change } : row));
+  const removeRow = (key: number) => setRows((all) => all.length > 1 ? all.filter((row) => row.key !== key) : [newAppendix()]);
+  const room = SALVAGE_MAX_APPENDICES - appendices.length - rows.length;
+  const ready = rows.filter((row) => row.file);
+  const canAttach = ready.length > 0 && ready.every((row) => row.title.trim());
+
+  /*
+    Sends each chosen file in turn. The server takes one file per request and
+    moves the appendices version on each time, so every upload carries the
+    version the one before it returned. Attached rows leave the list; one the
+    server refuses stays, with its reason, and the rest wait for another try.
+  */
+  async function attachAll() {
+    const queue = rows.filter((row) => row.file);
+    if (!queue.length || disabled || request.current || (beginMutation && !beginMutation())) return;
+    const operation = Symbol();
+    const session = captureAuthSession();
+    request.current = operation;
+    const current = () => request.current === operation && isAuthSessionCurrent(session);
+    setBusy(true); setMessage(null);
+    let next = version;
+    let attached = 0;
+    try {
+      for (const row of queue) {
+        let response: { data: SalvageReport };
+        try { response = await SalvageService.addAppendix(reportId, row.file!, { title: row.title.trim(), note: row.note.trim() }, next); }
+        catch (error) {
+          if (current()) {
+            const reason = errorMessage(error, "The appendices could not be changed. Reload and try again.");
+            setMessage({ error: true, text: queue.length > 1 ? `${attached ? `${attached} attached. ` : ""}"${row.title.trim()}" was not attached: ${reason}` : reason });
+          }
+          return;
+        }
+        if (!current()) return;
+        onReport(response.data);
+        next = Number(response.data.appendices_version ?? next + 1);
+        attached += 1;
+        removeRow(row.key);
+      }
+      setMessage({ error: false, text: attached === 1 ? "Appendix attached." : `${attached} appendices attached.` });
+    }
+    finally {
+      if (request.current === operation) { request.current = null; setBusy(false); endMutation?.(); }
+    }
+  }
 
   return <PreviewCard id="salvage-section-appendices" number={number} title="Appendices"
     description="Repair estimates, invoices, quotes, guide printouts or photos of paperwork, printed after the report as Appendix A, B, C. Changes here save at once.">
@@ -336,25 +386,39 @@ export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutati
       </div>;
     })}</div> : <p className={styles.muted}>No appendices yet.</p>}
     <div className={styles.addPanel}>
-      <strong className="text-sm">Add an appendix</strong>
-      <p className={styles.muted}>A PDF (up to 60 pages) or a photo, fitted to A4 and listed in the contents.</p>
-      <div className={`${styles.fields} mt-2`}>
-        <Text id="appendix-new-title" label="Title" value={title} onChange={setTitle} disabled={off} placeholder="Repair estimate — Unit 1" />
-        <Text id="appendix-new-note" label="Note (optional)" value={note} onChange={setNote} disabled={off} placeholder="From the repair facility, 27 Oct" />
-        <div className={styles.field}>File
-          <input ref={input} type="file" aria-label="Appendix file" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,image/heic,image/heif" disabled={off}
-            onChange={(e) => {
-              const chosen = e.target.files?.[0] || null;
-              setFile(chosen);
-              if (chosen && !title.trim()) setTitle(chosen.name.replace(/\.[a-z0-9]+$/i, "").slice(0, 120));
-            }} />
-        </div>
+      <strong className="text-sm">{rows.length > 1 ? "Add appendices" : "Add an appendix"}</strong>
+      <p className={styles.muted}>A PDF (up to 60 pages) or a photo, fitted to A4 and listed in the contents. Use + to add more than one.</p>
+      {rows.map((row, index) => {
+        // The first row keeps the ids it always had; each one after it is numbered.
+        const n = index + 1;
+        const id = index ? `appendix-new-${n}` : "appendix-new";
+        const letter = String.fromCharCode(65 + appendices.length + index);
+        return <div key={row.key} className={rows.length > 1 ? styles.addRow : undefined}>
+          {rows.length > 1 ? <div className={styles.addRowHead}>
+            <span>Appendix {letter}</span>
+            <button type="button" className={styles.iconButton} aria-label={`Remove new appendix ${letter}`} disabled={off} onClick={() => removeRow(row.key)}><X className="size-4" /></button>
+          </div> : null}
+          <div className={`${styles.fields} mt-2`}>
+            <Text id={`${id}-title`} label="Title" value={row.title} onChange={(v) => changeRow(row.key, { title: v })} disabled={off} placeholder="Repair estimate — Unit 1" />
+            <Text id={`${id}-note`} label="Note (optional)" value={row.note} onChange={(v) => changeRow(row.key, { note: v })} disabled={off} placeholder="From the repair facility, 27 Oct" />
+            <div className={styles.field}>File
+              <input type="file" aria-label={index ? `Appendix file ${n}` : "Appendix file"} accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,image/heic,image/heif" disabled={off}
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0] || null;
+                  changeRow(row.key, { file: chosen, ...(chosen && !row.title.trim() ? { title: chosen.name.replace(/\.[a-z0-9]+$/i, "").slice(0, 120) } : {}) });
+                }} />
+            </div>
+          </div>
+        </div>;
+      })}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button" className="app-button app-button--primary" disabled={off || !canAttach}
+          onClick={() => void attachAll()}><Upload className="size-4" /> {busy ? "Uploading…" : ready.length > 1 ? `Attach ${ready.length}` : "Attach"}</button>
+        <button type="button" className="app-button" aria-label="Add another appendix" title="Add another appendix" disabled={off || room <= 0}
+          onClick={() => setRows((all) => [...all, newAppendix()])}><Plus className="size-4" /> Add another</button>
+        {ready.length && !canAttach ? <small className={styles.muted}>Give each chosen file a title to attach it.</small> : null}
+        {room <= 0 ? <small className={styles.muted}>A report can have up to {SALVAGE_MAX_APPENDICES} appendices.</small> : null}
       </div>
-      <button type="button" className="app-button app-button--primary mt-2" disabled={off || !file || !title.trim()}
-        onClick={() => void act(() => SalvageService.addAppendix(reportId, file!, { title: title.trim(), note: note.trim() }, version), "Appendix attached.").then((ok) => {
-          if (!ok) return;
-          setFile(null); setTitle(""); setNote(""); if (input.current) input.current.value = "";
-        })}><Upload className="size-4" /> {busy ? "Uploading…" : "Attach"}</button>
     </div>
     {message ? <p role={message.error ? "alert" : "status"} className={`${styles.notice} ${message.error ? styles.error : ""} mt-3`}>{message.text}</p> : null}
   </PreviewCard>;

@@ -17,6 +17,7 @@ import { normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides } fro
 import { normalizeSalvageReportContext, validateSalvageReportContext } from "./salvageReportEnrichment.js";
 import { normalizeSalvageDamageMarks, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
 import { softwareDrafts } from "./salvageSoftwareDrafts.js";
+import { salvageReportIdFor } from "../utils/salvageReportId.js";
 import { createSalvageUnitsFromClient, mergeSalvageUnitsFromClient, normalizeSalvageAppraisalField, normalizeStoredSalvageUnits,
   SalvageAppraisalFieldError, SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_SIGNATURE_FIELD, SALVAGE_UNIT_APPRAISAL_FIELDS,
   salvageSignatureDataUrl } from "./salvageAppraisalFields.js";
@@ -255,7 +256,7 @@ export function prepareSalvageSubmission(userId: string, raw: any, imageCount: n
   const clientId = suppliedId || randomUUID();
   const legacyProgressId = raw.progress_id || raw.progressId || raw.job_id;
   if (legacyProgressId !== undefined && (typeof legacyProgressId !== "string" || legacyProgressId.length > 200)) throw new SalvageWorkflowError(400, "Invalid progress ID.");
-  const id = createHash("sha256").update(`salvage:${userId}:${clientId}`).digest("hex").slice(0, 24);
+  const id = salvageReportIdFor(userId, clientId);
   return { id, details, clientId, legacyProgressId };
 }
 

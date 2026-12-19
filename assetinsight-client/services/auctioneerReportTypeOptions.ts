@@ -11,6 +11,14 @@
    never becomes lots). Appraisals using the legacy Auctioneer flow retain
    the Salvage report type supplied by the server.
 
+   2026-12-19: "can the add Salvage option so user can do salvage report?",
+   "Remove the Lot Listing", "Since this report came through Appraisal in
+   A2", and "A Salvage report can't merge with Asset reports and Salvage is
+   only done by one person. No need for merging." An Appraisal pushed to one
+   person offers Asset report and Salvage; one pushed to several people offers
+   Asset report only, so their reports can merge. The server names the
+   choices (reportTypes). Lot listing is no longer shown for an Appraisal.
+
    Every other contract keeps exactly the two options it always had, with
    Asset report first and chosen by default.
 */
@@ -30,7 +38,8 @@ const ASSET = { value: "asset", title: "Asset report", hint: "Structured valuati
 const LOT_LISTING = { value: "lotListing", title: "Lot listing", hint: "Auction-ready lots and descriptions." } as const;
 const SALVAGE = { value: "salvage", title: "Salvage", hint: "Salvage appraisal report for the insurer." } as const;
 
-type ReportTypeSubject = Pick<AuctioneerIncomingItem, "kind"> & Partial<Pick<AuctioneerIncomingItem, "selectedReportType">>;
+type ReportTypeSubject = Pick<AuctioneerIncomingItem, "kind"> &
+  Partial<Pick<AuctioneerIncomingItem, "selectedReportType" | "reportTypes">>;
 
 /** An Appraisal from Auctioneer 2.0 (first named Salvage Appraisal). */
 export function isSalvageAppraisal(item: Pick<AuctioneerIncomingItem, "kind"> | null | undefined): boolean {
@@ -44,7 +53,7 @@ export function incomingReportTypeOptions(item: ReportTypeSubject): IncomingRepo
     if (item.selectedReportType === "salvage") return [{ ...SALVAGE, disabled: false }];
     return [
       { ...ASSET, disabled: false },
-      { ...LOT_LISTING, disabled: true },
+      ...(item.reportTypes?.includes("salvage") ? [{ ...SALVAGE, disabled: false }] : []),
     ];
   }
   return [
@@ -58,6 +67,13 @@ export function defaultIncomingReportType(item: ReportTypeSubject): AuctioneerRe
   if (isSalvageAppraisal(item)) return item.selectedReportType === "salvage" ? "salvage" : "asset";
   if (item.selectedReportType && item.selectedReportType !== "salvage") return item.selectedReportType;
   return "asset";
+}
+
+/** The type a claim asks for: the one chosen when the panel offers it, else the item's default. */
+export function incomingClaimReportType(item: ReportTypeSubject, chosen: AuctioneerReportType): AuctioneerReportType {
+  return incomingReportTypeOptions(item).some((option) => option.value === chosen && !option.disabled)
+    ? chosen
+    : defaultIncomingReportType(item);
 }
 
 /**

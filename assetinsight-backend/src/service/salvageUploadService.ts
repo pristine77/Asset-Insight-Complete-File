@@ -86,7 +86,7 @@ async function verified(session: SalvageUpload, index: number, inspect: boolean)
 
 async function accepted(owner: string, reportId: string, sessionId: string) {
   const report = await SalvageReport.findOne({ _id: reportId, user: owner as any })
-    .select("job_id legacy_progress_id +submission_fingerprint").lean();
+    .select("job_id legacy_progress_id auctioneerWorkItem +submission_fingerprint").lean();
   if (report && report.submission_fingerprint !== `r2:${sessionId}`)
     throw new SalvageWorkflowError(409, "This submission was already accepted with different photos or details. Check your reports before starting another.");
   return report;
@@ -138,7 +138,9 @@ export async function finishSalvageUpload(owner: string, sessionId: string, chec
   const session = await Upload.findOne({ _id: sessionId, owner, expiresAt: { $gt: new Date() } }).lean();
   if (!session) throw new SalvageWorkflowError(404, "Upload session not found. Retry from this appraisal.");
   const report = await accepted(owner, session.reportId, sessionId);
-  if (report) return { result: { report, reused: true }, workItemId: undefined };
+  // A repeated finish names the report's work item again, so a link the first
+  // finish could not write is written now (2026-12-19).
+  if (report) return { result: { report, reused: true }, workItemId: report.auctioneerWorkItem ? String(report.auctioneerWorkItem) : undefined };
   const details = JSON.parse(session.detailsJson);
   const target = checkTarget(session);
   const present = await mapWithConcurrency(session.files, 16, (_, index) => verified(session, index, true));

@@ -46,8 +46,9 @@
         carrier (salvageReturn) and shown in Incoming with a Retry button.
 
    Work claimed on 2026-12-03 as a Salvage report (selectedReportType
-   "salvage", SalvageReport) still finishes the way it began; nothing is
-   claimed that way any more.
+   "salvage", SalvageReport) still finishes the way it began. Since
+   2026-12-19 an Appraisal pushed to one person may be claimed that way again
+   (SALVAGE AGAIN, FOR ONE PERSON, below).
 
    This module deliberately does not import auctioneer2IntegrationService (that
    service imports this one), and its domain errors are Auctioneer2ClientError,
@@ -74,6 +75,8 @@ import type { ReportSubmissionAdmissionLease } from "./reportSubmissionAdmission
 import { auctioneer2ActiveContractKey } from "../utils/auctioneer2WorkItemKeys.js";
 import { normalizeReportContractKey } from "../utils/reportContractIdentity.js";
 import { readR2ObjectBuffer, resolveR2ObjectLocationFromUrl } from "../utils/r2Storage/r2Upload.js";
+import { salvageReportIdFor } from "../utils/salvageReportId.js";
+import { auctioneerReportPdfMaxBytes, auctioneerReportPdfMaxMb } from "../utils/auctioneerReportPdfLimit.js";
 
 /*
    The release checks are read when a report is sent, not when this module
@@ -85,16 +88,44 @@ const releaseChecks = () => import("./reportReleaseService.js");
 export const SALVAGE_APPRAISAL_KIND = "salvageAppraisal" as const;
 /** Owner 2026-12-04, "Just Appraisal, remove salvage": an Appraisal is an Asset report. */
 export const APPRAISAL_REPORT_TYPE = "asset" as const;
-/** Only work claimed on 2026-12-03, before Appraisals became Asset reports. */
+/**
+ * Work claimed on 2026-12-03, before Appraisals became Asset reports, and
+ * since 2026-12-19 an Appraisal pushed to one person who chooses Salvage.
+ */
 export const SALVAGE_REPORT_TYPE = "salvage" as const;
 type AppraisalReportType = typeof APPRAISAL_REPORT_TYPE | typeof SALVAGE_REPORT_TYPE;
 
+/** The report type an offered Appraisal opens as unless the person chooses another. */
 function appraisalReportType(appraisal: Auctioneer2SalvageAppraisal): AppraisalReportType {
   return appraisal.assignedUsers ? APPRAISAL_REPORT_TYPE : SALVAGE_REPORT_TYPE;
 }
 
+/*
+   SALVAGE AGAIN, FOR ONE PERSON (owner 2026-12-19)
+
+   On the phone's Incoming card for an Appraisal: "can the add Salvage option
+   so user can do salvage report?", "Remove the Lot Listing", "Since this
+   report came through Appraisal in A2", and "A Salvage report can't merge
+   with Asset reports and Salvage is only done by one person. No need for
+   merging."
+
+   So an Appraisal pushed to one person may be claimed as an Asset report or
+   as a Salvage report; one pushed to several people stays an Asset report so
+   their reports can merge. A Salvage report goes back the way the 2026-12-03
+   ones do (salvageReturnPlan). The offer names the choices (reportTypes).
+*/
+function appraisalReportTypes(appraisal: Auctioneer2SalvageAppraisal): AppraisalReportType[] {
+  if (!appraisal.assignedUsers) return [SALVAGE_REPORT_TYPE];
+  return appraisal.assignedUsers.length <= 1
+    ? [APPRAISAL_REPORT_TYPE, SALVAGE_REPORT_TYPE]
+    : [APPRAISAL_REPORT_TYPE];
+}
+
 /** Auctioneer's limit for the report upload (its MAX_CONDITION_REPORT_PDF_BYTES). */
-const SALVAGE_REPORT_PDF_MAX_BYTES = 25 * 1024 * 1024;
+/** Auctioneer 2.0's limit for a returned report PDF: 25 MB until it takes 50 (utils/auctioneerReportPdfLimit.ts). */
+const pdfTooLarge = () => `The report PDF is larger than the ${auctioneerReportPdfMaxMb()} MB Auctioneer 2.0 accepts. Remove some photos or appendices, create the report files again and have it approved and released, then press Send.`;
+/** A report type as the apps name it. */
+const reportTypeName = (type: unknown) => type === SALVAGE_REPORT_TYPE ? "Salvage" : type === APPRAISAL_REPORT_TYPE ? "Asset" : "Lot Listing";
 
 function isPdf(bytes: Uint8Array): boolean {
   return bytes.length >= 5 && Buffer.from(bytes.subarray(0, 5)).toString("latin1") === "%PDF-";
@@ -372,6 +403,7 @@ function offerRow(appraisal: Auctioneer2SalvageAppraisal, cycleKey: string, user
     assignedUser: { id: userId },
     assignedToCurrentUser: true,
     selectedReportType: appraisalReportType(appraisal),
+    reportTypes: appraisalReportTypes(appraisal),
     ...alsoWith(appraisal.assignedUsers, userId),
   };
 }
@@ -411,6 +443,10 @@ export async function salvageAppraisalIncomingRows(userId: string, force: boolea
       .sort({ createdAt: -1 })
       .lean();
     let own: any[] = await readOwn();
+    // A Salvage report whose link was lost is linked again, so the row opens it.
+    let relinked = false;
+    for (const work of own) if (await repairSalvageLink(work, userId)) relinked = true;
+    if (relinked) own = await readOwn();
 
     // Auctioneer finished an Appraisal this user still has open: another
     // person's report went back first and marking this one failed part way.
@@ -496,6 +532,11 @@ async function requireCurrentSalvageAssignment(work: any, userId: string, includ
   const appraisals = await listSalvageAppraisals(userId, { includeCompleted });
   const assignment = appraisals.find((appraisal) => appraisal.contractId === String(work.contract?.id) &&
     appraisal.sentAt === sentAt && (appraisal.status === "assigned" || (includeCompleted && appraisal.status === "completed")));
+  if (!assignment && appraisals.some((appraisal) => appraisal.contractId === String(work.contract?.id) &&
+    appraisal.status === "assigned" && appraisal.sentAt !== sentAt)) {
+    // Said plainly (2026-12-19): Auctioneer pushed the contract again, so this older push can no longer be sent.
+    throw domainError("Auctioneer 2.0 pushed this Appraisal again, so this earlier copy can no longer be sent. Ask the office to check the Appraisal in Auctioneer 2.0.", 409, "salvage_assignment_changed");
+  }
   if (!assignment || (work.selectedReportType === APPRAISAL_REPORT_TYPE && !assignment.assignedUsers)) {
     throw domainError("Auctioneer 2.0 no longer assigns this Appraisal to this user. Refresh Incoming or ask the office to verify the assignment.", 409, "salvage_assignment_changed");
   }
@@ -523,9 +564,10 @@ function appraisalSnapshot(appraisal: Auctioneer2SalvageAppraisal) {
  * Claims an offered Appraisal. Work is created only from Auctioneer's current
  * answer, never a cached one, exactly like a Proposal list claim.
  *
- * Owner 2026-12-04, "Just Appraisal, remove salvage": new work is always an
- * Asset report. "salvage" still answers for work claimed that way on
- * 2026-12-03, and is refused for a new claim.
+ * Owner 2026-12-04, "Just Appraisal, remove salvage": new work is an Asset
+ * report. Since 2026-12-19 an Appraisal pushed to one person may also be
+ * claimed as "salvage" (appraisalReportTypes); one pushed to several people
+ * refuses it.
  */
 export async function claimSalvageAppraisal(cycleKey: string, userId: string, reportType: string = APPRAISAL_REPORT_TYPE) {
   if (!Types.ObjectId.isValid(userId)) throw domainError("The authenticated user is invalid.", 401, "invalid_user");
@@ -540,7 +582,7 @@ export async function claimSalvageAppraisal(cycleKey: string, userId: string, re
       throw domainError("This incoming contract is already claimed.", 409, "auctioneer_already_claimed");
     }
     if (existing.selectedReportType !== reportType) {
-      throw domainError("The report type is already locked for this incoming contract.", 409, "auctioneer_report_type_locked");
+      throw domainError(`You already opened this Appraisal as ${reportTypeName(existing.selectedReportType)}. Refresh Incoming to continue it; before its report is made you can release it and choose again.`, 409, "auctioneer_report_type_locked");
     }
     if (!isOpenSalvageWork(existing)) {
       throw domainError("This Auctioneer work item has already been sent and cannot be claimed again.", 409, "auctioneer_work_item_closed");
@@ -556,13 +598,17 @@ export async function claimSalvageAppraisal(cycleKey: string, userId: string, re
   if (!appraisal?.sentAt || !Number.isFinite(Date.parse(appraisal.sentAt))) {
     throw domainError("This Appraisal is no longer assigned to you. Refresh Incoming.", 404, "auctioneer_incoming_not_found");
   }
-  const availableType = appraisalReportType(appraisal);
-  if (reportType !== availableType) {
-    if (availableType === APPRAISAL_REPORT_TYPE) {
-      throw domainError("An Appraisal is worked as an Asset report. Refresh Incoming and claim it as Asset.", 409, "auctioneer_appraisal_asset_report_required");
+  const availableTypes = appraisalReportTypes(appraisal);
+  if (!availableTypes.includes(reportType as AppraisalReportType)) {
+    if (reportType === SALVAGE_REPORT_TYPE) {
+      throw domainError("Salvage is done by one person. This Appraisal was pushed to several people, so open it as Asset and merge your reports.", 409, "auctioneer_appraisal_asset_report_required");
+    }
+    if (availableTypes.includes(APPRAISAL_REPORT_TYPE)) {
+      throw domainError(`An Appraisal can be opened as ${availableTypes.map(reportTypeName).join(" or ")}, not as a Lot Listing. Refresh Incoming and choose again.`, 409, "auctioneer_appraisal_asset_report_required");
     }
     throw domainError("This Auctioneer Appraisal is available as a Salvage report. Refresh Incoming and open it there.", 409, "auctioneer_report_type_locked");
   }
+  const availableType = reportType as AppraisalReportType;
   const open = await AuctioneerWorkItem.exists({
     claimedBy: userId,
     kind: SALVAGE_APPRAISAL_KIND,
@@ -615,7 +661,13 @@ export async function claimSalvageAppraisal(cycleKey: string, userId: string, re
   } catch (error: any) {
     if (error?.code !== 11000) throw error;
     const winner = await AuctioneerWorkItem.findOne({ $or: [{ cycleKey }, { activeContractKey }] });
-    if (winner && winner.cycleKey === cycleKey && sameUser(winner.claimedBy, userId)) return claimPayload(winner);
+    if (winner && winner.cycleKey === cycleKey && sameUser(winner.claimedBy, userId)) {
+      // Two taps at once: the one that lost asked for the same type, or is told which type won.
+      if (winner.selectedReportType !== availableType) {
+        throw domainError(`You already opened this Appraisal as ${reportTypeName(winner.selectedReportType)}. Refresh Incoming to continue it.`, 409, "auctioneer_report_type_locked");
+      }
+      return claimPayload(winner);
+    }
     throw domainError("This incoming contract is already claimed.", 409, "auctioneer_already_claimed");
   }
 }
@@ -674,7 +726,7 @@ export function salvageAppraisalSetup(work: any, options: { canResumeUpload?: bo
   };
 }
 
-// ── Work claimed as a Salvage report (2026-12-03 only) ────────────────────
+// ── Work claimed as a Salvage report (2026-12-03, and one person since 2026-12-19) ──
 
 /**
  * Checked before a Salvage report is accepted for an Incoming work item: the
@@ -922,10 +974,10 @@ type CurrentPdf = { parent: any; pdfRow: any; generation: string };
 /** A Salvage report's current, approved and released PDF, or the reason there is none. */
 async function currentApprovedSalvagePdf(reportId: unknown): Promise<CurrentPdf | Refusal> {
   const parent: any = await SalvageReport.findById(reportId).select("+client_submission_id").lean();
-  if (!parent) return { reason: "The Salvage report no longer exists." };
+  if (!parent) return { reason: "The Salvage report no longer exists. Refresh Incoming; if the Appraisal still shows it, ask the office to check it." };
   const pdfId = parent.artifact_ids?.pdf;
   if (!parent.workflow_version || !parent.files?.pdf || !pdfId) {
-    return { reason: "The Salvage report's files are not ready yet." };
+    return { reason: "The Salvage report's files are not ready yet. Open the report, create its files and submit it; once it is approved and released, press Send in Incoming." };
   }
   const pdfRow: any = await PdfReport.findById(pdfId).lean();
   const { getReportDownloadAccess, isCurrentSalvagePdfArtifact } = await releaseChecks();
@@ -933,8 +985,16 @@ async function currentApprovedSalvagePdf(reportId: unknown): Promise<CurrentPdf 
     String(pdfRow.report) !== String(parent._id) || !isCurrentSalvagePdfArtifact(pdfRow, parent)) {
     return { reason: "The Salvage report was changed after approval. Send it once the new version is approved." };
   }
-  if (pdfRow.approvalStatus !== "approved" || !getReportDownloadAccess(pdfRow).allowed) {
-    return { reason: "The Salvage report is not approved yet. It is sent to Auctioneer 2.0 once an admin approves it." };
+  const access = getReportDownloadAccess(pdfRow);
+  if (pdfRow.approvalStatus !== "approved" || !access.allowed) {
+    // Nothing is sent by itself since 2026-12-05: the user presses Send once the report is approved and released.
+    if (access.code === "DECLINED" || pdfRow.approvalStatus === "rejected" || pdfRow.approvalStatus === "declined") {
+      return { reason: "The Salvage report was declined. Open it, make the changes asked for and submit it again; once it is approved and released, press Send in Incoming." };
+    }
+    if (pdfRow.approvalStatus === "approved" || access.approval_status === "approved") {
+      return { reason: "The Salvage report is approved but not released yet. Once it is released, press Send in Incoming." };
+    }
+    return { reason: "The Salvage report is waiting for approval. Once it is approved and released, press Send in Incoming." };
   }
   return { parent, pdfRow, generation: String(pdfRow.artifact_generation || parent.artifact_generation || "") };
 }
@@ -954,6 +1014,27 @@ async function salvageReturnPlan(reportId: string, carrier: any): Promise<Return
     filename: String(current.pdfRow.filename || appraisalPdfFilename(carrier)),
     people: [carrier],
   };
+}
+
+/**
+ * LOST LINK, FOUND AGAIN (2026-12-19). A Salvage report names its work item,
+ * but the work item's link to the report is written after the upload answers;
+ * if that write failed, Send said "Create the report first" for good. The
+ * report's id comes from its user and the work item's submission id, so the
+ * report is found from the work item alone and linked. Null when there is no
+ * such report. Never throws.
+ */
+async function repairSalvageLink(work: any, userId: string): Promise<boolean> {
+  if (!work || work.linkedReportId || work.selectedReportType !== SALVAGE_REPORT_TYPE || work.status !== "claimed" || !work.clientSubmissionId) return false;
+  try {
+    const reportId = salvageReportIdFor(userId, String(work.clientSubmissionId));
+    const parent: any = await SalvageReport.findById(reportId).select("auctioneerWorkItem").lean();
+    if (!parent || String(parent.auctioneerWorkItem) !== String(work._id)) return false;
+    await linkSalvageReportToWorkItem(String(work._id), userId, reportId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The work item for a Salvage report; repairs a link lost after the report was created. */
@@ -1307,7 +1388,14 @@ async function sendAppraisalPdf(workItemId: string, options: { includeFailed?: b
     }
     const location = resolveR2ObjectLocationFromUrl(plan.pdfUrl);
     if (!location) return await fail("The report PDF's storage location is not recognised. Regenerate the report's files, then approve and release it again.");
-    const bytes = await readR2ObjectBuffer(location.bucketName, location.key, SALVAGE_REPORT_PDF_MAX_BYTES);
+    let bytes: Buffer;
+    try {
+      bytes = await readR2ObjectBuffer(location.bucketName, location.key, auctioneerReportPdfMaxBytes());
+    } catch (error) {
+      // The real reason (2026-12-19): Retry or regenerating the same report never shrinks it.
+      if (/exceeds|read limit|too large/i.test(error instanceof Error ? error.message : "")) return await fail(pdfTooLarge());
+      throw error;
+    }
     if (!isPdf(bytes)) return await fail("The stored report file is not a PDF. Regenerate the report's files, then approve and release it again.");
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const user = await User.findOne({ _id: userId, role: "user", isVerified: true, isBlocked: { $ne: true } }).select("username").lean();
@@ -1343,7 +1431,9 @@ async function sendAppraisalPdf(workItemId: string, options: { includeFailed?: b
     const recorded = await AuctioneerWorkItem.updateOne(fence, {
       $set: {
         "salvageReturn.status": "sent",
-        ...(asAsset ? { "salvageAppraisal.assignedUsers": assignment.assignedUsers } : {}),
+        // Everyone Auctioneer lists now, for Asset and Salvage alike (2026-12-19): people added
+        // after the claim are finished with this send, as Auctioneer finishes them.
+        ...(assignment.assignedUsers ? { "salvageAppraisal.assignedUsers": assignment.assignedUsers } : {}),
         "salvageReturn.artifactGeneration": generation,
         "salvageReturn.sha256": sha256,
         "salvageReturn.filename": plan.filename,
@@ -1401,9 +1491,12 @@ async function retryReportId(work: any): Promise<string> {
  */
 export async function retrySalvageAppraisalReturn(workItemId: string, userId: string) {
   if (!Types.ObjectId.isValid(workItemId)) throw domainError("Work item not found.", 404, "work_item_not_found");
-  const work: any = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId, kind: SALVAGE_APPRAISAL_KIND }).lean();
+  let work: any = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId, kind: SALVAGE_APPRAISAL_KIND }).lean();
   if (!work) throw domainError("Work item not found.", 404, "work_item_not_found");
-  if (!work.linkedReportId) {
+  if (!work.linkedReportId && await repairSalvageLink(work, userId)) {
+    work = await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId, kind: SALVAGE_APPRAISAL_KIND }).lean();
+  }
+  if (!work?.linkedReportId) {
     throw domainError("Create the report first. You can send it to Auctioneer 2.0 once it is approved and released.", 409, "salvage_report_missing");
   }
   const state = work.salvageReturn?.status;

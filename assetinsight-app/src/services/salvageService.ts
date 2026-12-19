@@ -26,6 +26,24 @@ export interface SalvageDetails {
   currency?: string;
   client_submission_id?: string;
   assessment_inputs?: Partial<SalvageAssessmentInputs>;
+  /** The Incoming Appraisal this report is for (owner 2026-12-19); the server checks it. */
+  auctioneer_work_item_id?: string;
+  /** Unit 1's identity, from the Appraisal's first Schedule A item. */
+  unit_label?: string;
+  year?: string;
+  make?: string;
+  item_model?: string;
+  vin?: string;
+  hours?: string;
+  /** Units 2 onward, from the Appraisal's other Schedule A items, without photos. */
+  additional_units?: {
+    unit_label?: string;
+    year?: string;
+    make?: string;
+    item_model?: string;
+    vin?: string;
+    hours?: string;
+  }[];
 }
 
 /**

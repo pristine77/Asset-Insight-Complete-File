@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Calculator, ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-react";
+import { Calculator, ChevronDown, ChevronUp, Lasso, Plus, Trash2 } from "lucide-react";
 import { salvageAcvWorksheetTotals, type SalvageAcvComponent, type SalvageAcvWorksheet, type SalvageDamageMark } from "@/services/salvage";
 import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
 import { photoLoops } from "./SalvageDamageLoops";
@@ -161,7 +161,8 @@ export function FigureTiles({ figures }: { figures: Figure[] }) {
   </section>;
 }
 
-export type NavItem = { id: string; number: number | string; label: string; status?: string; tone?: "ok" | "need" };
+/** need: required boxes left; suggest: recommended boxes to add (owner 2026-12-19), never a blocker. */
+export type NavItem = { id: string; number: number | string; label: string; status?: string; tone?: "ok" | "need" | "suggest" };
 /** The sections in report order; the one on screen is marked, and a card still missing a required box says so. */
 export function SectionNav({ items, stickyTop }: { items: NavItem[]; /** Overrides the 76px offset, e.g. inside a drawer. */ stickyTop?: number }) {
   const navRef = useRef<HTMLElement>(null);
@@ -205,9 +206,10 @@ export function SectionNav({ items, stickyTop }: { items: NavItem[]; /** Overrid
         setActive(item.id);
       }}>
       <span className={styles.tocNumber}>{item.number}</span><span className={styles.tocLabel}>{item.label}</span>
-      {item.status ? <span className={item.tone === "need" ? styles.tocNeed : item.tone === "ok" ? styles.tocOk : styles.tocCount}>{item.status}</span> : null}
+      {item.status ? <span className={item.tone === "need" ? styles.tocNeed : item.tone === "ok" ? styles.tocOk : item.tone === "suggest" ? styles.tocSuggest : styles.tocCount}>{item.status}</span> : null}
     </a></li>)}</ol>
     <p className={styles.tocHelp}><span className={styles.requiredMark} /> Needed to create the report. Every other box may stay blank.</p>
+    <p className={styles.tocHelp}><span className={styles.recommendedTag}>Recommended</span> Makes the report stronger; you can save without it.</p>
   </nav>;
 }
 
@@ -386,8 +388,10 @@ export function AcvWorksheetEditor({ id, value, onChange, disabled, currency, on
 }
 
 /** Photos with their report captions ("Photo 1. Identification plate."), in photo order. */
-export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disabled, openLabel, onOpen, altPrefix, drafts }: {
+export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disabled, markOff = disabled, openLabel, onOpen, altPrefix, drafts }: {
   id: string; photos: string[]; captions: unknown; onCaption: (captions: string[]) => void; marks: SalvageDamageMark[]; disabled: boolean;
+  /** Hides the Mark damage tag where marking cannot open (defaults to disabled). */
+  markOff?: boolean;
   openLabel: (index: number) => string; onOpen: (index: number) => void; altPrefix: string;
   /** The unit's software_drafts: a caption still as the software drafted it is tagged. */
   drafts?: unknown;
@@ -408,6 +412,8 @@ export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disab
         <img src={url} alt={`${altPrefix} ${index + 1}`} loading="lazy" />
         <span className={styles.photoNumber}>Photo {index + 1}</span>
         {loops.length ? <span className={styles.photoDamage}>{loops.length} damage {loops.length === 1 ? "area" : "areas"}</span> : null}
+        {/* Owner 2026-12-19: show plainly that a photo is where damage is marked. */}
+        {markOff ? null : <span className={styles.photoMark} aria-hidden="true"><Lasso className="size-3.5" /> {loops.length ? "Edit damage" : "Mark damage"}</span>}
       </button>
       <figcaption><label className="sr-only" htmlFor={`${id}-caption-${index}`}>Caption for photo {index + 1}</label>
         {drafted ? <SoftwareDraftTag id={tagId} className={styles.captionTag} /> : null}

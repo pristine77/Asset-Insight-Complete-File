@@ -92,7 +92,8 @@ describe("Editing the Salvage report in its preview", () => {
 
   it("stops both saves while a required box is empty and names it", async () => {
     await open(report({ preview_data: { ...report().preview_data, policy_number: "P-1", date_received: "2026-11-30", next_report_due: "2026-12-30", insured_name: "Prairie Haul" } }));
-    expect(screen.getByRole("link", { name: /Report & claim/ })).toHaveTextContent("✓");
+    // Every required box is filled; only recommended ones are left, which never block (owner 2026-12-19).
+    expect(screen.getByRole("link", { name: /Report & claim/ })).toHaveTextContent("3 to add");
     fireEvent.change(screen.getByLabelText("Claim number"), { target: { value: " " } });
     expect(within(screen.getByRole("navigation", { name: "Report sections" })).getByText("1 left")).toBeVisible();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save & regenerate report" })));

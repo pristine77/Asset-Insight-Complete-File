@@ -33,6 +33,7 @@ import AuctioneerService, {
 import { navigateToReportForm, type ReportFormHandoffKind } from "@/services/reportFormNavigation";
 import {
   defaultIncomingReportType,
+  incomingClaimReportType,
   incomingReportTypeOptions,
   isSalvageAppraisal,
   salvageAppraisalScope,
@@ -58,7 +59,14 @@ function messageFor(error: unknown, fallback: string) {
     message?: string;
   };
   if (candidate.response?.status === 409) {
-    return "Another user claimed this contract first. The queue has been refreshed.";
+    // The server's own reason when it gave one (2026-12-19): "Salvage is done
+    // by one person…", "You already opened this Appraisal as Salvage…" are not
+    // a claim race. The race wording stays for a bare 409.
+    return (
+      candidate.response.data?.message ||
+      candidate.response.data?.error ||
+      "Another user claimed this contract first. The queue has been refreshed."
+    );
   }
   return (
     candidate.response?.data?.message ||
@@ -124,8 +132,9 @@ function ownerLabel(item: AuctioneerIncomingItem) {
 
 /**
  * The form a claimed work item opens. An Appraisal opens the Asset form
- * (owner 2026-12-04, "Just Appraisal, remove salvage"); only one claimed as
- * Salvage before that still opens the Salvage form.
+ * (owner 2026-12-04, "Just Appraisal, remove salvage"), or the Salvage form
+ * when it was claimed as Salvage (2026-12-03, and by one person since
+ * 2026-12-19).
  */
 function formKindFor(reportType: AuctioneerReportType): ReportFormHandoffKind {
   if (reportType === "salvage") return "salvage";
@@ -136,7 +145,10 @@ function formKindFor(reportType: AuctioneerReportType): ReportFormHandoffKind {
 function salvageReturnText(item: AuctioneerIncomingItem): string | null {
   switch (item.salvageReturn?.state) {
     case "awaiting_approval":
-      return "You can send the report to Auctioneer 2.0 once it is approved and released. If several people work this Appraisal, merge their reports first.";
+      // A Salvage report is one person's (owner 2026-12-19): nothing to merge.
+      return item.selectedReportType === "salvage"
+        ? "You can send the report to Auctioneer 2.0 once it is approved and released."
+        : "You can send the report to Auctioneer 2.0 once it is approved and released. If several people work this Appraisal, merge their reports first.";
     // Owner 2026-12-05: sent by the user, like Lot Listing and Asset reports.
     case "ready":
       return "The report is approved and released. Send it to Auctioneer 2.0 when you are ready; it finishes the Appraisal for everyone it was pushed to.";
@@ -366,6 +378,7 @@ function IncomingContent() {
     () => items.find((item) => item.cycleKey === selectedKey) ?? null,
     [items, selectedKey]
   );
+  const offeredTypes = selected?.reportTypes?.join(",") ?? "";
   const availableCount = items.filter(
     (item) => item.status === "available"
   ).length;
@@ -409,11 +422,25 @@ function IncomingContent() {
   }, [selected, selectedKey]);
 
   useEffect(() => {
-    // An Appraisal always opens on Asset report (owner 2026-12-04); every
-    // other item on its locked type, else Asset report, as before.
+    // An Appraisal opens on Asset report (owner 2026-12-04; Salvage is the
+    // other choice for one person since 2026-12-19); every other item on its
+    // locked type, else Asset report, as before.
     setReportType(selected ? defaultIncomingReportType(selected) : "asset");
     setActionError(null);
   }, [selected?.cycleKey, selected?.selectedReportType, selected?.kind]);
+
+  useEffect(() => {
+    // The server's choices changed under an open panel (2026-12-19), e.g. an
+    // Appraisal pushed to more people stops offering Salvage: the dropped
+    // choice is replaced and the person is told, never claimed quietly.
+    if (!selected || selected.status !== "available") return;
+    const offered = incomingClaimReportType(selected, reportType);
+    if (offered === reportType) return;
+    setReportType(offered);
+    setActionError(`${reportType === "salvage" ? "Salvage" : "That report type"} is no longer offered for this contract, so ${offered === "salvage" ? "Salvage" : offered === "lotListing" ? "Lot listing" : "Asset report"} is chosen instead. Check the choice before you claim.`);
+    // Only a change in the server's choices runs this; the person's own choice does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offeredTypes]);
 
   const refresh = useCallback(
     async (force = false) => {
@@ -468,12 +495,19 @@ function IncomingContent() {
     return true;
   }, [mutate, mutateGlobal, userId]);
 
-  const openReportForm = useCallback((item: AuctioneerIncomingItem, setup: AuctioneerWorkItemSetup, scope: { userId: string; sessionRevision: number }) => {
+  const openReportForm = useCallback((
+    item: AuctioneerIncomingItem,
+    setup: AuctioneerWorkItemSetup,
+    scope: { userId: string; sessionRevision: number },
+    claimedAs?: AuctioneerReportType
+  ) => {
     const appraisal = isSalvageAppraisal(item);
-    // An Appraisal opens the Asset form (owner 2026-12-04); one claimed as
-    // Salvage the day before still opens the Salvage form.
+    // An Appraisal opens the Asset form (owner 2026-12-04), or the Salvage
+    // form when claimed as Salvage. A new claim names the type it asked for;
+    // claimed work, the type it was claimed as.
+    const expectedType = claimedAs ?? item.selectedReportType;
     if (appraisal && (setup.kind !== "salvageAppraisal" || (setup.reportType !== "asset" && setup.reportType !== "salvage") ||
-        (item.selectedReportType && setup.reportType !== item.selectedReportType) ||
+        (expectedType && setup.reportType !== expectedType) ||
         setup.cycleKey !== item.cycleKey || setup.contract.id !== item.contractId ||
         !setup.workItemId || (item.workItemId && setup.workItemId !== item.workItemId) ||
         !setup.clientSubmissionId || !setup.salvageAppraisal)) {
@@ -512,13 +546,18 @@ function IncomingContent() {
     const action = beginSelectedAction(selected, `claim:${selected.cycleKey}`);
     if (!action) return;
     try {
-      // Follow the provider-compatible type published for Appraisals.
-      const nextSetup = await AuctioneerService.claim(
-        selected.cycleKey,
-        isSalvageAppraisal(selected) ? defaultIncomingReportType(selected) : reportType
-      );
+      // The chosen type when the panel offers it (an Appraisal: Asset, or
+      // Salvage for one person, owner 2026-12-19), else the item's default.
+      const claimedAs = incomingClaimReportType(selected, reportType);
+      if (claimedAs !== reportType) {
+        // Never claim a different type than the one chosen (2026-12-19).
+        setReportType(claimedAs);
+        setActionError("That report type is no longer offered for this contract. Check the choice, then claim again.");
+        return;
+      }
+      const nextSetup = await AuctioneerService.claim(selected.cycleKey, claimedAs);
       if (!action.isCurrent()) return;
-      openReportForm(selected, nextSetup, action.scope);
+      openReportForm(selected, nextSetup, action.scope, claimedAs);
       setSelectedKey(null);
       void refresh().catch(() => undefined);
     } catch (error) {
@@ -666,7 +705,7 @@ function IncomingContent() {
   const primaryAction = useCallback(() => {
     if (!selected || reopenBusy.current) return;
     const mine = isMine(selected);
-    // An Appraisal claimed as Salvage (2026-12-03) opens its Salvage report's
+    // An Appraisal claimed as Salvage opens its Salvage report's
     // status page; one worked as an Asset report opens My Reports below.
     if (
       mine &&
@@ -1170,11 +1209,10 @@ function IncomingContent() {
                       Report type
                     </legend>
                     {/*
-                      Owner 2026-12-04, "Just Appraisal, remove salvage": an
-                      Appraisal is worked as an Asset report, chosen for it;
-                      Lot listing stays visible but cannot be chosen. Every
-                      other contract shows the same two options as before
-                      (services/auctioneerReportTypeOptions.ts).
+                      An Appraisal offers Asset report, and Salvage when it was
+                      pushed to one person (owner 2026-12-19), never Lot
+                      listing. Every other contract shows the same two
+                      options as before (services/auctioneerReportTypeOptions.ts).
                     */}
                     <div className={styles.reportTypes}>
                       {incomingReportTypeOptions(selected).map((option) => (

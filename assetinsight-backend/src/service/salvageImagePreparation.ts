@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { normalizeHeicToJpegBuffer } from "../utils/imageProcessing.js";
 import { mapWithConcurrency } from "../utils/concurrency.js";
 import { drawDamageLoops, salvageDamageCropBox, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
+import { auctioneerReportPdfMaxBytes } from "../utils/auctioneerReportPdfLimit.js";
 
 /**
  * Damage marks (owner, 2026-11-01; utils/salvageDamageMarks.ts): a marked
@@ -33,15 +34,21 @@ export const SALVAGE_PDF_PHOTO_MAX = 1200;
   cover copies, logos, fonts and text, and after the CV and appendices. At 500
   photos each page copy is about 38 KB (around 600 px, still about 190 dpi at
   85 mm); up to about 100 photos they stay at 1200 px.
+
+  The aim is 3 MB under Auctioneer's limit, which follows the server setting
+  AUCTIONEER_REPORT_PDF_MAX_MB (owner 2026-12-19: "raise it to 50mb"): 22 MB at
+  25, 47 MB at 50 (utils/auctioneerReportPdfLimit.ts).
 */
-export const SALVAGE_PDF_TARGET_BYTES = 22 * 1024 * 1024;
+export const SALVAGE_PDF_HEADROOM_BYTES = 3 * 1024 * 1024;
+/** What the whole PDF aims at: Auctioneer's limit less the headroom. */
+export const salvagePdfTargetBytes = () => auctioneerReportPdfMaxBytes() - SALVAGE_PDF_HEADROOM_BYTES;
 /** The cover's three clean 1600 px copies, logos, fonts and text. */
 export const SALVAGE_PDF_FIXED_BYTES = 3 * 1024 * 1024;
 /** The least the photo pages get when the CV and appendices are large. */
 export const SALVAGE_PDF_MIN_PHOTO_BYTES = 8 * 1024 * 1024;
 /** Bytes for all of a report's photo-page copies, given the PDF's other embedded files. */
 export function salvagePdfPhotoBudget(otherBytes = 0): number {
-  return Math.max(SALVAGE_PDF_MIN_PHOTO_BYTES, SALVAGE_PDF_TARGET_BYTES - SALVAGE_PDF_FIXED_BYTES - Math.max(0, otherBytes));
+  return Math.max(SALVAGE_PDF_MIN_PHOTO_BYTES, salvagePdfTargetBytes() - SALVAGE_PDF_FIXED_BYTES - Math.max(0, otherBytes));
 }
 
 /**

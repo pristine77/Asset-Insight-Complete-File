@@ -779,9 +779,7 @@ describe("Incoming", () => {
   });
 
   it("refreshes the queue and explains a claim conflict", async () => {
-    mocks.claim.mockRejectedValue({
-      response: { status: 409, data: { message: "already claimed" } },
-    });
+    mocks.claim.mockRejectedValue({ response: { status: 409, data: {} } });
     renderIncoming();
     const panel = await selectContract("CV-100");
 
@@ -795,6 +793,17 @@ describe("Incoming", () => {
       "Another user claimed this contract first. The queue has been refreshed."
     );
     expect(mocks.getIncoming.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // 2026-12-19: a 409 with the server's reason shows that reason, not the race wording.
+  it("shows the server's reason for a refused claim", async () => {
+    mocks.claim.mockRejectedValue({
+      response: { status: 409, data: { message: "You already opened this Appraisal as Salvage. Refresh Incoming to continue it." } },
+    });
+    renderIncoming();
+    const panel = await selectContract("CV-100");
+    fireEvent.click(within(panel).getByRole("button", { name: "Claim and create report" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("You already opened this Appraisal as Salvage. Refresh Incoming to continue it.");
   });
 
   it("resumes a work item already claimed by the current user", async () => {

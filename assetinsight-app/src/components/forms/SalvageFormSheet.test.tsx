@@ -190,3 +190,99 @@ it('starts a fresh submission when a failed upload has a different photo selecti
   expect(calls[1][0].client_submission_id).not.toEqual(calls[0][0].client_submission_id);
   expect(calls[1][1][0].uri).toBe('file:///changed.jpg');
 });
+
+/*
+  Owner 2026-12-19: an Appraisal from Auctioneer 2.0, pushed to one person, can
+  be done as a Salvage report on the phone. The form starts with the contract's
+  details and the report is made for that work item.
+*/
+it('starts an Appraisal with its contract details and makes the report for its work item', async () => {
+  const success = jest.fn();
+  jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'appraisal-report', phase: 'processing' });
+  const auctioneer = {
+    workItemId: 'work-826278', cycleKey: 'cycle-826278', kind: 'salvageAppraisal' as const, reportType: 'salvage' as const,
+    clientSubmissionId: 'appraisal:salvage:826278', status: 'claimed' as const, reportId: null,
+    contract: { id: 'contract-826278', contractNo: '826278', customerName: 'Prairie Mutual', location: '' },
+    salvageAppraisal: {
+      contractNumber: '826278', sentAt: '2026-12-18', currency: 'USD' as const,
+      customer: { name: 'Pat Adjuster', company: 'Prairie Mutual', address: '1 Main St, Regina, SK' },
+      items: [
+        { id: 'i1', itemNumber: 1, year: '2019', make: 'CAT', model: '950M', serialNumber: 'CAT0950MXYZ', description: 'Wheel loader', hoursShowing: '4210' },
+        { id: 'i2', itemNumber: 2, year: '2015', make: 'Ford', model: 'F-150', odometerShowing: '182000 km' },
+      ],
+    },
+  };
+  await render(<SalvageFormSheet visible onClose={jest.fn()} onSuccess={success} auctioneer={auctioneer} />);
+  expect(screen.getByText('Appraisal · Contract 826278 · Prairie Mutual')).toBeTruthy();
+  expect(screen.getByText('Unit 1: 2019 CAT 950M – Wheel loader (S/N CAT0950MXYZ)')).toBeTruthy();
+  expect(screen.getByPlaceholderText('Enter file number').props.value).toBe('826278');
+  expect(screen.getByPlaceholderText('Enter company name').props.value).toBe('Prairie Mutual');
+  expect(screen.getByPlaceholderText('Enter company address').props.value).toBe('1 Main St, Regina, SK');
+  // The assessment is in Canadian dollars whatever the contract's currency, and the note says so (2026-12-19).
+  expect(screen.getByText(/lists this contract in US dollars; the Salvage assessment is in Canadian dollars/)).toBeTruthy();
+  expect(screen.getByText(/All the photos you add here go with Unit 1/)).toBeTruthy();
+
+  const fields = { 'Enter claim number': 'CLAIM42', 'Enter policy number': 'POLICY42', 'Enter insured name': 'Insured person', 'Enter adjuster name': 'Adjuster', Phone: '555-0100', 'Enter detailed comments about the salvage...': 'Inspect front damage.' };
+  for (const [placeholder, value] of Object.entries(fields)) await fireEvent.changeText(screen.getByPlaceholderText(placeholder), value);
+  jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///loader.jpg', width: 100, height: 100 }] });
+  await fireEvent.press(screen.getByText('Add Images (0/500)'));
+  await fireEvent.press(screen.getByText('Upload & prepare preview'));
+
+  const [details] = jest.mocked(salvageService.create).mock.calls[0];
+  expect(details).toMatchObject({
+    auctioneer_work_item_id: 'work-826278',
+    client_submission_id: 'appraisal:salvage:826278',
+    file_number: '826278',
+    date_received: '2026-12-18',
+    company_name: 'Prairie Mutual',
+    currency: 'CAD',
+    unit_label: 'Wheel loader', year: '2019', make: 'CAT', item_model: '950M', vin: 'CAT0950MXYZ', hours: 'Hours: 4210',
+    additional_units: [{ unit_label: '2015 Ford F-150', year: '2015', make: 'Ford', item_model: 'F-150', hours: 'Odometer: 182000 km' }],
+  });
+  expect(success).toHaveBeenCalledWith('appraisal-report');
+});
+
+it('sends no Appraisal link from the dashboard form', async () => {
+  jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'plain' });
+  await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+  expect(screen.queryByTestId('salvage-appraisal-note')).toBeNull();
+  await fillForm();
+  await fireEvent.press(screen.getByText('Upload & prepare preview'));
+  const [details] = jest.mocked(salvageService.create).mock.calls[0];
+  expect(details).not.toHaveProperty('auctioneer_work_item_id');
+  expect(details).not.toHaveProperty('additional_units');
+  expect(details.currency).toBe('CAD');
+});
+
+// Owner 2026-12-19: "mark the textbox that is needed to produce a good report ... Dont make it a blocker if not filler".
+it('marks the boxes a good report needs while empty, and uploads without them', async () => {
+  jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'recommended' });
+  await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+  expect(screen.getAllByText(' · Recommended')).toHaveLength(4);
+  await fireEvent.changeText(screen.getByLabelText('City / local market'), 'Regina');
+  expect(screen.getAllByText(' · Recommended')).toHaveLength(3);
+  await fillForm();
+  await fireEvent.press(screen.getByText('Upload & prepare preview'));
+  expect(salvageService.create).toHaveBeenCalledTimes(1);
+});
+
+// 2026-12-19: closing loses what was typed and the photos, so it asks first; an untouched form just closes.
+it('asks before closing a form with entries, and closes an untouched one at once', async () => {
+  const close = jest.fn();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const view = await render(<SalvageFormSheet visible onClose={close} />);
+  await fireEvent.press(screen.getByLabelText('Close salvage form'));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(alert).not.toHaveBeenCalled();
+  await view.unmount();
+
+  await render(<SalvageFormSheet visible onClose={close} />);
+  await fireEvent.changeText(screen.getByPlaceholderText('Enter claim number'), 'CLAIM42');
+  await fireEvent.press(screen.getByLabelText('Close salvage form'));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith('Discard this report?', expect.any(String), expect.any(Array));
+  const discard = (alert.mock.calls[0][2] as { text: string; onPress?: () => void }[]).find((button) => button.text === 'Discard');
+  discard?.onPress?.();
+  expect(close).toHaveBeenCalledTimes(2);
+  alert.mockRestore();
+});

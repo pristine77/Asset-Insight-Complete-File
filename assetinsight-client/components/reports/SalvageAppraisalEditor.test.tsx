@@ -47,6 +47,59 @@ describe("Salvage appendices panel", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("at most 60");
     expect(screen.getByLabelText("Title", { selector: "#appendix-new-title" })).toHaveValue("big");
   });
+
+  // Owner 2026-12-19: "add attachement to allow more than with a + sign for more".
+  it("attaches several files in turn with +, each with the version the one before returned", async () => {
+    const add = vi.spyOn(SalvageService, "addAppendix")
+      .mockResolvedValueOnce({ data: report({ appendices_version: 3 }) })
+      .mockResolvedValueOnce({ data: report({ appendices_version: 4 }) });
+    const onReport = vi.fn();
+    render(<SalvageAppendicesPanel report={report()} disabled={false} onReport={onReport} />);
+    const quote = new File(["%PDF-"], "quote.pdf", { type: "application/pdf" });
+    const invoice = new File(["jpg"], "invoice.jpg", { type: "image/jpeg" });
+    fireEvent.change(screen.getByLabelText("Appendix file"), { target: { files: [quote] } });
+    fireEvent.click(screen.getByRole("button", { name: "Add another appendix" }));
+    expect(screen.getByText("Appendix C")).toBeVisible();
+    expect(screen.getByText("Appendix D")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Appendix file 2"), { target: { files: [invoice] } });
+    fireEvent.change(screen.getByLabelText("Note (optional)", { selector: "#appendix-new-2-note" }), { target: { value: "Paid" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Attach 2/ })));
+    expect(add.mock.calls).toEqual([
+      ["r1", quote, { title: "quote", note: "" }, 2],
+      ["r1", invoice, { title: "invoice", note: "Paid" }, 3],
+    ]);
+    expect(onReport).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("status")).toHaveTextContent("2 appendices attached.");
+    // Back to one empty row.
+    expect(screen.getByLabelText("Title", { selector: "#appendix-new-title" })).toHaveValue("");
+    expect(screen.queryByLabelText("Appendix file 2")).toBeNull();
+  });
+
+  it("keeps a refused file's row, with its reason, after the ones before it attach", async () => {
+    vi.spyOn(SalvageService, "addAppendix")
+      .mockResolvedValueOnce({ data: report({ appendices_version: 3 }) })
+      .mockRejectedValueOnce({ response: { data: { message: "This PDF has 61 pages; an appendix can have at most 60." } } });
+    render(<SalvageAppendicesPanel report={report()} disabled={false} onReport={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Appendix file"), { target: { files: [new File(["x"], "quote.pdf", { type: "application/pdf" })] } });
+    fireEvent.click(screen.getByRole("button", { name: "Add another appendix" }));
+    fireEvent.change(screen.getByLabelText("Appendix file 2"), { target: { files: [new File(["x"], "big.pdf", { type: "application/pdf" })] } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Attach 2/ })));
+    expect(screen.getByRole("alert")).toHaveTextContent('1 attached. "big" was not attached: This PDF has 61 pages');
+    expect(screen.getByLabelText("Title", { selector: "#appendix-new-title" })).toHaveValue("big");
+    expect(screen.queryByLabelText("Appendix file 2")).toBeNull();
+  });
+
+  it("stops adding rows at the report's 20 appendices, and removes a row with its X", () => {
+    const many = Array.from({ length: 18 }, (_, i) => ({ id: `a-${i}`, title: `Doc ${i}`, note: "", kind: "pdf" as const, url: "https://cdn.example/a.pdf", pageCount: 1, filename: "a.pdf", bytes: 1 }));
+    render(<SalvageAppendicesPanel report={report({ appendices: many })} disabled={false} onReport={vi.fn()} />);
+    const plus = screen.getByRole("button", { name: "Add another appendix" });
+    fireEvent.click(plus);
+    expect(plus).toBeDisabled();
+    expect(screen.getByText("A report can have up to 20 appendices.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Remove new appendix T" }));
+    expect(plus).toBeEnabled();
+    expect(screen.queryByLabelText("Appendix file 2")).toBeNull();
+  });
 });
 
 describe("Salvage units in the preview", () => {

@@ -478,7 +478,7 @@ function MainApp() {
         return (
           <AuctionManagementScreen
             onOpenDrawer={openDrawer}
-            onOpenReport={(reportId, reportType) => openPreviewScreen(reportId, reportType === 'asset' ? 'Asset' : 'LotListing', 'pending')}
+            onOpenReport={(reportId, reportType) => openPreviewScreen(reportId, reportType === 'asset' ? 'Asset' : reportType === 'salvage' ? 'Salvage' : 'LotListing', 'pending')}
             unreadCount={unreadCount}
             onOpenNotifications={openNotificationCenter}
           />

@@ -1,7 +1,9 @@
 import api from './api';
 import auctioneerService, {
   isEditableAuctioneerSetup,
+  isEditableSalvageSetup,
   parseAuctioneerSetup,
+  parseSalvageSetup,
   validateAuctioneerSuccessor,
 } from './auctioneerService';
 import {
@@ -714,7 +716,7 @@ describe('Appraisals from Auctioneer 2.0', () => {
     expect(setup.kind).toBe('salvageAppraisal');
     expect(setup.reportType).toBe('asset');
     expect(isEditableAuctioneerSetup(setup, 'asset')).toBe(true);
-    expect(setup.salvageAppraisal).toEqual({ items: [
+    expect(setup.salvageAppraisal).toEqual({ currency: 'CAD', items: [
       { id: 'i1', itemNumber: 1, year: '2019', make: 'CAT', model: '320', serialNumber: 'SN-1', hoursShowing: '4,200' },
       { id: 'item-2', itemNumber: 2, description: 'Shop tools' },
       { id: 'item-3', itemNumber: 3 },
@@ -736,9 +738,60 @@ describe('Appraisals from Auctioneer 2.0', () => {
     expect(hasValidAuctioneerLotStructure(setup, [])).toBe(true);
   });
 
-  it('sends an Appraisal claimed as a Salvage report to the website, and refuses any other report type', () => {
-    expect(() => parseAuctioneerSetup(appraisalSetup({ reportType: 'salvage' }))).toThrow('Open it on the Asset Insight website');
+  it('never opens an Appraisal claimed as a Salvage report in a capture form, and refuses any other report type', () => {
+    expect(() => parseAuctioneerSetup(appraisalSetup({ reportType: 'salvage' }))).toThrow('This Appraisal is a Salvage report');
     expect(() => parseAuctioneerSetup(appraisalSetup({ reportType: 'lotListing' }))).toThrow('incomplete');
+  });
+
+  /* Owner 2026-12-19: an Appraisal pushed to one person may be done as a Salvage report on the phone. */
+  it("reads an Appraisal row's choices, keeping only known types", async () => {
+    jest.mocked(api.get).mockResolvedValue({ data: { data: [
+      { ...appraisalRow, status: 'available', reportTypes: ['asset', 'salvage'] },
+      { ...appraisalRow, cycleKey: 'shared', status: 'available', reportTypes: ['asset', 'bogus'] },
+      { ...appraisalRow, cycleKey: 'odd', status: 'available', reportTypes: 'salvage' },
+      { ...appraisalRow, cycleKey: 'ordinary', kind: 'unknown', status: 'available', reportTypes: ['salvage'] },
+    ] } });
+    const [solo, shared, odd, ordinary] = await auctioneerService.getIncoming();
+    expect(solo.reportTypes).toEqual(['asset', 'salvage']);
+    expect(shared.reportTypes).toEqual(['asset']);
+    expect(odd).not.toHaveProperty('reportTypes');
+    expect(ordinary).not.toHaveProperty('reportTypes');
+  });
+
+  it('reads a Salvage setup with the contract details the Salvage form fills in', () => {
+    const setup = parseSalvageSetup(appraisalSetup({
+      reportType: 'salvage',
+      contract: { id: 'a2-contract', contractNo: '826095', customerName: 'Prairie Mutual' },
+      salvageAppraisal: {
+        contractNumber: '826095', contractDate: '2026-12-01', sentAt: '2026-12-18T15:00:00.000Z', currency: 'USD',
+        customer: { name: 'Pat', company: 'Prairie Mutual', address: '1 Main St', email: '', extra: 'dropped' },
+        items: [{ id: 'i1', itemNumber: 1, year: 2019, make: 'CAT' }],
+      },
+    }));
+    expect(setup).toEqual({
+      workItemId: 'appraisal-work', cycleKey: 'appraisal-cycle', kind: 'salvageAppraisal', reportType: 'salvage',
+      clientSubmissionId: 'appraisal-submission', status: 'claimed', reportId: null,
+      contract: { id: 'a2-contract', contractNo: '826095', customerName: 'Prairie Mutual', location: '' },
+      salvageAppraisal: {
+        contractNumber: '826095', contractDate: '2026-12-01', sentAt: '2026-12-18T15:00:00.000Z', currency: 'USD',
+        customer: { name: 'Pat', company: 'Prairie Mutual', address: '1 Main St' },
+        items: [{ id: 'i1', itemNumber: 1, year: '2019', make: 'CAT' }],
+      },
+    });
+    expect(isEditableSalvageSetup(setup)).toBe(true);
+    expect(isEditableSalvageSetup({ ...setup, reportId: 'made' })).toBe(false);
+    expect(isEditableSalvageSetup({ ...setup, status: 'report_created' })).toBe(false);
+    expect(() => parseSalvageSetup(appraisalSetup())).toThrow('Appraisal setup is incomplete');
+    expect(() => parseSalvageSetup(appraisalSetup({ reportType: 'salvage', clientSubmissionId: undefined }))).toThrow('incomplete');
+  });
+
+  it('claims an Appraisal as a Salvage report and reads its setup', async () => {
+    jest.mocked(api.post).mockResolvedValue({ data: { data: { workItemId: 'appraisal-work', reportType: 'salvage' } } });
+    jest.mocked(api.get).mockResolvedValue({ data: { data: appraisalSetup({ reportType: 'salvage' }) } });
+    const setup = await auctioneerService.claimSalvage('appraisal cycle');
+    expect(api.post).toHaveBeenCalledWith('/auctioneer/incoming/appraisal%20cycle/claim', { reportType: 'salvage' });
+    expect(api.get).toHaveBeenCalledWith('/auctioneer/work-items/appraisal-work/setup');
+    expect(setup.reportType).toBe('salvage');
   });
 
   it('sends the approved report and returns the confirmed outcome', async () => {

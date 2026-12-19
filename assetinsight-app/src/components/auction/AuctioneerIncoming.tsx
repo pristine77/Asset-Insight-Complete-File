@@ -21,15 +21,17 @@ import auctioneerService, {
   type ArrivalPhotoRequest,
   type CompletedArrivalPhotoRequest,
   type AuctioneerIncomingItem,
-  type AuctioneerReportType,
+  type AuctioneerClaimType,
+  type AuctioneerSalvageSetup,
   type AuctioneerWorkItemSetup,
-  APPRAISAL_SALVAGE_ON_WEBSITE,
   isAppraisal,
   isEditableAuctioneerSetup,
+  isEditableSalvageSetup,
   isOwnIncomingWork,
 } from '../../services/auctioneerService';
 import AssetFormSheet from '../forms/AssetFormSheet';
 import LotListingFormSheet from '../forms/LotListingFormSheet';
+import SalvageFormSheet from '../forms/SalvageFormSheet';
 import AuctioneerReopenAction from './AuctioneerReopenAction';
 import {
   alsoWithText,
@@ -70,8 +72,47 @@ function statusChip(status: AuctioneerIncomingItem['status']): { label: string; 
 
 interface Props {
   refreshVersion?: number;
-  onOpenReport: (reportId: string, reportType: AuctioneerReportType) => void;
+  onOpenReport: (reportId: string, reportType: AuctioneerClaimType) => void;
 }
+
+/*
+   An available card's choices. An Appraisal (from Auctioneer 2.0) offers
+   Asset Listing and Salvage, never Lot Listing (owner 2026-12-19: "can the add
+   Salvage option so user can do salvage report?", "Remove the Lot Listing",
+   "Since this report came through Appraisal in A2"). "Salvage is only done by
+   one person. No need for merging": an Appraisal pushed to several people
+   offers Asset Listing only, so their reports can merge; the server names
+   the choices (reportTypes), shown exactly as sent. An older server sends
+   none: a legacy Appraisal (selectedReportType salvage) is Salvage only, any
+   other Asset only, as the server accepts.
+*/
+export function incomingChoices(item: AuctioneerIncomingItem): AuctioneerClaimType[] {
+  if (!isAppraisal(item)) return ['asset', 'lotListing'];
+  const offered = (['asset', 'salvage'] as const).filter((type) => item.reportTypes?.includes(type));
+  if (offered.length) return offered;
+  return item.selectedReportType === 'salvage' ? ['salvage'] : ['asset'];
+}
+
+/** Asks before an Appraisal becomes a Salvage report, which it then stays (2026-12-19). */
+function confirmSalvageClaim(contractNo: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    Alert.alert(
+      'Open as Salvage?',
+      `Contract ${contractNo} becomes your Salvage report and stays one; it is not merged with other reports.`,
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Open as Salvage', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    );
+  });
+}
+
+const CHOICE = {
+  asset: { label: 'Asset Listing', name: 'Asset', icon: 'file-text' },
+  lotListing: { label: 'Lot Listing', name: 'Lot Listing', icon: 'list' },
+  salvage: { label: 'Salvage', name: 'Salvage', icon: 'tool' },
+} as const;
 
 export function retainAuctioneerAccessRevision(
   item: AuctioneerIncomingItem,
@@ -106,6 +147,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   const [permissionRevision, setPermissionRevision] = useState(0);
   const [opening, setOpening] = useState<string | null>(null);
   const [setup, setSetup] = useState<AuctioneerWorkItemSetup | null>(null);
+  const [salvageSetup, setSalvageSetup] = useState<AuctioneerSalvageSetup | null>(null);
   const [draftId, setDraftId] = useState<string>();
   const readRevision = useRef(0);
   const mounted = useRef(true);
@@ -215,7 +257,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   }, [load, refreshVersion]);
 
   const open = useCallback(
-    async (item: AuctioneerIncomingItem, reportType: AuctioneerReportType) => {
+    async (item: AuctioneerIncomingItem, reportType: AuctioneerClaimType) => {
       const owner = OfflineCaptureStore.getOwnerId();
       const ownsWork = isOwnIncomingWork(item, owner);
       if (
@@ -230,9 +272,32 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
         mounted.current &&
         OfflineCaptureStore.getOwnerId() === owner &&
         getAuthOperationEpoch() === authEpoch;
+      // One tap must not lock an Appraisal as Salvage by mistake (2026-12-19).
+      if (reportType === 'salvage' && !ownsWork && !(await confirmSalvageClaim(item.contractNo))) {
+        claimLock.current = false;
+        return;
+      }
+      if (!isCurrent()) {
+        claimLock.current = false;
+        return;
+      }
       setOpening(item.cycleKey);
       setError('');
       try {
+        if (reportType === 'salvage') {
+          // An Appraisal's Salvage report is made in the Salvage form (owner 2026-12-19).
+          const salvage = ownsWork && item.workItemId
+            ? await auctioneerService.getSalvageSetup(item.workItemId)
+            : await auctioneerService.claimSalvage(item.cycleKey);
+          if (!isCurrent()) return;
+          if (salvage.reportId) onOpenReport(salvage.reportId, 'salvage');
+          else if (!isEditableSalvageSetup(salvage)) {
+            throw new Error(
+              'This work is no longer available for a new capture. Refresh Incoming to check its report.'
+            );
+          } else setSalvageSetup(salvage);
+          return;
+        }
         const next = ownsWork && item.workItemId
           ? await auctioneerService.getSetup(item.workItemId)
           : await auctioneerService.claim(item.cycleKey, reportType);
@@ -255,19 +320,22 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
           setSetup(next); // The boundary rechecks claimed/unused state.
         }
       } catch (cause) {
-        if (isCurrent())
-          setError(
-            auctioneerErrorMessage(
-              cause,
-              'Could not open this contract. Refresh Incoming and try again.'
-            )
+        if (isCurrent()) {
+          const message = auctioneerErrorMessage(
+            cause,
+            'Could not open this contract. Refresh Incoming and try again.'
           );
+          // The card may have changed (claimed, or no longer offered): show it
+          // as it is now, then the reason (2026-12-19).
+          await load(true, false).catch(() => undefined);
+          if (isCurrent()) setError(message);
+        }
       } finally {
         claimLock.current = false;
         if (isCurrent()) setOpening(null);
       }
     },
-    [onOpenReport]
+    [load, onOpenReport]
   );
 
   const reopen = useCallback(async (item: AuctioneerIncomingItem, confirmationRecovery: boolean) => {
@@ -494,6 +562,10 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
     setDraftId(undefined);
     void load(true, false);
   }, [load]);
+  const closeSalvage = useCallback(() => {
+    setSalvageSetup(null);
+    void load(true, false);
+  }, [load]);
   const closeArrival = useCallback(() => {
     setArrivalRequest(null);
     void load(true, false);
@@ -592,13 +664,12 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       const status = statusChip(item.status);
       const appraisal = isAppraisal(item);
       const mine = isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId());
-      // An Appraisal claimed as a Salvage report (2026-12-03) opens only on the website.
-      const websiteOnly = appraisal && item.selectedReportType === 'salvage';
+      const salvage = appraisal && item.selectedReportType === 'salvage';
       const returnText = appraisal && mine ? appraisalReturnText(item) : null;
       const returnState = item.salvageReturn?.state;
       const others = appraisal ? alsoWithText(item) : null;
       // owner 2026-12-11: a shared Proposal's Originator and what this person may do about it.
-      const shared = unavailable || websiteOnly ? undefined : item.sharedProposal;
+      const shared = unavailable || salvage ? undefined : item.sharedProposal;
       const originatorName = shared?.originator.name ?? '';
       const handover =
         shared && !shared.originator.isMe && mine && item.workItemId
@@ -678,39 +749,30 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
                 ? `${item.heldBy.name} is working on this contract, so it cannot be opened here.`
                 : 'This work is not available to open.'}
             </Text>
-          ) : websiteOnly ? (
-            <Text style={styles.unavailable}>{APPRAISAL_SALVAGE_ON_WEBSITE}</Text>
           ) : (
             <View style={styles.actions}>
               {item.status === 'available' ? (
-                // Two equal choices, as on the website's Report type radio:
-                // tinted so a page of available contracts is not a wall of red.
-                // An Appraisal is worked as an Asset report (owner 2026-12-04):
-                // Lot Listing is shown, as on the website, but cannot be chosen.
-                (['asset', 'lotListing'] as const).map((type) => {
-                  const refused = appraisal && type === 'lotListing';
-                  const off = busy || refused;
-                  return (
-                    <TouchableOpacity
-                      key={type}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Open contract ${item.contractNo} as ${type === 'asset' ? 'Asset' : 'Lot Listing'}`}
-                      accessibilityHint={refused ? 'An Appraisal is worked as an Asset report.' : undefined}
-                      accessibilityState={{ disabled: off }}
-                      disabled={off}
-                      style={[styles.choiceButton, off && styles.disabled]}
-                      onPress={() => void open(item, type)}>
-                      <Feather name={type === 'asset' ? 'file-text' : 'list'} size={16} color={colors.accent} />
-                      <Text
-                        style={styles.choiceButtonText}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.8}>
-                        {type === 'asset' ? 'Asset Listing' : 'Lot Listing'}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })
+                // Equal choices, as on the website's Report type radio: tinted
+                // so a page of available contracts is not a wall of red.
+                incomingChoices(item).map((type) => (
+                  <TouchableOpacity
+                    key={type}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open contract ${item.contractNo} as ${CHOICE[type].name}`}
+                    accessibilityState={{ disabled: busy }}
+                    disabled={busy}
+                    style={[styles.choiceButton, busy && styles.disabled]}
+                    onPress={() => void open(item, type)}>
+                    <Feather name={CHOICE[type].icon} size={16} color={colors.accent} />
+                    <Text
+                      style={styles.choiceButtonText}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}>
+                      {CHOICE[type].label}
+                    </Text>
+                  </TouchableOpacity>
+                ))
               ) : (
                 <TouchableOpacity
                   accessibilityRole="button"
@@ -718,14 +780,14 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
                   accessibilityState={{ disabled: busy }}
                   disabled={busy}
                   style={[styles.button, busy && styles.disabled]}
-                  onPress={() => void open(item, item.selectedReportType === 'lotListing' ? 'lotListing' : 'asset')}>
+                  onPress={() => void open(item, salvage ? 'salvage' : item.selectedReportType === 'lotListing' ? 'lotListing' : 'asset')}>
                   <Feather
                     name={item.status === 'claimed' ? 'edit-3' : 'file-text'}
                     size={16}
                     color={colors.accentText}
                   />
                   <Text style={styles.buttonText}>
-                    {item.status === 'claimed' ? 'Continue capture' : 'View report'}
+                    {item.status !== 'claimed' ? 'View report' : salvage ? 'Open Salvage form' : 'Continue capture'}
                   </Text>
                 </TouchableOpacity>
               )}
@@ -926,8 +988,8 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
           <View style={styles.intro}>
             <Text style={styles.heading}>Assigned contract queue</Text>
             <Text style={styles.meta}>
-              Open an Asset or Lot Listing. Create Lot & Continue keeps this contract for your next
-              report.
+              Open an Asset or Lot Listing, or a Salvage report for an Appraisal. Create Lot &
+              Continue keeps this contract for your next report.
             </Text>
             <View style={styles.tabs} accessibilityRole="tablist">
               {(['outstanding', 'completed', 'arrival'] as const).map((tab) => {
@@ -1097,6 +1159,17 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
           onAuctioneerSetupChange={nextForm}
         />
       )}
+      {salvageSetup ? (
+        <SalvageFormSheet
+          visible
+          auctioneer={salvageSetup}
+          onClose={closeSalvage}
+          onSuccess={(reportId) => {
+            closeSalvage();
+            if (reportId) onOpenReport(reportId, 'salvage');
+          }}
+        />
+      ) : null}
       {arrivalRequest && !setup ? (
         <LotListingFormSheet
           visible

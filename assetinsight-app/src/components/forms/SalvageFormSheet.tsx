@@ -26,11 +26,19 @@ import { SALVAGE_IMAGE_LIMIT, remainingImageSlots } from '../../services/reportU
 import { getAuthOperationEpoch } from '../../services/authSessionOperation';
 import { pollAcceptedReport } from '../../services/reportProgressPolling';
 import { salvageDisplayText } from '../../utils/salvageDisplayText';
+import type { AuctioneerSalvageSetup } from '../../services/auctioneerService';
+import { auctioneerSalvagePrefill } from './auctioneerSalvagePrefill';
 
 interface SalvageFormSheetProps {
   visible: boolean;
   onClose: () => void;
   onSuccess?: (reportId?: string) => void;
+  /**
+   * An Appraisal from Incoming claimed as a Salvage report (owner
+   * 2026-12-19): the form starts with the contract's details and the report
+   * is made for that work item.
+   */
+  auctioneer?: AuctioneerSalvageSetup;
 }
 
 type FeatherName = React.ComponentProps<typeof Feather>['name'];
@@ -51,13 +59,23 @@ const SectionTitle = ({ icon, title }: { icon: FeatherName; title: string }) => 
   </View>
 );
 
-const FieldLabel = ({ label, required, optional }: { label: string; required?: boolean; optional?: boolean }) => (
+const FieldLabel = ({ label, required, optional, recommended }: { label: string; required?: boolean; optional?: boolean; recommended?: boolean }) => (
   <Text style={styles.fieldLabel}>
     {label}
     {required ? <Text style={styles.requiredMark}> *</Text> : null}
-    {optional ? <Text style={styles.optionalMark}> · Optional</Text> : null}
+    {recommended ? <Text style={styles.recommendedMark}> · Recommended</Text> : optional ? <Text style={styles.optionalMark}> · Optional</Text> : null}
   </Text>
 );
+
+/*
+  The boxes a good report needs (owner 2026-12-19: "mark the textbox that is
+  needed to produce a good report so user knows to complete it? Dont make it a
+  blocker if not filler"): the market province and city, the type of loss and
+  the damage seen find the right comparable sales and describe the loss. Each
+  says "Recommended" while empty and never stops the upload.
+*/
+const RECOMMENDED_KEYS = new Set<string>(['province', 'market', 'lossType', 'damageDescription']);
+const wantsValue = (value: unknown) => !String(value ?? '').trim();
 
 const DateField = ({
   label,
@@ -93,8 +111,9 @@ const initialAssessment = (): Partial<SalvageAssessmentInputs> => ({ province: n
   effectiveDate: isoDate(new Date()), lossType: null, documentedBrand: null, brandProvince: null,
   condition: null, damageDescription: null, currency: 'CAD' });
 
-const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, onSuccess }) => {
+const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, onSuccess, auctioneer }) => {
   const { user } = useAuth();
+  const [prefill] = useState(() => auctioneerSalvagePrefill(auctioneer));
   const { width, fontScale } = useWindowDimensions();
   // Same rule as the Asset form: side by side only where both labels fit.
   const compactFields = width < 480 || fontScale > 1.3;
@@ -138,15 +157,31 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   const uploadAbortRef = useRef<AbortController | null>(null);
 
   // Pre-fill user data
+  // Filled once each time the sheet opens: the profile, then an Appraisal's
+  // details over it (the report is prepared for its customer). A profile
+  // refresh while the sheet is open keeps what the person typed (2026-12-19).
+  const filledForOpen = useRef(false);
   useEffect(() => {
-    if (user && visible) {
+    if (!visible) {
+      filledForOpen.current = false;
+      return;
+    }
+    if (filledForOpen.current || (!user && !prefill)) return;
+    filledForOpen.current = true;
+    if (user) {
       setAppraiserName((user as any)?.username || '');
       setAppraiserEmail((user as any)?.email || '');
       setCompanyName((user as any)?.companyName || '');
       setCompanyAddress((user as any)?.companyAddress || '');
       setAppraiserPhone((user as any)?.contactPhone || '');
     }
-  }, [user, visible]);
+    if (prefill) {
+      setFileNumber(prefill.fileNumber);
+      if (prefill.dateReceived) setDateReceived(prefill.dateReceived);
+      if (prefill.companyName) setCompanyName(prefill.companyName);
+      if (prefill.companyAddress) setCompanyAddress(prefill.companyAddress);
+    }
+  }, [prefill, user, visible]);
 
   // Dispose polling when the sheet hides as well as on unmount.
   useEffect(() => {
@@ -289,7 +324,9 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     setSubmitting(true);
     setProgressPhase('uploading');
     setUploadProgress(0);
-    submissionIdRef.current ||= `salvage-mobile-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+    // An Appraisal's report is its work item's one report: the server checks this id against it.
+    submissionIdRef.current ||= (prefill && auctioneer?.clientSubmissionId) ||
+      `salvage-mobile-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     const epoch = formEpoch.current;
@@ -311,9 +348,18 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
         appraiser_comments: appraiserComments,
         next_report_due: nextReportDue,
         language,
+        // The assessment is worked in Canadian dollars, as on the website,
+        // whatever currency Auctioneer lists the contract in (2026-12-19).
         currency: 'CAD',
         assessment_inputs: assessmentInputs,
         client_submission_id: submissionIdRef.current,
+        ...(prefill && auctioneer
+          ? {
+              auctioneer_work_item_id: auctioneer.workItemId,
+              ...prefill.unit,
+              ...(prefill.units.length ? { additional_units: prefill.units } : {}),
+            }
+          : {}),
       };
 
       const response = await salvageService.create(details, images, (progress) => {
@@ -339,7 +385,11 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
       setSubmitting(false);
       setProgressPhase('error');
       uploadAbortRef.current = null;
-      Alert.alert('Upload not confirmed', `${salvageDisplayText(error?.response?.data?.message || error?.message || 'Unable to confirm upload.')} Your inputs are retained. Check Previews before starting another report. Retrying here reuses the same submission identifier unless you change the photo selection.`);
+      const reason = salvageDisplayText(error?.response?.data?.message || error?.message || 'Unable to confirm upload.');
+      // An Appraisal's report always keeps its one submission id, so it never makes a second report (2026-12-19).
+      Alert.alert('Upload not confirmed', auctioneer
+        ? `${reason} What you entered is kept: tap Upload to try again. If it is refused again, close this form and refresh Incoming to see this Appraisal's report.`
+        : `${reason} Your inputs are retained. Check Previews before starting another report. Retrying here reuses the same submission identifier unless you change the photo selection.`);
     }
   };
 
@@ -356,9 +406,22 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     finishAcceptedReport();
   };
 
+  /** True once the person has typed or added something of their own (not the profile's or the contract's details). */
+  const hasOwnInput = () => images.length > 0 ||
+    [claimNumber, policyNumber, adjusterName, insuredName, appraiserComments].some((value) => value.trim()) ||
+    Object.entries(assessmentInputs).some(([key, value]) => key !== 'currency' && key !== 'effectiveDate' && value !== null && value !== undefined && String(value).trim() !== '');
+
   const requestClose = () => {
     if (submissionRef.current) return;
-    onClose();
+    // Closing loses everything typed and every photo: ask first, as the website does (2026-12-19).
+    if (!hasOwnInput()) {
+      onClose();
+      return;
+    }
+    Alert.alert('Discard this report?', 'What you entered and the photos you added will be lost.', [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: () => onClose() },
+    ]);
   };
 
   const resetForm = () => {
@@ -433,6 +496,40 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
             contentContainerStyle={styles.formContent}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}>
+            {prefill ? (
+              <View style={styles.infoNote} testID="salvage-appraisal-note">
+                <Feather name="briefcase" size={16} color="#1E40AF" style={styles.infoNoteIcon} />
+                <View style={styles.infoNoteBody}>
+                  <Text style={[styles.infoNoteText, styles.infoNoteTitle]}>
+                    Appraisal · Contract {prefill.contractNo}
+                    {prefill.customerLabel ? ` · ${prefill.customerLabel}` : ''}
+                  </Text>
+                  {prefill.itemLines.map((line, index) => (
+                    <Text key={index} style={styles.infoNoteText}>
+                      {prefill.itemLines.length > 1 ? `Unit ${index + 1}: ` : ''}{line}
+                    </Text>
+                  ))}
+                  {prefill.units.length ? (
+                    <Text style={[styles.infoNoteText, styles.infoNoteGap]}>
+                      All the photos you add here go with Unit 1; the other units are listed without photos. To give each unit its own photos, open this Appraisal on the website instead.
+                    </Text>
+                  ) : null}
+                  {prefill.currency === 'USD' ? (
+                    <Text style={[styles.infoNoteText, styles.infoNoteGap]}>
+                      Auctioneer 2.0 lists this contract in US dollars; the Salvage assessment is in Canadian dollars.
+                    </Text>
+                  ) : null}
+                  {prefill.itemsNotAdded > 0 ? (
+                    <Text style={[styles.infoNoteText, styles.infoNoteGap]}>
+                      A Salvage report holds 10 units; {prefill.itemsNotAdded} more {prefill.itemsNotAdded === 1 ? 'item was' : 'items were'} not added.
+                    </Text>
+                  ) : null}
+                  <Text style={[styles.infoNoteText, styles.infoNoteGap]}>
+                    Details from the contract are filled in below. When the report is approved and released, send it back from Incoming.
+                  </Text>
+                </View>
+              </View>
+            ) : null}
             {/* Report Details Section */}
             <View style={styles.section}>
               <SectionTitle icon="file-text" title="Report details" />
@@ -502,6 +599,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 <View style={styles.infoNoteBody}>
                   <Text style={styles.infoNoteText}>Vehicle details are read from your uploaded photos. Include clear VIN / serial, engine-label and odometer photos. Review the results and add anything marked “Cannot find from image” in the preview.</Text>
                   <Text style={[styles.infoNoteText, styles.infoNoteGap]}>Enter known market and loss details below. A documented brand must match registration or inspection evidence, not a guess from photos.</Text>
+                  <Text style={[styles.infoNoteText, styles.infoNoteGap]}>Boxes marked Recommended make the report stronger. You can upload without them.</Text>
                 </View>
               </View>
               {ASSESSMENT_CONTEXT_FIELDS.map((field) => field.key === 'effectiveDate' ? (
@@ -509,7 +607,8 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                   onChange={(value) => changeAssessment('effectiveDate', value)} />
               ) : (
                 <View key={field.key} style={styles.fieldContainer}>
-                  <FieldLabel label={field.label} optional />
+                  <FieldLabel label={field.label} optional
+                    recommended={RECOMMENDED_KEYS.has(field.key) && wantsValue(assessmentInputs[field.key])} />
                   <TextInput style={styles.input} accessibilityLabel={field.label} placeholder={field.placeholder} placeholderTextColor="#9CA3AF"
                     value={assessmentInputs[field.key] == null ? '' : String(assessmentInputs[field.key])}
                     autoCapitalize={field.key === 'province' || field.key === 'brandProvince' ? 'characters' : 'sentences'}
@@ -522,7 +621,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 ['damageDescription', 'Observed damage', 'Describe the damage you saw'],
               ] as const).map(([key, label, placeholder]) => (
                 <View key={key} style={styles.fieldContainer}>
-                  <FieldLabel label={label} optional />
+                  <FieldLabel label={label} optional recommended={RECOMMENDED_KEYS.has(key) && wantsValue(assessmentInputs[key])} />
                   <TextInput style={[styles.input, styles.textArea]} accessibilityLabel={label} placeholder={placeholder} placeholderTextColor="#9CA3AF"
                     multiline numberOfLines={2} maxLength={key === 'condition' ? 4000 : 8000}
                     value={assessmentInputs[key] || ''} onChangeText={(value) => changeAssessment(key, value)} />
@@ -888,6 +987,10 @@ const styles = StyleSheet.create({
     color: '#9CA3AF',
     fontWeight: '400',
   },
+  recommendedMark: {
+    color: '#B45309',
+    fontWeight: '700',
+  },
   input: {
     ...textBoxDepth,
     borderRadius: 10,
@@ -930,6 +1033,10 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     color: '#1E3A8A',
+  },
+  infoNoteTitle: {
+    fontWeight: '700',
+    marginBottom: 4,
   },
   infoNoteGap: {
     marginTop: 6,

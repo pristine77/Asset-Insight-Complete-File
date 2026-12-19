@@ -10,6 +10,7 @@ import API from "@/lib/api";
 import { AuctioneerService, normalizeKind, normalizeReportType } from "./auctioneer";
 import {
   defaultIncomingReportType,
+  incomingClaimReportType,
   incomingReportTypeOptions,
   salvageAppraisalScope,
 } from "./auctioneerReportTypeOptions";
@@ -71,15 +72,29 @@ describe("Salvage Appraisal kind and report type", () => {
 });
 
 describe("Incoming report type options", () => {
-  it("offers Asset report, chosen, and no Salvage, for an Appraisal (owner 2026-12-04)", () => {
+  it("offers Asset report only, chosen, for an Appraisal pushed to several people (owner 2026-12-04, 2026-12-19)", () => {
     const item = { kind: "salvageAppraisal" as const, selectedReportType: undefined };
     expect(incomingReportTypeOptions(item)).toEqual([
       { value: "asset", title: "Asset report", hint: "Structured valuation report and media.", disabled: false },
-      { value: "lotListing", title: "Lot listing", hint: "Auction-ready lots and descriptions.", disabled: true },
     ]);
+    expect(incomingReportTypeOptions({ ...item, reportTypes: ["asset"] })).toEqual(incomingReportTypeOptions(item));
     expect(defaultIncomingReportType(item)).toBe("asset");
     // A Lot listing choice on the row never overrides it.
     expect(defaultIncomingReportType({ kind: "salvageAppraisal", selectedReportType: "lotListing" })).toBe("asset");
+    expect(incomingClaimReportType(item, "salvage")).toBe("asset");
+    expect(incomingClaimReportType(item, "lotListing")).toBe("asset");
+  });
+
+  it("offers Asset report and Salvage, never Lot listing, for an Appraisal pushed to one person (owner 2026-12-19)", () => {
+    const item = { kind: "salvageAppraisal" as const, selectedReportType: "asset" as const, reportTypes: ["asset", "salvage"] as ("asset" | "salvage")[] };
+    expect(incomingReportTypeOptions(item)).toEqual([
+      { value: "asset", title: "Asset report", hint: "Structured valuation report and media.", disabled: false },
+      { value: "salvage", title: "Salvage", hint: "Salvage appraisal report for the insurer.", disabled: false },
+    ]);
+    expect(defaultIncomingReportType(item)).toBe("asset");
+    expect(incomingClaimReportType(item, "salvage")).toBe("salvage");
+    expect(incomingClaimReportType(item, "asset")).toBe("asset");
+    expect(incomingClaimReportType(item, "lotListing")).toBe("asset");
   });
 
   it("keeps Salvage, locked, for an Appraisal claimed that way before 2026-12-04", () => {
@@ -132,6 +147,20 @@ describe("AuctioneerService Salvage Appraisal reads", () => {
     expect(other.kind).toBe("salvageAppraisal");
     expect(other).not.toHaveProperty("salvageReturn");
     expect(other).not.toHaveProperty("alsoWith");
+  });
+
+  it("reads an Appraisal row's offered report types, each once, dropping unknown ones (owner 2026-12-19)", async () => {
+    vi.mocked(API.get).mockResolvedValueOnce({
+      data: { success: true, data: { items: [
+        { cycleKey: "solo", contractId: "c1", contractNo: "C-1", kind: "salvageAppraisal", lotCount: 1, status: "available", reportTypes: ["asset", "salvage", "salvage", "bogus"] },
+        { cycleKey: "odd", contractId: "c2", contractNo: "C-2", kind: "salvageAppraisal", lotCount: 1, status: "available", reportTypes: "salvage" },
+        { cycleKey: "none", contractId: "c3", contractNo: "C-3", kind: "salvageAppraisal", lotCount: 1, status: "available", reportTypes: ["bogus"] },
+      ] } },
+    });
+    const [solo, odd, none] = await AuctioneerService.getIncoming(true);
+    expect(solo.reportTypes).toEqual(["asset", "salvage"]);
+    expect(odd).not.toHaveProperty("reportTypes");
+    expect(none).not.toHaveProperty("reportTypes");
   });
 
   it("reads the pushed contract into the setup, with Asset as its report type (owner 2026-12-04)", async () => {

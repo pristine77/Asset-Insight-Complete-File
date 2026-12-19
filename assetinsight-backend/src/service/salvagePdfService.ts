@@ -214,7 +214,8 @@ async function renderSalvageAppraisalPdf(chrome: SalvageChromeSession, reportDat
   // The appraiser's profile (set once): signature image and CV PDF. A
   // signature drawn in the preview signs this report instead (2026-12-05).
   // Loaded before the photos: their bytes come out of the photos' share of the
-  // PDF, which Auctioneer 2.0 takes back at up to 25 MB (owner, 2026-12-17).
+  // PDF, which Auctioneer 2.0 takes back at up to 25 MB (owner, 2026-12-17;
+  // 50 MB once its limit is raised: utils/auctioneerReportPdfLimit.ts).
   const profile = data.appraiser_profile && typeof data.appraiser_profile === "object" ? data.appraiser_profile : {};
   const signatureSrc = await salvageReportSignature(data, chrome.signal);
   const pdfSlots: { anchor: string; bytes: Buffer }[] = [];

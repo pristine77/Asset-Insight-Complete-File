@@ -41,7 +41,8 @@ async function validateSalvageWorkItem(owner: string, details: unknown) {
 async function salvageReceipt(owner: string, workItemId: string | undefined, result: Awaited<ReturnType<typeof acceptSalvageReport>>) {
     if (workItemId) {
       // The report already names its work item, so a link lost here is
-      // repaired when the report is approved; the report itself is accepted.
+      // repaired by the next Incoming read or Send (repairSalvageLink); the
+      // report itself is accepted.
       await linkSalvageReportToWorkItem(workItemId, owner, String(result.report._id)).catch((error) => {
         console.warn("Salvage report not yet linked to its Incoming work item", error instanceof Auctioneer2ClientError ? error.code : "unknown");
       });

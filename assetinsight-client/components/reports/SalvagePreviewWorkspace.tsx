@@ -21,6 +21,7 @@ import {
   amount, formatMoney, money, object, percent, repairTotals, round, rows, scalar, unitFigures, type Json, type NavItem,
 } from "./SalvagePreviewParts";
 import { isSoftwareDraft, salvageHasSoftwareDrafts } from "@/lib/salvageSoftwareDrafts";
+import { SALVAGE_RECOMMENDED_NOTE, SALVAGE_STAND_IN_NOTE, salvageBoxEmpty, salvageStandIn } from "@/lib/salvageRecommendedFields";
 
 /*
   The Salvage report preview (owner, 2026-12-05: "user can edit every section
@@ -71,6 +72,21 @@ const SECTION_REQUIRED: Record<string, string[]> = {
   "salvage-section-cause": ["appraiser_comments"],
   "salvage-section-contacts": ["appraiser_name", "appraiser_phone", "appraiser_email", "adjuster_name", "company_name", "company_address"],
 };
+/*
+  The boxes a good report needs (owner 2026-12-19, lib/salvageRecommendedFields.ts):
+  marked "Recommended" while empty, never needed to save. Required boxes that
+  hold a stand-in such as "Not provided" are marked the same way.
+*/
+const RECOMMENDED_KEYS = new Set(["inspection_date", "date_of_loss", "reported_loss_type", "cause_of_loss_summary",
+  "year", "make", "item_model", "vin", "hours", "damage_description"]);
+const STAND_IN_KEYS = new Set(["claim_number", "policy_number", "insured_name", "adjuster_name", "company_name", "company_address"]);
+/** Each section's recommended boxes; with research, unit 1's identity and damage live in the Research tab. */
+const sectionRecommended = (id: string, researched: boolean): string[] => ({
+  "salvage-section-claim": ["inspection_date", "date_of_loss", "reported_loss_type", "claim_number", "policy_number", "insured_name"],
+  "salvage-section-cause": ["cause_of_loss_summary"],
+  "salvage-section-unit1": researched ? ["hours"] : ["year", "make", "item_model", "vin", "hours", "damage_description"],
+  "salvage-section-contacts": ["adjuster_name", "company_name", "company_address"],
+} as Record<string, string[]>)[id] || [];
 const STAGES: Record<string, string> = { preparing_preview: "Preparing preview", preview_ready: "Ready for review", generating_files: "Generating files", awaiting_approval: "Awaiting approval", awaiting_release: "Awaiting release", ready: "Ready to download", error: "Processing failed", stopped: "Processing stopped" };
 const FILES = [["pdf", "PDF"], ["docx", "DOCX"], ["xlsx", "XLSX"], ["images", "Photo ZIP"]] as const;
 const SUBMITTABLE = ["preview", "declined", "pending_approval", "approved", "cancelled"];
@@ -311,17 +327,23 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
     const missing = required && showMissing && blankRequired(source, key);
     // The report's own drafted text (owner, 2026-12-05) is tagged until it is edited.
     const drafted = !prefix && key === "appraiser_comments" && isSoftwareDraft(key, source[key], draft.software_drafts);
-    const describedBy = [missing ? `${id}-required` : "", drafted ? `${id}-draft` : ""].filter(Boolean).join(" ") || undefined;
+    // Owner 2026-12-19: what a good report needs is marked while empty, never a blocker.
+    // Only an empty box: "N/A" or "Unknown" typed on purpose is the appraiser's answer.
+    const recommended = !prefix && !readOnly && RECOMMENDED_KEYS.has(key) && salvageBoxEmpty(source[key]);
+    const standIn = !prefix && !missing && STAND_IN_KEYS.has(key) && salvageStandIn(source[key]);
+    const suggested = recommended || standIn;
+    const describedBy = [missing ? `${id}-required` : "", suggested ? `${id}-recommended` : "", drafted ? `${id}-draft` : ""].filter(Boolean).join(" ") || undefined;
     const aria = { ...(required ? { "aria-required": true, "aria-invalid": missing || undefined } : {}), "aria-describedby": describedBy };
-    // The "Required" note and the tag sit outside the label so the box keeps its own name.
+    // The "Required" note and the tags sit outside the label so the box keeps its own name.
     const name = <label htmlFor={id} className={required ? styles.requiredMark : undefined}>{label}</label>;
     return <div key={key} className={`${styles.field} ${type === "textarea" ? styles.wide : ""}`}>
-      {drafted ? <span className={styles.labelLine}>{name}<SoftwareDraftTag id={`${id}-draft`} /></span> : name}
+      {drafted || suggested ? <span className={styles.labelLine}>{name}{suggested ? <span className={styles.recommendedTag} aria-hidden="true">Recommended</span> : null}{drafted ? <SoftwareDraftTag id={`${id}-draft`} /> : null}</span> : name}
       {type === "textarea" ? <textarea id={id} value={value} readOnly={readOnly} disabled={!canEdit} placeholder={PLACEHOLDERS[key]} onChange={(event) => change(key, event.target.value)} {...aria} />
         : <input id={id} type={type || "text"} step={type === "number" ? "any" : undefined} min={type === "number" ? 0 : undefined}
           value={type === "date" ? value.slice(0, 10) : value} disabled={!canEdit} readOnly={readOnly} placeholder={PLACEHOLDERS[key]}
           onChange={(event) => change(key, type === "number" && event.target.value !== "" ? Number(event.target.value) : event.target.value)} {...aria} />}
       {missing ? <span id={`${id}-required`} className={styles.requiredNote}>Required</span> : null}
+      {suggested ? <span id={`${id}-recommended`} className={styles.recommendedNote}>{standIn ? SALVAGE_STAND_IN_NOTE : SALVAGE_RECOMMENDED_NOTE}</span> : null}
     </div>;
   };
   const fields = (list: Field[]) => list.map((entry) => field(entry));
@@ -375,11 +397,20 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
     { label: "Units", value: String(units.length + 1), note: [scalar(draft.loss_status), ...units.map((u) => scalar(u.loss_status))].filter(Boolean).join(" · ") || undefined },
   ];
   const missingIn = (id: string) => (SECTION_REQUIRED[id] || []).filter((key) => !scalar(draft[key]).trim()).length;
-  const requiredStatus = (id: string): Pick<NavItem, "status" | "tone"> => { const left = missingIn(id); return left ? { status: `${left} left`, tone: "need" } : { status: "✓", tone: "ok" }; };
+  // The same test as each box's mark: a required box holding a stand-in, or an empty recommended box.
+  const toAddIn = (id: string) => sectionRecommended(id, Boolean(assessment))
+    .filter((key) => STAND_IN_KEYS.has(key) ? salvageStandIn(draft[key]) : salvageBoxEmpty(draft[key])).length;
+  // Required boxes first ("2 left"); then the recommended ones ("3 to add"), which never block.
+  const requiredStatus = (id: string): Pick<NavItem, "status" | "tone"> => {
+    const left = missingIn(id);
+    if (left) return { status: `${left} left`, tone: "need" };
+    const toAdd = toAddIn(id);
+    return toAdd ? { status: `${toAdd} to add`, tone: "suggest" } : { status: "✓", tone: "ok" };
+  };
   const nav: NavItem[] = [
     { id: "salvage-section-claim", number: 1, label: "Report & claim", ...requiredStatus("salvage-section-claim") },
     { id: "salvage-section-cause", number: 2, label: "Cause of loss", ...requiredStatus("salvage-section-cause") },
-    { id: "salvage-section-unit1", number: 3, label: `Unit 1${unitName ? ` · ${unitName}` : ""}` },
+    { id: "salvage-section-unit1", number: 3, label: `Unit 1${unitName ? ` · ${unitName}` : ""}`, ...requiredStatus("salvage-section-unit1") },
     { id: "salvage-section-units", number: 4, label: "More units", status: units.length ? String(units.length) : undefined },
     { id: "salvage-section-contacts", number: 5, label: "Appraiser & contacts", ...requiredStatus("salvage-section-contacts") },
     { id: "salvage-section-appendices", number: 6, label: "Appendices", status: appendices.length ? String(appendices.length) : undefined },
@@ -396,10 +427,12 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
   const resubmit = report ? ["pending_approval", "approved", "cancelled"].includes(report.status) : false;
   const primaryDisabled = !report || !canEdit || appendixBusy || conflict || refreshing || failed || !salvageHasPreview(report) || !SUBMITTABLE.includes(report.status);
 
+  // Owner 2026-12-19: "make the mark damage button more obvious for users".
+  const viewerLoops = photo === null ? 0 : photoLoops(damageMarks, photo).length;
   const photoTab = <>
-    <p className={`${styles.muted} mb-3`}>Captions print under each photo in the report (&ldquo;Photo 1. Identification plate.&rdquo;). Open a photo to see, mark or change its damage loops; Save changes keeps them and Research again inspects the marked areas.</p>
+    <p className={`${styles.muted} mb-3`}>To mark damage, click a photo, then <strong>Mark damage</strong> and draw a loop around each damaged area. Save changes keeps the loops and Research again inspects the marked areas. Captions print under each photo in the report (&ldquo;Photo 1. Identification plate.&rdquo;).</p>
     <PhotoCaptionGrid id="salvage-unit1-photos" photos={photos} captions={draft.photo_captions} onCaption={(value) => update("photo_captions", value)} marks={damageMarks}
-      disabled={!canEdit} openLabel={(index) => `View photo ${index + 1}`} onOpen={setPhoto} altPrefix="Report photo" drafts={draft.software_drafts} />
+      disabled={!canEdit} markOff={editOff} openLabel={(index) => `View photo ${index + 1}`} onOpen={setPhoto} altPrefix="Report photo" drafts={draft.software_drafts} />
   </>;
   const unitTabs = [
     { key: "details", label: "Details", content: <>
@@ -556,7 +589,12 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
       </footer>
     </> : null}
     <dialog ref={dialog} className={styles.viewer} aria-label="Report photo viewer" onCancel={() => setPhoto(null)} onClose={() => setPhoto(null)}><div className={styles.actions}><p>Photo {photo === null ? "" : photo + 1} of {photos.length}</p>
-      {photo !== null ? <button type="button" className="app-button" disabled={!canEdit || conflict} onClick={() => openMarking(photo)}><Lasso className="size-4" /> {photoLoops(damageMarks, photo).length ? "Edit damage loops" : "Mark damage"}</button> : null}
+      {photo !== null ? <div className={styles.markAction}>
+        <button type="button" className={`app-button app-button--primary ${styles.markButton}`} disabled={!canEdit || conflict} aria-describedby="salvage-mark-hint"
+          onClick={() => openMarking(photo)}><Lasso className="size-5" /> {viewerLoops ? "Edit damage loops" : "Mark damage"}</button>
+        <span id="salvage-mark-hint" className={styles.markHint}>{!canEdit || conflict ? "This report can't be changed right now."
+          : viewerLoops ? `${viewerLoops} damage ${viewerLoops === 1 ? "area" : "areas"} marked. Click to change them.` : "Draw a loop around each damaged area."}</span>
+      </div> : null}
       <button type="button" className="app-button" onClick={() => setPhoto(null)} aria-label="Close photo"><X className="size-4" /></button></div>
       {photo !== null && photos[photo] ? <div className="relative mx-auto mt-3 w-fit"><img src={photos[photo]} alt={`Report photo ${photo + 1}`} style={{ margin: 0 }} /><DamageLoopOverlay loops={photoLoops(damageMarks, photo)} /></div> : null}
       {viewerCaption ? <p className={`${styles.muted} mt-2`}>Photo {(photo ?? 0) + 1}. {viewerCaption}</p> : null}</dialog>

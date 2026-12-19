@@ -2961,8 +2961,9 @@ export async function claimAuctioneerIncoming(
   reportType: AuctioneerReportType
 ) {
   // Owner 2026-12-03: only an Appraisal is claimed with "salvage". Since
-  // 2026-12-04 ("Just Appraisal, remove salvage") that answers only for work
-  // claimed that way before; a new Appraisal claim is an Asset report.
+  // 2026-12-04 ("Just Appraisal, remove salvage") an Appraisal is an Asset
+  // report; since 2026-12-19 one pushed to one person may be claimed as
+  // Salvage again (claimSalvageAppraisal decides).
   if (reportType === "salvage") return claimSalvageAppraisal(cycleKey, userId, reportType);
   if (!["asset", "lotListing"].includes(reportType)) {
     throw new Auctioneer2ServiceError(

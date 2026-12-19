@@ -98,6 +98,12 @@ export type AuctioneerIncomingItem = AuctioneerContractReopenMetadata & {
   claimedBy?: AuctioneerPersonRef | string | null;
   claimedByMe?: boolean;
   selectedReportType?: AuctioneerReportType;
+  /**
+   * An available Appraisal's choices (owner 2026-12-19): Asset and Salvage
+   * when it was pushed to one person, Asset only when to several (their
+   * reports merge). Absent from an older server.
+   */
+  reportTypes?: AuctioneerReportType[];
   /** A Proposal worked from its list (owner 2026-10-28); lotCount is the user's items to capture. */
   proposalList?: boolean;
   /** The report made for this work, when there is one. */
@@ -518,6 +524,14 @@ export function normalizeReportType(value: unknown): AuctioneerReportType | unde
   return undefined;
 }
 
+/** An Appraisal row's offered report types, each once, in the server's order. */
+function normalizeReportTypes(value: unknown): AuctioneerReportType[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const types = value.map(normalizeReportType).filter((type): type is AuctioneerReportType => Boolean(type));
+  const unique = [...new Set(types)];
+  return unique.length ? unique : undefined;
+}
+
 const SALVAGE_RETURN_STATES: readonly AuctioneerSalvageReturnState[] = ["awaiting_approval", "ready", "pending", "sending", "failed", "sent"];
 
 function normalizeSalvageReturn(value: unknown): AuctioneerSalvageReturn | undefined {
@@ -713,6 +727,7 @@ function normalizeIncomingItem(value: unknown): AuctioneerIncomingItem {
         workItem.reportType
     ),
     ...(item.proposalList === true ? { proposalList: true } : {}),
+    ...(normalizeReportTypes(item.reportTypes) ? { reportTypes: normalizeReportTypes(item.reportTypes) } : {}),
     ...optionalText("reportId", item.reportId),
     ...(normalizeSalvageReturn(item.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(item.salvageReturn) } : {}),
     ...(normalizeAlsoWith(item.alsoWith) ? { alsoWith: normalizeAlsoWith(item.alsoWith) } : {}),

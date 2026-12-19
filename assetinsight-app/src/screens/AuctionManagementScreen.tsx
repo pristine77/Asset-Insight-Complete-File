@@ -6,11 +6,11 @@ import { useAppTheme, type AppThemeColors } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import AuctioneerIncoming from '../components/auction/AuctioneerIncoming';
 import HeaderBellButton from '../components/HeaderBellButton';
-import type { AuctioneerReportType } from '../services/auctioneerService';
+import type { AuctioneerClaimType } from '../services/auctioneerService';
 
 interface AuctionManagementScreenProps {
   onOpenDrawer: () => void;
-  onOpenReport: (reportId: string, reportType: AuctioneerReportType) => void;
+  onOpenReport: (reportId: string, reportType: AuctioneerClaimType) => void;
   unreadCount?: number;
   onOpenNotifications?: () => void;
 }

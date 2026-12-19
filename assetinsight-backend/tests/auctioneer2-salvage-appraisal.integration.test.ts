@@ -18,6 +18,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Auctioneer2ClientError } from "../src/service/auctioneer2Client.js";
+import { salvageReportIdFor } from "../src/utils/salvageReportId.js";
 
 const upstream = vi.hoisted(() => ({
   listIncomingContracts: vi.fn(),
@@ -285,6 +286,7 @@ describe("Salvage Appraisals in Incoming", () => {
       assignedUser: { id: owner },
       assignedToCurrentUser: true,
       selectedReportType: "salvage",
+      reportTypes: ["salvage"],
     });
     expect(upstream.listSalvageAppraisals).toHaveBeenCalledWith(owner, { includeCompleted: true });
     expect((await integration.getAuctioneerIncomingSummary(owner, { includeSalvage: true })).availableCount).toBe(2);
@@ -348,15 +350,14 @@ describe("Salvage Appraisals in Incoming", () => {
   });
 
   /* Owner 2026-12-04: "Just Appraisal, remove salvage." */
-  it("is claimed only as an Asset report, once, and opens with the contract's details", async () => {
+  it("is claimed as an Asset report, once, and opens with the contract's details", async () => {
     const owner = String((await createUser("claim"))._id);
     upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
     const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
+    expect(row).toMatchObject({ selectedReportType: "asset", reportTypes: ["asset", "salvage"] });
 
-    for (const refused of ["salvage", "lotListing"] as const) {
-      await expect(integration.claimAuctioneerIncoming(row.cycleKey, owner, refused))
-        .rejects.toMatchObject({ statusCode: 409, code: "auctioneer_appraisal_asset_report_required" });
-    }
+    await expect(integration.claimAuctioneerIncoming(row.cycleKey, owner, "lotListing"))
+      .rejects.toMatchObject({ statusCode: 409, code: "auctioneer_appraisal_asset_report_required" });
 
     const claim = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "asset");
     expect(claim).toMatchObject({ cycleKey: row.cycleKey, kind: "salvageAppraisal", reportType: "asset", status: "claimed" });
@@ -388,6 +389,85 @@ describe("Salvage Appraisals in Incoming", () => {
       },
     });
     expect(setup.salvageAppraisal.items[1]).toMatchObject({ make: "Ford", odometerShowing: "182000 km" });
+  });
+
+  // Owner 2026-12-19: "Salvage is only done by one person. No need for merging."
+  it("is claimed as a Salvage report by the one person it was pushed to", async () => {
+    const owner = String((await createUser("solo-salvage"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
+    const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
+
+    const claim = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "salvage");
+    expect(claim).toMatchObject({ cycleKey: row.cycleKey, kind: "salvageAppraisal", reportType: "salvage", status: "claimed" });
+    expect(await integration.claimAuctioneerIncoming(row.cycleKey, owner, "salvage")).toEqual(claim);
+    await expect(integration.claimAuctioneerIncoming(row.cycleKey, owner, "asset"))
+      .rejects.toMatchObject({ statusCode: 409, code: "auctioneer_report_type_locked", message: expect.stringMatching(/already opened this Appraisal as Salvage/) });
+    expect(await Work.countDocuments()).toBe(1);
+
+    const [listed] = await integration.listAuctioneerIncoming(false, owner, { includeSalvage: true });
+    expect(listed).toMatchObject({ status: "claimed", claimedByMe: true, workItemId: claim.workItemId, selectedReportType: "salvage" });
+    const setup: any = await integration.getAuctioneerWorkItemSetup(claim.workItemId, owner);
+    expect(setup).toMatchObject({ kind: "salvageAppraisal", reportType: "salvage", clientSubmissionId: claim.clientSubmissionId });
+    expect(setup.salvageAppraisal.items).toHaveLength(3);
+
+    // Its Salvage report is accepted for the work item and goes back once approved.
+    await expect(salvage.assertSalvageAppraisalWorkForReport(claim.workItemId, owner, claim.clientSubmissionId)).resolves.toBeTruthy();
+    const reportId = await approvedReport(owner, claim.workItemId);
+    await salvage.linkSalvageReportToWorkItem(claim.workItemId, owner, reportId);
+    await expect(salvage.queueSalvageAppraisalReturnForReport(reportId, { awaitSend: true })).resolves.toMatchObject({ queued: true });
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ status: "sent", salvageReturn: { status: "sent" } });
+    expect(upstream.uploadSalvageAppraisalReportPdf.mock.calls[0][1].filename).toBe("salvage-826100.pdf");
+  });
+
+  // 2026-12-19 deep check: a lost link, a report not yet approved and a PDF over 25 MB each say what to do.
+  it("links a Salvage report again when its link was lost, so Incoming opens it and Send works", async () => {
+    const owner = String((await createUser("relink-salvage"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
+    const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
+    const claim: any = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "salvage");
+    const reportId = salvageReportIdFor(owner, claim.clientSubmissionId);
+    await SalvageReport.collection.insertOne({ _id: new mongoose.Types.ObjectId(reportId) } as any);
+    await approvedReport(owner, claim.workItemId, { reportId });
+    // The upload answered, but the work item was never linked.
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ status: "claimed" });
+
+    const [listed] = await integration.listAuctioneerIncoming(false, owner, { includeSalvage: true });
+    expect(listed).toMatchObject({ workItemId: claim.workItemId, reportId });
+    await salvage.retrySalvageAppraisalReturn(claim.workItemId, owner);
+    expect(upstream.uploadSalvageAppraisalReportPdf).toHaveBeenCalledTimes(1);
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ status: "sent", linkedReportId: new mongoose.Types.ObjectId(reportId) });
+  });
+
+  it("tells the one person what to do while the Salvage report waits for approval, and when its PDF is over 25 MB", async () => {
+    const owner = String((await createUser("wait-salvage"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner])]);
+    const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
+    const claim: any = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "salvage");
+    const reportId = await approvedReport(owner, claim.workItemId, { approved: false });
+    await salvage.linkSalvageReportToWorkItem(claim.workItemId, owner, reportId);
+    await expect(salvage.retrySalvageAppraisalReturn(claim.workItemId, owner))
+      .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/waiting for approval\. Once it is approved and released, press Send in Incoming/) });
+
+    await PdfReport.updateMany({ report: reportId }, { $set: { approvalStatus: "approved", release_status: "released" } });
+    upstream.readR2ObjectBuffer.mockRejectedValueOnce(new Error("R2 object exceeds the 26214400-byte read limit"));
+    await salvage.retrySalvageAppraisalReturn(claim.workItemId, owner);
+    expect(upstream.uploadSalvageAppraisalReportPdf).not.toHaveBeenCalled();
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({
+      salvageReturn: { status: "failed", lastError: expect.stringMatching(/larger than the 25 MB Auctioneer 2\.0 accepts\. Remove some photos or appendices/) },
+    });
+  });
+
+  it("keeps an Appraisal pushed to several people an Asset report, so their reports can merge", async () => {
+    const owner = String((await createUser("shared-salvage"))._id);
+    const other = String((await createUser("shared-salvage-2"))._id);
+    upstream.listSalvageAppraisals.mockResolvedValue([modernAppraisal([owner, other])]);
+    const [row] = await integration.listAuctioneerIncoming(true, owner, { includeSalvage: true });
+    expect(row).toMatchObject({ selectedReportType: "asset", reportTypes: ["asset"] });
+
+    await expect(integration.claimAuctioneerIncoming(row.cycleKey, owner, "salvage"))
+      .rejects.toMatchObject({ statusCode: 409, code: "auctioneer_appraisal_asset_report_required", message: expect.stringMatching(/Salvage is done by one person/) });
+    expect(await Work.countDocuments()).toBe(0);
   });
 
   it("refuses a Salvage claim of ordinary work and an appraisal no longer assigned", async () => {

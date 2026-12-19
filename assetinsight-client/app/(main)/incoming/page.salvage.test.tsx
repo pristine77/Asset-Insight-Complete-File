@@ -130,16 +130,15 @@ describe("Incoming Appraisal", () => {
     mocks.claim.mockResolvedValue(appraisalSetup);
   });
 
-  it("chooses Asset report, offers no Salvage, and names the items and the other people", async () => {
+  it("chooses Asset report, offers no Salvage or Lot listing when shared, and names the items and the other people", async () => {
     renderIncoming();
     const panel = await selectContract("C-77");
 
     const asset = within(panel).getByRole("radio", { name: /Asset report/ });
     expect(asset).toHaveAttribute("aria-checked", "true");
     expect(asset).toBeEnabled();
-    const lotListing = within(panel).getByRole("radio", { name: /Lot listing/ });
-    expect(lotListing).toBeDisabled();
-    expect(lotListing).toHaveAttribute("aria-checked", "false");
+    // Owner 2026-12-19: no Lot listing on an Appraisal; Salvage is for one person only.
+    expect(within(panel).queryByRole("radio", { name: /Lot listing/ })).toBeNull();
     expect(within(panel).queryByRole("radio", { name: /Salvage/ })).toBeNull();
     expect(within(panel).getByText("3 Schedule A items · Appraisal")).toBeVisible();
     expect(within(panel).getByText("Also with: Jordan Lee")).toBeVisible();
@@ -175,6 +174,58 @@ describe("Incoming Appraisal", () => {
       sessionRevision: captureAuthSession().revision,
       auctioneer: { workItemId: "work-salvage", kind: "salvageAppraisal", reportType: "asset" },
     });
+  });
+
+  /*
+    Owner 2026-12-19: "can the add Salvage option so user can do salvage
+    report?", "Remove the Lot Listing", "Salvage is only done by one person."
+  */
+  it("offers Salvage on an Appraisal pushed to one person, and claims and opens it as Salvage", async () => {
+    mocks.getIncoming.mockResolvedValue([{ ...appraisalItem, alsoWith: undefined, selectedReportType: "asset", reportTypes: ["asset", "salvage"] }]);
+    mocks.claim.mockResolvedValue({ ...appraisalSetup, reportType: "salvage" });
+    renderIncoming();
+    const panel = await selectContract("C-77");
+
+    const radios = within(panel).getAllByRole("radio");
+    expect(radios.map((radio) => radio.textContent)).toEqual([
+      expect.stringContaining("Asset report"),
+      expect.stringContaining("Salvage"),
+    ]);
+    expect(within(panel).getByRole("radio", { name: /Asset report/ })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(within(panel).getByRole("radio", { name: /Salvage/ }));
+    expect(within(panel).getByRole("radio", { name: /Salvage/ })).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Claim and create report" }));
+    await waitFor(() => expect(mocks.claim).toHaveBeenCalledWith("cycle-salvage", "salvage"));
+    await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/create/salvage"));
+    expect(JSON.parse(window.sessionStorage.getItem("cv:report-form-handoff:v1") || "null")).toMatchObject({
+      kind: "salvage",
+      returnTo: "/incoming",
+      auctioneer: { workItemId: "work-salvage", kind: "salvageAppraisal", reportType: "salvage" },
+    });
+  });
+
+  // 2026-12-19: pushed to more people while the panel is open, Salvage goes away and the person is told.
+  it("replaces a Salvage choice the server stops offering, and says so, without claiming", async () => {
+    mocks.getIncoming.mockResolvedValue([{ ...appraisalItem, alsoWith: undefined, selectedReportType: "asset", reportTypes: ["asset", "salvage"] }]);
+    renderIncoming();
+    const panel = await selectContract("C-77");
+    fireEvent.click(within(panel).getByRole("radio", { name: /Salvage/ }));
+
+    mocks.getIncoming.mockResolvedValue([{ ...appraisalItem, selectedReportType: "asset", reportTypes: ["asset"] }]);
+    fireEvent.click(screen.getByRole("button", { name: /^Refresh$/ }));
+    expect(await screen.findByText(/Salvage is no longer offered for this contract, so Asset report is chosen instead/)).toBeVisible();
+    await waitFor(() => expect(within(panel).queryByRole("radio", { name: /Salvage/ })).toBeNull());
+    expect(mocks.claim).not.toHaveBeenCalled();
+  });
+
+  it("claims a one-person Appraisal as Asset when Asset report stays chosen", async () => {
+    mocks.getIncoming.mockResolvedValue([{ ...appraisalItem, alsoWith: undefined, selectedReportType: "asset", reportTypes: ["asset", "salvage"] }]);
+    renderIncoming();
+    const panel = await selectContract("C-77");
+    fireEvent.click(within(panel).getByRole("button", { name: "Claim and create report" }));
+    await waitFor(() => expect(mocks.claim).toHaveBeenCalledWith("cycle-salvage", "asset"));
+    await waitFor(() => expect(mocks.routerPush).toHaveBeenCalledWith("/create/asset"));
   });
 
   it("uses the Salvage flow when the provider marks an available Appraisal as legacy", async () => {
