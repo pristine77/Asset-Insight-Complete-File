@@ -59,11 +59,18 @@ const SectionTitle = ({ icon, title }: { icon: FeatherName; title: string }) => 
   </View>
 );
 
-const FieldLabel = ({ label, required, optional, recommended }: { label: string; required?: boolean; optional?: boolean; recommended?: boolean }) => (
+/*
+  Every box carries one mark (owner 2026-12-19: "Yes, mark every box"), as on
+  the website: a red * for a box the report needs, "Recommended" (amber while
+  empty, grey once filled) or "Optional". Nothing on a new form is filled by
+  the software yet, so no box here carries the website's Software tag.
+*/
+const FieldLabel = ({ label, required, optional, recommended, empty }: { label: string; required?: boolean; optional?: boolean; recommended?: boolean; empty?: boolean }) => (
   <Text style={styles.fieldLabel}>
     {label}
     {required ? <Text style={styles.requiredMark}> *</Text> : null}
-    {recommended ? <Text style={styles.recommendedMark}> · Recommended</Text> : optional ? <Text style={styles.optionalMark}> · Optional</Text> : null}
+    {recommended ? <Text testID={empty ? 'salvage-recommended-empty' : undefined} style={empty ? styles.recommendedMark : styles.recommendedDoneMark}> · Recommended</Text>
+      : optional ? <Text style={styles.optionalMark}> · Optional</Text> : null}
   </Text>
 );
 
@@ -72,7 +79,7 @@ const FieldLabel = ({ label, required, optional, recommended }: { label: string;
   needed to produce a good report so user knows to complete it? Dont make it a
   blocker if not filler"): the market province and city, the type of loss and
   the damage seen find the right comparable sales and describe the loss. Each
-  says "Recommended" while empty and never stops the upload.
+  says "Recommended", in amber while empty, and never stops the upload.
 */
 const RECOMMENDED_KEYS = new Set<string>(['province', 'market', 'lossType', 'damageDescription']);
 const wantsValue = (value: unknown) => !String(value ?? '').trim();
@@ -603,12 +610,12 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 </View>
               </View>
               {ASSESSMENT_CONTEXT_FIELDS.map((field) => field.key === 'effectiveDate' ? (
-                <DateField key={field.key} label={field.label} value={String(assessmentInputs.effectiveDate || isoDate(new Date()))}
+                <DateField key={field.key} label={field.label} optional value={String(assessmentInputs.effectiveDate || isoDate(new Date()))}
                   onChange={(value) => changeAssessment('effectiveDate', value)} />
               ) : (
                 <View key={field.key} style={styles.fieldContainer}>
                   <FieldLabel label={field.label} optional
-                    recommended={RECOMMENDED_KEYS.has(field.key) && wantsValue(assessmentInputs[field.key])} />
+                    recommended={RECOMMENDED_KEYS.has(field.key)} empty={wantsValue(assessmentInputs[field.key])} />
                   <TextInput style={styles.input} accessibilityLabel={field.label} placeholder={field.placeholder} placeholderTextColor="#9CA3AF"
                     value={assessmentInputs[field.key] == null ? '' : String(assessmentInputs[field.key])}
                     autoCapitalize={field.key === 'province' || field.key === 'brandProvince' ? 'characters' : 'sentences'}
@@ -621,7 +628,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 ['damageDescription', 'Observed damage', 'Describe the damage you saw'],
               ] as const).map(([key, label, placeholder]) => (
                 <View key={key} style={styles.fieldContainer}>
-                  <FieldLabel label={label} optional recommended={RECOMMENDED_KEYS.has(key) && wantsValue(assessmentInputs[key])} />
+                  <FieldLabel label={label} optional recommended={RECOMMENDED_KEYS.has(key)} empty={wantsValue(assessmentInputs[key])} />
                   <TextInput style={[styles.input, styles.textArea]} accessibilityLabel={label} placeholder={placeholder} placeholderTextColor="#9CA3AF"
                     multiline numberOfLines={2} maxLength={key === 'condition' ? 4000 : 8000}
                     value={assessmentInputs[key] || ''} onChangeText={(value) => changeAssessment(key, value)} />
@@ -778,7 +785,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                   </View>
                 </View>
                 <View style={[styles.fieldContainer, pairEnd]}>
-                  <FieldLabel label="Report language" />
+                  <FieldLabel label="Report language" optional />
                   <View style={styles.languageRow}>
                     {(['en', 'fr', 'es'] as const).map((lang) => (
                       <TouchableOpacity
@@ -990,6 +997,10 @@ const styles = StyleSheet.create({
   recommendedMark: {
     color: '#B45309',
     fontWeight: '700',
+  },
+  recommendedDoneMark: {
+    color: '#6B7280',
+    fontWeight: '600',
   },
   input: {
     ...textBoxDepth,

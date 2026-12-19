@@ -5,9 +5,9 @@
    knows to complete it? Dont make it a blocker if not filler."
 
    Required boxes (red *) stop a save; these never do. They are marked
-   "Recommended" while empty, so the appraiser sees what makes the report
-   stronger. Anything typed, "N/A" or "Unknown" included, is the appraiser's
-   answer and clears the mark:
+   "Recommended", in amber with a note while empty, so the appraiser sees what
+   makes the report stronger. Anything typed, "N/A" or "Unknown" included, is
+   the appraiser's answer and turns the mark quiet:
 
      - what research starts from: unit 1's year, make, model and VIN (when
        they stay unknown the report's confidence drops, salvageAssessment.ts
@@ -42,5 +42,30 @@ export function salvageBoxEmpty(value: unknown): boolean {
 /** True when the box holds only a stand-in such as "Not provided". */
 export function salvageStandIn(value: unknown): boolean {
   return STAND_IN.test(text(value));
+}
+
+/*
+   EVERY BOX CARRIES A MARK (owner 2026-12-19: "Yes, mark every box")
+
+   One tag beside each box's name says what kind of box it is:
+     - "Software ..." while the box holds what the software filled (drafted
+       text, a value read from the photos or the VIN, an estimate): check it
+       and edit it as needed; once edited it is the appraiser's own;
+     - "Recommended" for a box a good report needs (above): amber with a note
+       while empty, quiet once filled;
+     - "Optional" for every other box: left blank it prints as N/A or is left
+       out of the report.
+   A box the report needs keeps its red * (Save names it while empty) and shows
+   no other tag, except the Software tag while it holds the software's draft.
+   Calculated totals are not boxes the appraiser types, so they carry none.
+*/
+export type SalvageBoxMark = "software" | "recommended" | "optional" | "none";
+
+/** The one tag a box shows beside its name. */
+export function salvageBoxMark({ required = false, software = false, recommended = false }:
+  { required?: boolean; software?: boolean; recommended?: boolean }): SalvageBoxMark {
+  if (software) return "software";
+  if (recommended) return "recommended";
+  return required ? "none" : "optional";
 }
 

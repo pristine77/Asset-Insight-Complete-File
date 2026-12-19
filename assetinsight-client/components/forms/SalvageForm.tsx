@@ -17,6 +17,7 @@ import SalvageUnitsEditor, { newSalvageUnitDraft, salvageUnitPayload, type Salva
 import { ClipboardList, Layers } from "lucide-react";
 import type { AuctioneerWorkItemSetup } from "@/services/auctioneer";
 import { auctioneerSalvagePrefill, SALVAGE_REPORT_MAX_UNITS } from "./salvage/auctioneerSalvagePrefill";
+import { salvageLabelMark } from "./salvage/salvageFieldMarks";
 
 type UnitOneField = readonly [keyof SalvageDetails, string, string];
 
@@ -107,22 +108,25 @@ const REQUIRED_IDS = new Set(REQUIRED_FIELDS.map(([, , id]) => id));
   seen. Each is marked "Recommended" while empty and never stops Create Report.
 */
 const RECOMMENDED_KEYS = new Set<string>(["year", "make", "item_model", "vin", "hours", "province", "market", "lossType", "damageDescription"]);
-const RECOMMENDED_TAG = "after:ml-2 after:inline-block after:rounded-full after:border after:border-[var(--app-warning-border)] after:bg-[var(--app-warning-soft)] after:px-2 after:text-[11px] after:font-bold after:leading-5 after:text-[var(--app-warning)] after:content-['Recommended']";
 
-function SalvageField({ id, label, span, children, missing = false, recommended = false }: {
+/** Every box carries a mark (owner 2026-12-19: "mark every box"): red *, Recommended or Optional (salvage/salvageFieldMarks.ts). */
+function SalvageField({ id, label, span, children, missing = false, recommended: recommendedKind = false, empty = false, fixed = false }: {
   id: string; label: string; span?: "full"; children: React.ReactNode; missing?: boolean;
-  /** Shows the Recommended mark: pass true while the box is empty. */
-  recommended?: boolean;
+  /** A box a good report needs: amber with a note while `empty`, quiet once filled. */
+  recommended?: boolean; empty?: boolean;
+  /** A box the appraiser cannot type in (the CAD currency) carries no mark. */
+  fixed?: boolean;
 }) {
   const required = REQUIRED_IDS.has(id);
+  const recommended = recommendedKind && empty;
   const describedBy = [missing ? `${id}-required` : "", recommended ? `${id}-recommended` : ""].filter(Boolean).join(" ") || undefined;
   const control = (required || recommended) && isValidElement<Record<string, unknown>>(children)
     ? cloneElement(children, { ...(required ? { "aria-required": true, "aria-invalid": missing || undefined } : {}), "aria-describedby": describedBy })
     : children;
   return (
     <div className={`grid min-w-0 content-start gap-1.5 ${span === "full" ? "col-span-full" : ""}`}>
-      {/* The red mark and the Recommended tag are drawn by CSS; the box itself tells screen readers. */}
-      <label htmlFor={id} className={`text-[13px] font-semibold text-[var(--app-text)] ${required ? "after:ml-0.5 after:text-[var(--app-danger)] after:content-['*']" : recommended ? RECOMMENDED_TAG : ""}`}>
+      {/* The red mark and the tags are drawn by CSS; the box itself tells screen readers. */}
+      <label htmlFor={id} className={`text-[13px] font-semibold text-[var(--app-text)] ${salvageLabelMark({ required, recommended: recommendedKind, empty, fixed })}`}>
         {label}
       </label>
       {control}
@@ -500,7 +504,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
                 <option value="es">Español</option>
               </select>
             </SalvageField>
-            <SalvageField id="salvage-currency" label="Assessment currency">
+            <SalvageField id="salvage-currency" label="Assessment currency" fixed>
               <input id="salvage-currency" type="text" className={`${FIELD_CLASS} bg-[var(--app-panel-alt)] text-[var(--app-text-muted)]`} value="CAD — Canadian dollars" readOnly aria-label="Assessment currency" />
             </SalvageField>
           </div>
@@ -595,7 +599,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
             {unitOneFields.map(([key, label, placeholder]) => (
               <SalvageField key={key} id={`salvage-${key}`} label={label}
-                recommended={RECOMMENDED_KEYS.has(key) && salvageBoxEmpty(details[key])}>
+                recommended={RECOMMENDED_KEYS.has(key)} empty={salvageBoxEmpty(details[key])}>
                 <input id={`salvage-${key}`} className={FIELD_CLASS} value={String(details[key] ?? "")} placeholder={placeholder || undefined} onChange={(e) => handleChange(key, e.target.value)} />
               </SalvageField>
             ))}
@@ -613,7 +617,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
             {ASSESSMENT_CONTEXT_FIELDS.map((field) => (
               <SalvageField key={field.key} id={`salvage-${field.key}`} label={field.label}
-                recommended={RECOMMENDED_KEYS.has(field.key) && salvageBoxEmpty(details.assessment_inputs?.[field.key])}>
+                recommended={RECOMMENDED_KEYS.has(field.key)} empty={salvageBoxEmpty(details.assessment_inputs?.[field.key])}>
                 <input id={`salvage-${field.key}`} type={field.type}
                   className={FIELD_CLASS}
                   value={details.assessment_inputs?.[field.key] ?? ""}
@@ -624,7 +628,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
             ))}
             {([['province', 'Market province / territory'], ['brandProvince', 'Brand document province / territory']] as const).map(([key, label]) => (
               <SalvageField key={key} id={`salvage-${key}`} label={label}
-                recommended={RECOMMENDED_KEYS.has(key) && salvageBoxEmpty(details.assessment_inputs?.[key])}>
+                recommended={RECOMMENDED_KEYS.has(key)} empty={salvageBoxEmpty(details.assessment_inputs?.[key])}>
                 <select id={`salvage-${key}`} className={FIELD_CLASS} value={details.assessment_inputs?.[key] ?? ""} onChange={(event) => handleAssessmentChange(key, event.target.value)}>
                   <option value="">Unknown</option>{PROVINCES.map((province) => <option key={province} value={province}>{province}</option>)}
                 </select>
@@ -632,7 +636,7 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
             ))}
             {([['condition', 'Pre-loss condition (if known)'], ['damageDescription', 'Observed damage']] as const).map(([key, label]) => (
               <SalvageField key={key} id={`salvage-${key}`} label={label} span="full"
-                recommended={RECOMMENDED_KEYS.has(key) && salvageBoxEmpty(details.assessment_inputs?.[key])}>
+                recommended={RECOMMENDED_KEYS.has(key)} empty={salvageBoxEmpty(details.assessment_inputs?.[key])}>
                 <textarea id={`salvage-${key}`} rows={2} maxLength={key === "condition" ? 4000 : 8000}
                   className={`${FIELD_CLASS} resize-y`}
                   value={details.assessment_inputs?.[key] ?? ""} onChange={(event) => handleAssessmentChange(key, event.target.value)} />

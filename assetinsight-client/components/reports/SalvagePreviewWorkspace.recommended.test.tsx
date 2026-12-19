@@ -74,15 +74,31 @@ describe("boxes a good Salvage report needs", () => {
     fireEvent.change(screen.getByLabelText("Date of loss"), { target: { value: "2026-12-01" } });
     expect(screen.getByRole("link", { name: /Report & claim/ })).toHaveTextContent("4 to add");
     expect(screen.getByLabelText("Claim number")).not.toHaveAccessibleDescription();
-    expect(screen.getByLabelText("Date of loss")).not.toHaveAccessibleDescription();
+    // Filled, the box keeps a quiet Recommended tag (owner 2026-12-19: "mark every box").
+    expect(screen.getByLabelText("Date of loss")).toHaveAccessibleDescription("Recommended");
   });
 
   it("takes N/A typed in a recommended box as the appraiser's answer", async () => {
     await open();
     expect(screen.getByLabelText("Hour / kilometre reading")).toHaveAccessibleDescription(SALVAGE_RECOMMENDED_NOTE);
     fireEvent.change(screen.getByLabelText("Hour / kilometre reading"), { target: { value: "N/A" } });
-    expect(screen.getByLabelText("Hour / kilometre reading")).not.toHaveAccessibleDescription();
+    expect(screen.getByLabelText("Hour / kilometre reading")).toHaveAccessibleDescription("Recommended");
     expect(screen.getByRole("link", { name: /Unit 1/ })).toHaveTextContent("3 to add");
+  });
+
+  // Owner 2026-12-19: "Yes, mark every box".
+  it("marks every other box Optional, keeps the red * alone on filled required boxes, and explains all four marks", async () => {
+    await open();
+    for (const label of ["Unit name", "Licence plate", "Coverage", "Deductible", "Cause of loss – comments", "Procurement notes"]) {
+      expect(screen.getByLabelText(label)).toHaveAccessibleDescription("Optional");
+    }
+    fireEvent.click(screen.getByRole("tab", { name: /Inspection & damage/ }));
+    expect(screen.getByLabelText("Repairable")).toHaveAccessibleDescription("Optional");
+    expect(screen.getByLabelText("Pre-existing damage")).toHaveAccessibleDescription("Optional");
+    expect(screen.getByLabelText("Report date")).not.toHaveAccessibleDescription();
+    expect(nav().getByText("Needed to create the report.")).toBeVisible();
+    expect(nav().getByText("Filled by the software; check it and edit as needed.")).toBeVisible();
+    expect(nav().getByText("May stay blank; the report prints N/A or leaves it out.")).toBeVisible();
   });
 
   it("never stops a save for a recommended box", async () => {

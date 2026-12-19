@@ -258,9 +258,11 @@ it('sends no Appraisal link from the dashboard form', async () => {
 it('marks the boxes a good report needs while empty, and uploads without them', async () => {
   jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'recommended' });
   await render(<SalvageFormSheet visible onClose={jest.fn()} />);
-  expect(screen.getAllByText(' · Recommended')).toHaveLength(4);
+  expect(screen.getAllByTestId('salvage-recommended-empty')).toHaveLength(4);
   await fireEvent.changeText(screen.getByLabelText('City / local market'), 'Regina');
-  expect(screen.getAllByText(' · Recommended')).toHaveLength(3);
+  // Filled, the box keeps a grey Recommended mark (owner 2026-12-19: "mark every box").
+  expect(screen.getAllByTestId('salvage-recommended-empty')).toHaveLength(3);
+  expect(screen.getAllByText(' · Recommended')).toHaveLength(4);
   await fillForm();
   await fireEvent.press(screen.getByText('Upload & prepare preview'));
   expect(salvageService.create).toHaveBeenCalledTimes(1);

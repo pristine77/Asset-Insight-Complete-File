@@ -17,11 +17,11 @@ import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal"
 import { DamageLoopOverlay, marksWithLoops, photoLoops } from "./SalvageDamageLoops";
 import { Choice, LOSS, REPAIRABLE, SalvageAppendicesPanel, SalvageUnitsPreview, UnitRepairFields, UnitValueFields, appendixOptions } from "./SalvageAppraisalEditor";
 import {
-  AcvWorksheetEditor, FigureTiles, PhotoCaptionGrid, PreviewCard, PreviewTabs, RepairEstimateEditor, SectionNav, SoftwareDraftTag,
+  AcvWorksheetEditor, BoxTag, FigureTiles, PhotoCaptionGrid, PreviewCard, PreviewTabs, RepairEstimateEditor, SectionNav,
   amount, formatMoney, money, object, percent, repairTotals, round, rows, scalar, unitFigures, type Json, type NavItem,
 } from "./SalvagePreviewParts";
 import { isSoftwareDraft, salvageHasSoftwareDrafts } from "@/lib/salvageSoftwareDrafts";
-import { SALVAGE_RECOMMENDED_NOTE, SALVAGE_STAND_IN_NOTE, salvageBoxEmpty, salvageStandIn } from "@/lib/salvageRecommendedFields";
+import { SALVAGE_RECOMMENDED_NOTE, SALVAGE_STAND_IN_NOTE, salvageBoxEmpty, salvageBoxMark, salvageStandIn } from "@/lib/salvageRecommendedFields";
 
 /*
   The Salvage report preview (owner, 2026-12-05: "user can edit every section
@@ -327,17 +327,21 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
     const missing = required && showMissing && blankRequired(source, key);
     // The report's own drafted text (owner, 2026-12-05) is tagged until it is edited.
     const drafted = !prefix && key === "appraiser_comments" && isSoftwareDraft(key, source[key], draft.software_drafts);
-    // Owner 2026-12-19: what a good report needs is marked while empty, never a blocker.
-    // Only an empty box: "N/A" or "Unknown" typed on purpose is the appraiser's answer.
-    const recommended = !prefix && !readOnly && RECOMMENDED_KEYS.has(key) && salvageBoxEmpty(source[key]);
+    // Owner 2026-12-19: what a good report needs says "Recommended", amber with a note while
+    // empty, never a blocker. "N/A" or "Unknown" typed on purpose is the appraiser's answer.
+    const recommendedKind = !prefix && !readOnly && RECOMMENDED_KEYS.has(key);
+    const recommended = recommendedKind && salvageBoxEmpty(source[key]);
     const standIn = !prefix && !missing && STAND_IN_KEYS.has(key) && salvageStandIn(source[key]);
     const suggested = recommended || standIn;
-    const describedBy = [missing ? `${id}-required` : "", suggested ? `${id}-recommended` : "", drafted ? `${id}-draft` : ""].filter(Boolean).join(" ") || undefined;
+    // Every box carries one mark (owner 2026-12-19: "mark every box"): Software, Recommended or Optional, or a required box's red *.
+    const mark = readOnly ? "none" : salvageBoxMark({ required, software: drafted, recommended: recommendedKind || standIn });
+    const markId = drafted ? `${id}-draft` : `${id}-mark`;
+    const describedBy = [missing ? `${id}-required` : "", suggested ? `${id}-recommended` : mark !== "none" ? markId : ""].filter(Boolean).join(" ") || undefined;
     const aria = { ...(required ? { "aria-required": true, "aria-invalid": missing || undefined } : {}), "aria-describedby": describedBy };
     // The "Required" note and the tags sit outside the label so the box keeps its own name.
     const name = <label htmlFor={id} className={required ? styles.requiredMark : undefined}>{label}</label>;
     return <div key={key} className={`${styles.field} ${type === "textarea" ? styles.wide : ""}`}>
-      {drafted || suggested ? <span className={styles.labelLine}>{name}{suggested ? <span className={styles.recommendedTag} aria-hidden="true">Recommended</span> : null}{drafted ? <SoftwareDraftTag id={`${id}-draft`} /> : null}</span> : name}
+      {mark !== "none" ? <span className={styles.labelLine}>{name}<BoxTag mark={mark} empty={suggested} id={markId} hidden={suggested} /></span> : name}
       {type === "textarea" ? <textarea id={id} value={value} readOnly={readOnly} disabled={!canEdit} placeholder={PLACEHOLDERS[key]} onChange={(event) => change(key, event.target.value)} {...aria} />
         : <input id={id} type={type || "text"} step={type === "number" ? "any" : undefined} min={type === "number" ? 0 : undefined}
           value={type === "date" ? value.slice(0, 10) : value} disabled={!canEdit} readOnly={readOnly} placeholder={PLACEHOLDERS[key]}
@@ -462,10 +466,10 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
       <div className={`${styles.fields} mt-4`}>
         <Choice id="unit1-repair_estimate_appendix" label="Full repair estimate in" value={draft.repair_estimate_appendix} options={appendixOptions(appendices)}
           onChange={(value) => update("repair_estimate_appendix", value)} disabled={editOff || !appendices.length} blank={appendices.length ? "Not attached" : "No appendices yet"} />
-        <label htmlFor="salvage-repair_notes" className={`${styles.field} ${styles.wide}`}>
-          {isSoftwareDraft("repair_notes", draft.repair_notes, draft.software_drafts) ? <span className={styles.labelLine}>Estimate notes<SoftwareDraftTag /></span> : "Estimate notes"}
+        <div className={`${styles.field} ${styles.wide}`}><span className={styles.labelLine}><label htmlFor="salvage-repair_notes">Estimate notes</label>
+          <BoxTag mark={isSoftwareDraft("repair_notes", draft.repair_notes, draft.software_drafts) ? "software" : "optional"} id="salvage-repair_notes-mark" /></span>
           <textarea id="salvage-repair_notes" maxLength={4000} value={scalar(draft.repair_notes)} disabled={!canEdit} placeholder="GST is the responsibility of the insured. PST is not applicable."
-            onChange={(event) => update("repair_notes", event.target.value)} /></label>
+            aria-describedby="salvage-repair_notes-mark" onChange={(event) => update("repair_notes", event.target.value)} /></div>
       </div>
     </> },
     { key: "value", label: "Valuation", content: <>

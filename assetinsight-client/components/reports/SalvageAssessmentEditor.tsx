@@ -10,7 +10,8 @@ import styles from "./SalvagePreviewWorkspace.module.css";
 import SalvageVehicleDetails from "./SalvageVehicleDetails";
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import { checkedSoftwareLine, isSoftwareEstimate } from "@/lib/salvageSoftwareDrafts";
-import { SoftwareDraftTag } from "./SalvagePreviewParts";
+import { BoxTag, SoftwareDraftTag } from "./SalvagePreviewParts";
+import type { SalvageBoxMark } from "@/lib/salvageRecommendedFields";
 
 export interface SalvageAssessmentEditorProps {
   assessment: SalvageAssessmentV2;
@@ -21,7 +22,20 @@ export interface SalvageAssessmentEditorProps {
   onViewPhoto?: (index: number) => void;
 }
 type Value = string | number | null | undefined;
-type FieldOptions = { type?: "number" | "date" | "url" | "textarea"; allowNegative?: boolean; hint?: string; placeholder?: string };
+/*
+  Every box carries one mark (owner 2026-12-19: "mark every box"; rules in
+  lib/salvageRecommendedFields.ts): "Software estimate" while a box holds or
+  stands on what the research estimated, "Recommended" for what a good report
+  needs, otherwise "Optional". The inputs carry their own aria-label, so the
+  tag can sit inside the visible label.
+*/
+type FieldOptions = { type?: "number" | "date" | "url" | "textarea"; allowNegative?: boolean; hint?: string; placeholder?: string; mark?: SalvageBoxMark };
+const SOFTWARE_ESTIMATE = "Software estimate";
+/** The repair line's mark: the software's estimate until the appraiser checks or edits it. */
+const lineMark = (line: { estimate?: unknown }): SalvageBoxMark => isSoftwareEstimate(line) ? "software" : "optional";
+const blank = (value: Value) => value === null || value === undefined || value === "";
+// What research starts from and finds comparables with (lib/salvageRecommendedFields.ts) is recommended.
+const SUBJECT_RECOMMENDED = new Set(["make", "model", "vin", "market", "lossType", "damageDescription"]);
 const PROVINCES = ["AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"];
 const text = (value: Value) => value === null || value === undefined ? "" : String(value);
 const nullable = (value: string): string | null => value === "" ? null : value;
@@ -79,9 +93,11 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
   const field = (label: string, value: Value, change: (value: string | number | null) => void, options: FieldOptions = {}) => {
     const fieldId = `${prefix}-${label.replace(/[^a-zA-Z0-9]/g, "-")}`;
     const invalidUrl = options.type === "url" && Boolean(value) && !safeLink(value);
+    const mark = options.mark || "optional";
+    const describedBy = [options.hint ? `${fieldId}-hint` : "", mark !== "none" ? `${fieldId}-mark` : ""].filter(Boolean).join(" ") || undefined;
     const input = options.type === "textarea"
-      ? <textarea id={fieldId} aria-label={label} aria-describedby={options.hint ? `${fieldId}-hint` : undefined} value={text(value)} disabled={disabled} onChange={(event) => change(nullable(event.target.value))} />
-      : <input id={fieldId} aria-label={label} aria-describedby={options.hint ? `${fieldId}-hint` : undefined} type={options.type || "text"} value={text(value)} disabled={disabled} placeholder={options.placeholder}
+      ? <textarea id={fieldId} aria-label={label} aria-describedby={describedBy} value={text(value)} disabled={disabled} onChange={(event) => change(nullable(event.target.value))} />
+      : <input id={fieldId} aria-label={label} aria-describedby={describedBy} type={options.type || "text"} value={text(value)} disabled={disabled} placeholder={options.placeholder}
         min={options.type === "number" && !options.allowNegative ? 0 : undefined} step={options.type === "number" ? "any" : undefined}
         aria-invalid={invalidUrl || undefined} onChange={(event) => {
           if (options.type !== "number") { change(nullable(event.target.value)); return; }
@@ -90,12 +106,13 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
           if (Number.isFinite(parsed) && (options.allowNegative || parsed >= 0)) change(parsed);
         }} />;
     return <label key={label} className={`${styles.field} ${options.type === "textarea" ? styles.wide : ""}`} htmlFor={fieldId}>
-      {label}{input}{options.hint ? <span id={`${fieldId}-hint`} className={styles.muted}>{options.hint}</span> : null}
+      <span className={styles.labelLine}>{label}<BoxTag mark={mark} empty={blank(value)} id={`${fieldId}-mark`} softwareLabel={SOFTWARE_ESTIMATE} /></span>{input}{options.hint ? <span id={`${fieldId}-hint`} className={styles.muted}>{options.hint}</span> : null}
       {invalidUrl ? <span role="status">Enter a public HTTP(S) source URL without credentials or an internal address.</span> : null}
     </label>;
   };
-  const select = (label: string, value: string | null, options: readonly (readonly [string, string])[], change: (value: string | null) => void) => <label className={styles.field}>
-    {label}<select aria-label={label} value={value || ""} disabled={disabled} onChange={(event) => change(nullable(event.target.value))}>
+  const select = (label: string, value: string | null, options: readonly (readonly [string, string])[], change: (value: string | null) => void, mark: SalvageBoxMark = "optional") => <label className={styles.field}>
+    <span className={styles.labelLine}>{label}<BoxTag mark={mark} empty={!value} id={`${prefix}-${label.replace(/[^a-zA-Z0-9]/g, "-")}-mark`} /></span>
+    <select aria-label={label} aria-describedby={`${prefix}-${label.replace(/[^a-zA-Z0-9]/g, "-")}-mark`} value={value || ""} disabled={disabled} onChange={(event) => change(nullable(event.target.value))}>
       <option value="">Unknown / not supplied</option>{options.map(([key, title]) => <option key={key} value={key}>{title}</option>)}
     </select>
   </label>;
@@ -115,9 +132,11 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
   const rationale = (label: string, value: string | null, change: (reason: string | null) => void) => field(label, value, (value) => change(value === null ? null : String(value)), {
     type: "textarea", hint: "State the source or professional reasoning (at least 10 characters). A generic citation is not evidence of a specific cost."
   });
-  const costFields = (label: string, value: SalvageCostInput, change: (cost: SalvageCostInput) => void, blankHint = "Blank is unknown.") => <div className={styles.fields}>
+  // estimated: a blank amount uses the software's estimate, so it is marked as one.
+  const costFields = (label: string, value: SalvageCostInput, change: (cost: SalvageCostInput) => void, blankHint = "Blank is unknown.", estimated = false) => <div className={styles.fields}>
     {field(`${label} description`, value.description, (next) => change({ ...value, description: text(next) }))}
-    {field(`${label} amount (CAD)`, value.amount, (next) => change({ ...value, amount: next as number | null }), { type: "number", hint: `${blankHint} If the amount is zero, enter 0 and explain why.` })}
+    {field(`${label} amount (CAD)`, value.amount, (next) => change({ ...value, amount: next as number | null }), { type: "number", hint: `${blankHint} If the amount is zero, enter 0 and explain why.`,
+      mark: estimated && blank(value.amount) ? "software" : "optional" })}
     {rationale(`${label} rationale`, value.appraiserReason, (next) => change({ ...value, appraiserReason: next }))}
     {refSelection(`${label} evidence`, value.referenceIds, (next) => change({ ...value, referenceIds: next }))}
   </div>;
@@ -130,7 +149,8 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
       <button className="app-button" type="button" disabled={disabled} onClick={check}>Mark checked{" "}<span className="sr-only">{name}</span></button>
     </> : null}
   </div>;
-  const subjectText = (key: "make" | "model" | "trim" | "powertrain" | "vin" | "market" | "lossType" | "condition" | "damageDescription" | "documentedBrand", label: string, multiline = false) => field(label, draft[key], (value) => update(key, value === null ? null : String(value)), { type: multiline ? "textarea" : undefined });
+  const subjectText = (key: "make" | "model" | "trim" | "powertrain" | "vin" | "market" | "lossType" | "condition" | "damageDescription" | "documentedBrand", label: string, multiline = false) => field(label, draft[key], (value) => update(key, value === null ? null : String(value)), { type: multiline ? "textarea" : undefined,
+    mark: SUBJECT_RECOMMENDED.has(key) ? "recommended" : "optional" });
   const changeComparable = (index: number, value: SalvageComparableEvidence) => update("suppliedComparables", draft.suppliedComparables.map((row, rowIndex) => rowIndex === index ? value : row));
   const addComparable = () => {
     const newComparable: SalvageComparableEvidence = { id: id(), basket: "as_is", title: "", url: null, sourceName: null, listingId: null, vin: null,
@@ -142,7 +162,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
   };
 
   return <div className={styles.rows} aria-label="Canadian salvage assessment editor">
-    <section className={styles.section} aria-label="Saved assessment conclusions"><h2>Saved Canadian assessment</h2>
+    <section className={styles.section} aria-label="Saved assessment conclusions"><div className={styles.labelLine}><h2>Saved Canadian assessment</h2><SoftwareDraftTag label="Calculated by software" /></div>
       <p className={`${styles.muted} mb-3`}>CAD · Last calculated from the saved revision. Editing an input does not recalculate these values in your browser or start research. Save to validate and recalculate.</p>
       <dl className={styles.analysis}>
         <dt>Pre-loss market value</dt><dd><output data-testid="saved-pre-loss-value">{formatAssessmentMoney(assessment.valuations.preLoss.amount)}</output> · {assessment.valuations.preLoss.status.replaceAll("_", " ")}</dd>
@@ -162,12 +182,12 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
       {!vehicleDetails ? <p className={`${styles.muted} mb-3`}>Legacy vehicle details: saved or user-supplied values, not verified image readings. New photo-evidence fields are available only after an explicit research run.</p> : null}
       <div className={styles.fields}>
       {!vehicleDetails ? <>
-      {field("Assessment year", draft.year, (value) => update("year", value as number | null), { type: "number" })}
+      {field("Assessment year", draft.year, (value) => update("year", value as number | null), { type: "number", mark: "recommended" })}
       {subjectText("make", "Assessment make")}{subjectText("model", "Assessment model")}{subjectText("trim", "Assessment trim")}{subjectText("powertrain", "Assessment powertrain")}{subjectText("vin", "Assessment VIN")}
-      {field("Assessment odometer", draft.odometer, (value) => update("odometer", value as number | null), { type: "number" })}
+      {field("Assessment odometer", draft.odometer, (value) => update("odometer", value as number | null), { type: "number", mark: "recommended" })}
       {select("Odometer unit", draft.odometerUnit, USAGE_UNITS, (value) => update("odometerUnit", value as SalvageUsageUnit | null))}
       </> : null}
-      {select("Market province", draft.province, PROVINCES.map((value) => [value, value]), (value) => update("province", value))}
+      {select("Market province", draft.province, PROVINCES.map((value) => [value, value]), (value) => update("province", value), "recommended")}
       {subjectText("market", "Market city / region")}
       {field("Effective valuation date", draft.effectiveDate, (value) => update("effectiveDate", value as string | null), { type: "date" })}
       {subjectText("lossType", "Assessment loss type")}{subjectText("condition", "Assessment condition", true)}{subjectText("damageDescription", "Assessment damage description", true)}
@@ -182,9 +202,9 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
         // takeOver: the appraiser edited what the software estimated, so it is theirs now.
         const updatePart = (patch: Partial<typeof item>, takeOver = false) => update("repairItems", draft.repairItems.map((row, position) => position === index ? { ...(takeOver ? checkedSoftwareLine(row) : row), ...patch } : row));
         return <div key={index} className={styles.row}>{lineHead(`Part ${index + 1}`, `part ${index + 1}`, item, () => updatePart({}, true))}<div className={styles.fields}>
-          {field(`Part ${index + 1} description`, item.description, (value) => updatePart({ description: text(value) }, true))}
-          {field(`Part ${index + 1} quantity`, item.quantity, (value) => updatePart({ quantity: value as number | null }, true), { type: "number" })}
-          {field(`Part ${index + 1} unit price (CAD)`, item.unitPrice, (value) => updatePart({ unitPrice: value as number | null }, true), { type: "number" })}
+          {field(`Part ${index + 1} description`, item.description, (value) => updatePart({ description: text(value) }, true), { mark: lineMark(item) })}
+          {field(`Part ${index + 1} quantity`, item.quantity, (value) => updatePart({ quantity: value as number | null }, true), { type: "number", mark: lineMark(item) })}
+          {field(`Part ${index + 1} unit price (CAD)`, item.unitPrice, (value) => updatePart({ unitPrice: value as number | null }, true), { type: "number", mark: lineMark(item) })}
           {rationale(`Part ${index + 1} rationale`, item.appraiserReason, (value) => updatePart({ appraiserReason: value }))}
           {refSelection(`Part ${index + 1} evidence`, item.referenceIds, (value) => updatePart({ referenceIds: value }))}
         </div>{remove(`repair part ${index + 1}`, () => update("repairItems", draft.repairItems.filter((_, position) => position !== index)))}</div>;
@@ -194,6 +214,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
       onClick={() => update("labourItems", [...draft.labourItems, { description: "", hours: null, rate: null, referenceIds: [], appraiserReason: null }])}>Add labour task</button></div>
       <div className={`${styles.fields} mb-3`}>
         {field("Labour rate (CAD/hour)", draft.labourRate, (value) => update("labourRate", value as number | null), { type: "number",
+          mark: estimatedRate !== null && blank(draft.labourRate) ? "software" : "optional",
           placeholder: estimatedRate === null ? undefined : String(estimatedRate),
           hint: estimatedRate === null ? "Used for labour lines without their own rate." : `Used for labour lines without their own rate. Left blank, the software's estimate (CAD ${estimatedRate}/hour) is used and marked in the report.` })}
       </div>
@@ -201,9 +222,10 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
         const updateLabour = (patch: Partial<typeof item>, takeOver = false) => update("labourItems", draft.labourItems.map((row, position) => position === index ? { ...(takeOver ? checkedSoftwareLine(row) : row), ...patch } : row));
         const labourRate = item.rate === null || item.rate === undefined ? typeof draft.labourRate === "number" ? String(draft.labourRate) : estimatedRate === null ? undefined : String(estimatedRate) : undefined;
         return <div key={index} className={styles.row}>{lineHead(`Labour ${index + 1}`, `labour ${index + 1}`, item, () => updateLabour({}, true))}<div className={styles.fields}>
-          {field(`Labour ${index + 1} task`, item.description, (value) => updateLabour({ description: text(value) }, true))}
-          {field(`Labour ${index + 1} hours`, item.hours, (value) => updateLabour({ hours: value as number | null }, true), { type: "number" })}
-          {field(`Labour ${index + 1} hourly rate (CAD)`, item.rate, (value) => updateLabour({ rate: value as number | null }, true), { type: "number", placeholder: labourRate })}
+          {field(`Labour ${index + 1} task`, item.description, (value) => updateLabour({ description: text(value) }, true), { mark: lineMark(item) })}
+          {field(`Labour ${index + 1} hours`, item.hours, (value) => updateLabour({ hours: value as number | null }, true), { type: "number", mark: lineMark(item) })}
+          {field(`Labour ${index + 1} hourly rate (CAD)`, item.rate, (value) => updateLabour({ rate: value as number | null }, true), { type: "number", placeholder: labourRate,
+            mark: isSoftwareEstimate(item) || (blank(item.rate) && blank(draft.labourRate) && estimatedRate !== null) ? "software" : "optional" })}
           {rationale(`Labour ${index + 1} rationale`, item.appraiserReason, (value) => updateLabour({ appraiserReason: value }))}
           {refSelection(`Labour ${index + 1} evidence`, item.referenceIds, (value) => updateLabour({ referenceIds: value }))}
         </div>{remove(`labour task ${index + 1}`, () => update("labourItems", draft.labourItems.filter((_, position) => position !== index)))}</div>;
@@ -222,7 +244,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
         <summary className="cursor-pointer font-semibold">{key[0].toUpperCase() + key.slice(1)} · {draft.sellerCosts[key]?.amount === null || !draft.sellerCosts[key]
           ? estimatedSeller(key) ?? "Not established" : "Entered; save to validate"}</summary>
         <div className="mt-3">{costFields(`Seller ${key}`, draft.sellerCosts[key] || cost(key), (value) => update("sellerCosts", { ...draft.sellerCosts, [key]: value }),
-          estimatedSeller(key) ? "Leave blank to use the software estimate." : undefined)}</div>
+          estimatedSeller(key) ? "Leave blank to use the software estimate." : undefined, Boolean(estimatedSeller(key)))}</div>
         {draft.sellerCosts[key] ? remove(`seller ${key} entry`, () => update("sellerCosts", { ...draft.sellerCosts, [key]: null })) : null}
       </details>)}</div>
     </section>

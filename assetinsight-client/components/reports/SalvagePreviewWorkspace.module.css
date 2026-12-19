@@ -19,6 +19,9 @@
 /* Owner 2026-12-19: a box a good report needs, shown while it is empty; never a blocker. */
 .recommendedTag { display: inline-block; padding: 0 .45rem; border: 1px solid var(--app-warning-border); border-radius: 999px; background: var(--app-warning-soft); color: var(--app-warning); font-size: .68rem; font-weight: 700; line-height: 1.35rem; white-space: nowrap; }
 .recommendedNote { font-size: .75rem; color: var(--app-text-muted); }
+/* Every box carries one mark (owner 2026-12-19): a filled Recommended box goes quiet; Optional is plain text. */
+.recommendedTagDone { display: inline-block; padding: 0 .45rem; border: 1px solid var(--app-border); border-radius: 999px; background: transparent; color: var(--app-text-muted); font-size: .68rem; font-weight: 600; line-height: 1.35rem; white-space: nowrap; }
+.optionalTag { display: inline-block; color: var(--app-text-muted); font-size: .68rem; font-weight: 500; line-height: 1.35rem; white-space: nowrap; }
 .field :is(input,textarea,select)[aria-invalid="true"] { border-color: var(--app-danger); }
 .progress { display: block; width: 100%; height: .5rem; margin-top: .75rem; accent-color: var(--app-accent); }
 .progress::-webkit-progress-bar { background: var(--app-panel-alt); border-radius: 4px; }
@@ -166,6 +169,7 @@
 .minus { text-align: right; font-variant-numeric: tabular-nums; color: var(--app-text-muted); padding-right: .5rem !important; }
 .moreRow td { background: var(--app-panel-soft); }
 .moreFields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; padding: .3rem 0 .45rem; }
+.moreFields > div { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
 .moreFields label { display: flex; flex-direction: column; gap: .2rem; font-size: .72rem; font-weight: 600; color: var(--app-text-muted); }
 .moreFields input { border-color: var(--app-control-border); background: var(--app-panel); }
 .iconButton { display: inline-grid; place-items: center; width: 2rem; height: 2rem; border-radius: 7px; color: var(--app-text-subtle); }
@@ -180,6 +184,7 @@
 .totalRow { display: grid; grid-template-columns: 1fr 9rem; align-items: center; gap: .5rem; padding: .35rem .85rem; border-bottom: 1px solid var(--app-border); font-size: .83rem; }
 .totalRow label { display: flex; flex-direction: column; font-weight: 550; }
 .totalRow small { font-size: .7rem; font-weight: 500; color: var(--app-text-muted); }
+.totalLabel { display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; min-width: 0; }
 .totalRow input { width: 100%; border: 1px solid var(--app-control-border); border-radius: 7px; padding: .3rem .45rem; background: var(--app-panel); text-align: right; font-variant-numeric: tabular-nums; }
 .totalRow input.computed { border-color: transparent; background: transparent; box-shadow: none; }
 .grandTotal { border-top: 1.5px solid #c8102e; background: #fbedef; font-weight: 700; }
@@ -225,7 +230,7 @@
 
 /* Sections the software drafted from the photos (owner, 2026-12-05): a quiet tag until the appraiser edits or checks them. */
 .labelLine { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem .45rem; }
-.draftTag { display: inline-flex; align-items: center; width: fit-content; border: 1px solid var(--app-border); border-radius: 999px; padding: .05rem .5rem; background: var(--app-panel-alt); color: var(--app-text-muted); font-size: .68rem; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.draftTag { display: inline-flex; align-items: center; width: fit-content; border: 1px solid var(--app-info-border); border-radius: 999px; padding: .05rem .5rem; background: var(--app-info-soft); color: var(--app-info); font-size: .68rem; font-weight: 600; line-height: 1.4; white-space: nowrap; }
 .captionTag { margin-bottom: .3rem; }
 .lineHead { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; margin-bottom: .5rem; }
 .lineHead h3 { font-weight: 600; }

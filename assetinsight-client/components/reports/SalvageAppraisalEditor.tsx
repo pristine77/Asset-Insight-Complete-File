@@ -8,10 +8,11 @@ import {
 } from "@/services/salvage";
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
+import { salvageBoxEmpty, salvageBoxMark } from "@/lib/salvageRecommendedFields";
 import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal";
 import { marksWithLoops, photoLoops } from "./SalvageDamageLoops";
 import {
-  AcvWorksheetEditor, PhotoCaptionGrid, PreviewCard, PreviewTabs, SoftwareDraftTag, formatMoney, object, percent, scalar, unitFigures, type Json,
+  AcvWorksheetEditor, BoxTag, PhotoCaptionGrid, PreviewCard, PreviewTabs, formatMoney, object, percent, scalar, unitFigures, type Json,
 } from "./SalvagePreviewParts";
 import styles from "./SalvagePreviewWorkspace.module.css";
 import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
@@ -36,37 +37,61 @@ const errorMessage = (error: unknown, fallback: string) => {
   return salvageSystemText(value?.response?.data?.message || value?.message, fallback);
 };
 
-export function Text({ id, label, value, onChange, disabled, wide, area, placeholder, required, maxLength, tag }: {
-  id: string; label: string; value: unknown; onChange: (value: string) => void; disabled: boolean; wide?: boolean; area?: boolean; placeholder?: string;
+/*
+  Every box carries one mark (owner 2026-12-19: "mark every box"; the rules
+  are in lib/salvageRecommendedFields.ts): the red * of a required box, the
+  Software tag a caller passes while the box holds the software's draft,
+  "Recommended" or "Optional". The tag sits beside the label, outside it, so
+  the box keeps its own name; it is also the box's description.
+*/
+type Kind = {
   /** A box the report needs (owner, 2026-12-05): red mark; Save names it when empty. */
-  required?: boolean; maxLength?: number;
-  /** Shown beside the label, e.g. the Software draft tag. */
-  tag?: ReactNode;
+  required?: boolean;
+  /** A box a good report needs (owner 2026-12-19): amber while empty, never a blocker. */
+  recommended?: boolean;
+  /** Still as the software drafted it: tagged "Software draft" until edited. */
+  software?: boolean;
+};
+function boxMark(id: string, value: unknown, { required, recommended, software }: Kind): { tag?: ReactNode; describedBy?: string } {
+  const mark = salvageBoxMark({ required, recommended, software });
+  return mark === "none" ? {} : { tag: <BoxTag mark={mark} empty={salvageBoxEmpty(value)} id={`${id}-mark`} />, describedBy: `${id}-mark` };
+}
+function BoxLabel({ id, label, required, tag }: { id: string; label: string; required?: boolean; tag?: ReactNode }) {
+  const name = <label htmlFor={id} className={required ? styles.requiredMark : undefined}>{label}</label>;
+  return tag ? <span className={styles.labelLine}>{name}{tag}</span> : name;
+}
+const joinIds = (...ids: (string | undefined)[]) => ids.filter(Boolean).join(" ") || undefined;
+
+export function Text({ id, label, value, onChange, disabled, wide, area, placeholder, required, recommended, maxLength, software }: Kind & {
+  id: string; label: string; value: unknown; onChange: (value: string) => void; disabled: boolean; wide?: boolean; area?: boolean; placeholder?: string;
+  maxLength?: number;
 }) {
-  const aria = required ? { "aria-required": true } : {};
-  const name = <span className={required ? styles.requiredMark : undefined}>{label}</span>;
-  return <label htmlFor={id} className={`${styles.field} ${wide ? styles.wide : ""}`}>{tag ? <span className={styles.labelLine}>{name}{tag}</span> : name}
+  const mark = boxMark(id, value, { required, recommended, software });
+  const aria = { ...(required ? { "aria-required": true } : {}), "aria-describedby": mark.describedBy };
+  return <div className={`${styles.field} ${wide ? styles.wide : ""}`}><BoxLabel id={id} label={label} required={required} tag={mark.tag} />
     {area ? <textarea id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} {...aria} />
       : <input id={id} value={scalar(value)} disabled={disabled} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} {...aria} />}
-  </label>;
+  </div>;
 }
-export function Money({ id, label, value, onChange, disabled, hint, max, tag }: {
-  id: string; label: string; value: unknown; onChange: (value: number | null) => void; disabled: boolean; hint?: string; max?: number; tag?: ReactNode;
+export function Money({ id, label, value, onChange, disabled, hint, max, software, recommended }: Omit<Kind, "required"> & {
+  id: string; label: string; value: unknown; onChange: (value: number | null) => void; disabled: boolean; hint?: string; max?: number;
 }) {
-  return <label htmlFor={id} className={styles.field}>{tag ? <span className={styles.labelLine}>{label}{tag}</span> : label}
+  const mark = boxMark(id, value, { recommended, software });
+  return <div className={styles.field}><BoxLabel id={id} label={label} tag={mark.tag} />
     <input id={id} type="number" min={0} max={max} step="any" value={value === null || value === undefined ? "" : scalar(value)} disabled={disabled}
-      onChange={(e) => onChange(numberOrNull(e.target.value))} />
-    {hint ? <span className={styles.hint}>{hint}</span> : null}
-  </label>;
+      aria-describedby={joinIds(mark.describedBy, hint ? `${id}-hint` : undefined)} onChange={(e) => onChange(numberOrNull(e.target.value))} />
+    {hint ? <span id={`${id}-hint`} className={styles.hint}>{hint}</span> : null}
+  </div>;
 }
-export function Choice({ id, label, value, options, onChange, disabled, blank = "Not specified" }: {
+export function Choice({ id, label, value, options, onChange, disabled, blank = "Not specified", required, recommended, software }: Kind & {
   id: string; label: string; value: unknown; options: readonly (readonly [string, string])[]; onChange: (value: string) => void; disabled: boolean; blank?: string;
 }) {
-  return <label htmlFor={id} className={styles.field}>{label}
-    <select id={id} value={scalar(value)} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+  const mark = boxMark(id, value, { required, recommended, software });
+  return <div className={styles.field}><BoxLabel id={id} label={label} required={required} tag={mark.tag} />
+    <select id={id} value={scalar(value)} disabled={disabled} aria-describedby={mark.describedBy} onChange={(e) => onChange(e.target.value)}>
       <option value="">{blank}</option>{options.map(([value, title]) => <option key={value} value={value}>{title}</option>)}
     </select>
-  </label>;
+  </div>;
 }
 
 export const REPAIRABLE = [["Yes", "Yes"], ["No", "No"], ["To Be Determined", "To Be Determined"]] as const;
@@ -84,7 +109,7 @@ export function UnitIdentityFields({ prefix, unit, change, disabled, omitLabel =
     <Text id={`${prefix}limit_of_insurance`} label="Limit of insurance" value={unit.limit_of_insurance} onChange={(v) => change("limit_of_insurance", v)} disabled={disabled} />
     <Text id={`${prefix}coverage`} label="Coverage" value={unit.coverage} onChange={(v) => change("coverage", v)} disabled={disabled} />
     <Text id={`${prefix}deductible`} label="Deductible" value={unit.deductible} onChange={(v) => change("deductible", v)} disabled={disabled} />
-    <Text id={`${prefix}hours`} label="Hour / kilometre reading" value={unit.hours} onChange={(v) => change("hours", v)} disabled={disabled} />
+    <Text id={`${prefix}hours`} label="Hour / kilometre reading" value={unit.hours} onChange={(v) => change("hours", v)} disabled={disabled} recommended />
   </>;
 }
 
@@ -111,7 +136,7 @@ export function UnitRepairFields({ prefix, unit, change, disabled, appendices, r
   const summary = object(unit.repair_summary);
   const setSummary = (key: string, value: number | null) => change("repair_summary", { ...summary, [key]: value });
   // What the software drafted for this unit (unit 1's are the report's own).
-  const drafted = (field: "repair_notes" | "tax_rate") => (isSoftwareDraft(field, unit[field], unit.software_drafts) ? <SoftwareDraftTag /> : undefined);
+  const drafted = (field: "repair_notes" | "tax_rate") => isSoftwareDraft(field, unit[field], unit.software_drafts);
   // A typed amount, even 0, wins over its rate; a blank one uses the rate.
   const rateHint = (rate: unknown) => (percent(rate) !== null ? "Leave blank to use the rate." : undefined);
   return <>
@@ -129,14 +154,14 @@ export function UnitRepairFields({ prefix, unit, change, disabled, appendices, r
       <Money id={`${prefix}shop_supplies`} label="Shop supplies" value={summary.shop_supplies} onChange={(v) => setSummary("shop_supplies", v)} disabled={disabled}
         hint={rateHint(unit.shop_supplies_rate)} />
       <Money id={`${prefix}miscellaneous`} label="Miscellaneous" value={summary.miscellaneous} onChange={(v) => setSummary("miscellaneous", v)} disabled={disabled} />
-      <Money id={`${prefix}tax_rate`} label="Tax rate (%)" value={unit.tax_rate} max={100} tag={drafted("tax_rate")}
+      <Money id={`${prefix}tax_rate`} label="Tax rate (%)" value={unit.tax_rate} max={100} software={drafted("tax_rate")}
         onChange={(v) => change("tax_rate", v)} disabled={disabled} hint="Drafted from the province; used when no tax amount is typed." />
       <Money id={`${prefix}taxes`} label="Taxes" value={summary.taxes} onChange={(v) => setSummary("taxes", v)} disabled={disabled} hint={rateHint(unit.tax_rate)} />
     </> : null}
     <Choice id={`${prefix}repair_estimate_appendix`} label="Full repair estimate in" value={unit.repair_estimate_appendix} options={appendixOptions(appendices)}
       onChange={(v) => change("repair_estimate_appendix", v)} disabled={disabled || !appendices.length} blank={appendices.length ? "Not attached" : "No appendices yet"} />
     <Text id={`${prefix}repair_notes`} label="Estimate notes" value={unit.repair_notes} onChange={(v) => change("repair_notes", v)} disabled={disabled} wide area maxLength={4000}
-      placeholder="GST is the responsibility of the insured. PST is not applicable." tag={drafted("repair_notes")} />
+      placeholder="GST is the responsibility of the insured. PST is not applicable." software={drafted("repair_notes")} />
   </>;
 }
 
@@ -152,6 +177,8 @@ export function UnitValueFields({ prefix, unit, change, disabled, reserve = true
 const UNIT_DETAILS = [
   ["item_type", "Type"], ["year", "Year"], ["make", "Make"], ["item_model", "Model"], ["vin", "VIN / serial number"], ["item_condition", "Condition"],
 ] as const;
+/** What identifies each unit, as for unit 1 (lib/salvageRecommendedFields.ts). */
+const UNIT_RECOMMENDED = new Set<string>(["year", "make", "item_model", "vin"]);
 
 /** Units 2 onward, each laid out like unit 1. */
 export function SalvageUnitsPreview({ units, onChange, disabled, appendices, number, currency = "CAD" }: {
@@ -205,14 +232,14 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices, num
             <PreviewTabs id={`${prefix}tabs`} label={`Unit ${number} sections`} tabs={[
               { key: "details", label: "Details", content: <div className={styles.fields}>
                 <Text id={`${prefix}unit_label`} label="Unit name" value={unit.unit_label} onChange={(v) => change("unit_label", v)} disabled={disabled} placeholder="Semi Trailer #01 (Lead)" />
-                {UNIT_DETAILS.map(([field, label]) => <Text key={field} id={`${prefix}${field}`} label={label} value={unit[field]} onChange={(v) => change(field, v)} disabled={disabled} />)}
+                {UNIT_DETAILS.map(([field, label]) => <Text key={field} id={`${prefix}${field}`} label={label} value={unit[field]} onChange={(v) => change(field, v)} disabled={disabled} recommended={UNIT_RECOMMENDED.has(field)} />)}
                 <UnitIdentityFields prefix={prefix} unit={u} change={change} disabled={disabled} omitLabel />
               </div> },
               { key: "damage", label: "Inspection & damage", content: <div className={styles.fields}>
                 <Choice id={`${prefix}is_repairable`} label="Repairable" value={unit.is_repairable} options={REPAIRABLE} onChange={(v) => change("is_repairable", v)} disabled={disabled} />
                 <Text id={`${prefix}repair_facility`} label="Repair facility" value={unit.repair_facility} onChange={(v) => change("repair_facility", v)} disabled={disabled} />
                 <UnitConditionFields prefix={prefix} unit={u} change={change} disabled={disabled} />
-                <Text id={`${prefix}damage_description`} label="Description of damage" value={unit.damage_description} onChange={(v) => change("damage_description", v)} disabled={disabled} wide area />
+                <Text id={`${prefix}damage_description`} label="Description of damage" value={unit.damage_description} onChange={(v) => change("damage_description", v)} disabled={disabled} wide area recommended />
                 <Text id={`${prefix}inspection_comments`} label="Inspection comments" value={unit.inspection_comments} onChange={(v) => change("inspection_comments", v)} disabled={disabled} wide area />
               </div> },
               { key: "estimate", label: "Repair estimate", content: <>
@@ -378,8 +405,8 @@ export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutati
           </div>
         </div>
         <div className={`${styles.fields} ${styles.unitBody}`}>
-          <Text id={`appendix-${appendix.id}-title`} label="Title" value={edit?.title ?? appendix.title} disabled={off} onChange={(v) => setEdits((all) => ({ ...all, [appendix.id]: { title: v, note: all[appendix.id]?.note ?? appendix.note } }))} />
-          <Text id={`appendix-${appendix.id}-note`} label="Note (optional)" value={edit?.note ?? appendix.note} disabled={off} onChange={(v) => setEdits((all) => ({ ...all, [appendix.id]: { title: all[appendix.id]?.title ?? appendix.title, note: v } }))} />
+          <Text id={`appendix-${appendix.id}-title`} label="Title" required value={edit?.title ?? appendix.title} disabled={off} onChange={(v) => setEdits((all) => ({ ...all, [appendix.id]: { title: v, note: all[appendix.id]?.note ?? appendix.note } }))} />
+          <Text id={`appendix-${appendix.id}-note`} label="Note" value={edit?.note ?? appendix.note} disabled={off} onChange={(v) => setEdits((all) => ({ ...all, [appendix.id]: { title: all[appendix.id]?.title ?? appendix.title, note: v } }))} />
           {changed ? <div className="flex items-end"><button type="button" className="app-button app-button--primary" disabled={off || !edit.title.trim()}
             onClick={() => void act(() => SalvageService.updateAppendices(reportId, listed(appendices), version), "Appendix saved.").then((ok) => { if (ok) setEdits((all) => { const next = { ...all }; delete next[appendix.id]; return next; }); })}>Save title and note</button></div> : null}
         </div>
@@ -399,9 +426,9 @@ export function SalvageAppendicesPanel({ report, disabled, onReport, beginMutati
             <button type="button" className={styles.iconButton} aria-label={`Remove new appendix ${letter}`} disabled={off} onClick={() => removeRow(row.key)}><X className="size-4" /></button>
           </div> : null}
           <div className={`${styles.fields} mt-2`}>
-            <Text id={`${id}-title`} label="Title" value={row.title} onChange={(v) => changeRow(row.key, { title: v })} disabled={off} placeholder="Repair estimate — Unit 1" />
-            <Text id={`${id}-note`} label="Note (optional)" value={row.note} onChange={(v) => changeRow(row.key, { note: v })} disabled={off} placeholder="From the repair facility, 27 Oct" />
-            <div className={styles.field}>File
+            <Text id={`${id}-title`} label="Title" required value={row.title} onChange={(v) => changeRow(row.key, { title: v })} disabled={off} placeholder="Repair estimate — Unit 1" />
+            <Text id={`${id}-note`} label="Note" value={row.note} onChange={(v) => changeRow(row.key, { note: v })} disabled={off} placeholder="From the repair facility, 27 Oct" />
+            <div className={styles.field}><span className={styles.requiredMark}>File</span>
               <input type="file" aria-label={index ? `Appendix file ${n}` : "Appendix file"} accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,image/heic,image/heif" disabled={off}
                 onChange={(e) => {
                   const chosen = e.target.files?.[0] || null;

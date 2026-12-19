@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { Calculator, ChevronDown, ChevronUp, Lasso, Plus, Trash2 } from "lucide-react";
 import { salvageAcvWorksheetTotals, type SalvageAcvComponent, type SalvageAcvWorksheet, type SalvageDamageMark } from "@/services/salvage";
 import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
+import type { SalvageBoxMark } from "@/lib/salvageRecommendedFields";
 import { photoLoops } from "./SalvageDamageLoops";
 import { atPreviewScrollEnd, previewScrollContainer } from "./PreviewSections";
 import styles from "./SalvagePreviewWorkspace.module.css";
@@ -54,6 +55,24 @@ export const percent = (value: unknown) => {
 /** A quiet mark on a section the software drafted; it goes once the appraiser edits the section. */
 export function SoftwareDraftTag({ id, label = "Software draft", className }: { id?: string; label?: string; className?: string }) {
   return <span id={id} className={`${styles.draftTag}${className ? ` ${className}` : ""}`}>{label}</span>;
+}
+
+/**
+ * A box's one tag (owner 2026-12-19: "mark every box"; the rules are in
+ * lib/salvageRecommendedFields.ts salvageBoxMark). A required box shows its
+ * red * instead. `empty` turns a Recommended tag amber.
+ */
+export function BoxTag({ mark, empty = false, id, softwareLabel, className, hidden }: {
+  mark: SalvageBoxMark; empty?: boolean; id?: string; softwareLabel?: string; className?: string;
+  /** When a note under the box already says it. */
+  hidden?: boolean;
+}) {
+  const extra = className ? ` ${className}` : "";
+  const aria = hidden ? { "aria-hidden": true } : {};
+  if (mark === "software") return <span id={id} className={`${styles.draftTag}${extra}`} {...aria}>{softwareLabel || "Software draft"}</span>;
+  if (mark === "recommended") return <span id={id} className={`${empty ? styles.recommendedTag : styles.recommendedTagDone}${extra}`} {...aria}>Recommended</span>;
+  if (mark === "optional") return <span id={id} className={`${styles.optionalTag}${extra}`} {...aria}>Optional</span>;
+  return null;
 }
 
 /**
@@ -208,8 +227,11 @@ export function SectionNav({ items, stickyTop }: { items: NavItem[]; /** Overrid
       <span className={styles.tocNumber}>{item.number}</span><span className={styles.tocLabel}>{item.label}</span>
       {item.status ? <span className={item.tone === "need" ? styles.tocNeed : item.tone === "ok" ? styles.tocOk : item.tone === "suggest" ? styles.tocSuggest : styles.tocCount}>{item.status}</span> : null}
     </a></li>)}</ol>
-    <p className={styles.tocHelp}><span className={styles.requiredMark} /> Needed to create the report. Every other box may stay blank.</p>
+    {/* Every box carries one of these marks (owner 2026-12-19). */}
+    <p className={styles.tocHelp}><span className={styles.requiredMark} /> Needed to create the report.</p>
     <p className={styles.tocHelp}><span className={styles.recommendedTag}>Recommended</span> Makes the report stronger; you can save without it.</p>
+    <p className={styles.tocHelp}><span className={styles.draftTag}>Software</span> Filled by the software; check it and edit as needed.</p>
+    <p className={styles.tocHelp}><span className={styles.optionalTag}>Optional</span> May stay blank; the report prints N/A or leaves it out.</p>
   </nav>;
 }
 
@@ -249,24 +271,29 @@ export function RepairEstimateEditor({ draft, update, disabled, currency }: { dr
   };
   const partsItemized = !(estimate.parts_itemized === false && !parts.length);
   const labourItemized = !(estimate.labour_itemized === false && !labour.length);
+  // A typed amount carries its tag; a calculated one is not a box the appraiser types.
   const total = (id: string, label: string, value: number, change?: (raw: string) => void, note?: string) => <div className={styles.totalRow}>
-    <label htmlFor={id}>{label}{note ? <small>{note}</small> : null}</label>
-    {change ? <input id={id} type="number" min={0} step="any" value={estimateValue(id.replace("salvage-estimate-", ""))} disabled={disabled} onChange={(event) => change(event.target.value)} />
+    {change ? <span className={styles.totalLabel}><label htmlFor={id}>{label}{note ? <small>{note}</small> : null}</label><BoxTag mark="optional" id={`${id}-mark`} /></span>
+      : <label htmlFor={id}>{label}{note ? <small>{note}</small> : null}</label>}
+    {change ? <input id={id} type="number" min={0} step="any" value={estimateValue(id.replace("salvage-estimate-", ""))} disabled={disabled} aria-describedby={`${id}-mark`} onChange={(event) => change(event.target.value)} />
       : <input id={id} type="text" readOnly tabIndex={-1} className={styles.computed} value={formatMoney(value, currency)} />}
   </div>;
   const moreRow = (key: string, fields: readonly (readonly [string, string, string])[], list: Json[], index: number, listKey: "repair_items" | "labour_breakdown", span: number) =>
-    more === key ? <tr className={styles.moreRow}><td /><td colSpan={span}><div className={styles.moreFields}>{fields.map(([name, label, type]) => <label key={name}>{label}
-      <input type={type} min={type === "number" ? 0 : undefined} value={scalar(list[index][name])} disabled={disabled}
-        onChange={(event) => setRow(listKey, list, index, name, type === "number" ? numberChange(event.target.value) : event.target.value)} /></label>)}</div></td></tr> : null;
+    more === key ? <tr className={styles.moreRow}><td /><td colSpan={span}><div className={styles.moreFields}>{fields.map(([name, label, type]) => {
+      const fieldId = `salvage-more-${key}-${name}`;
+      return <div key={name}><span className={styles.labelLine}><label htmlFor={fieldId}>{label}</label><BoxTag mark="optional" id={`${fieldId}-mark`} /></span>
+        <input id={fieldId} type={type} min={type === "number" ? 0 : undefined} value={scalar(list[index][name])} disabled={disabled} aria-describedby={`${fieldId}-mark`}
+          onChange={(event) => setRow(listKey, list, index, name, type === "number" ? numberChange(event.target.value) : event.target.value)} /></div>;
+    })}</div></td></tr> : null;
   const toggle = (key: string, label: string) => <button type="button" className={styles.iconButton} aria-expanded={more === key} aria-label={label} onClick={() => setMore(more === key ? null : key)}>
     {more === key ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}</button>;
   // Shop supplies and tax as percentages (owner, 2026-12-05): used when no amount is typed.
   const rateRow = (key: "shop_supplies_rate" | "tax_rate", label: string, hint: string, drafted = false) => {
     const id = `salvage-${key}`;
     return <div className={styles.totalRow}>
-      <label htmlFor={id}><span className={styles.labelLine}>{label}{drafted ? <SoftwareDraftTag /> : null}</span><small>{hint}</small></label>
+      <span className={styles.totalLabel}><label htmlFor={id}>{label}<small>{hint}</small></label><BoxTag mark={drafted ? "software" : "optional"} id={`${id}-mark`} /></span>
       <input id={id} type="number" min={0} max={100} step="any" value={draft[key] === null || draft[key] === undefined ? "" : scalar(draft[key])}
-        disabled={disabled} onChange={(event) => update(key, numberOrNull(event.target.value))} />
+        disabled={disabled} aria-describedby={`${id}-mark`} onChange={(event) => update(key, numberOrNull(event.target.value))} />
     </div>;
   };
   const fromRate = (rate: number | null, computed: number, used: boolean) => rate === null ? undefined
@@ -274,10 +301,11 @@ export function RepairEstimateEditor({ draft, update, disabled, currency }: { dr
 
   return <div className={styles.estimate}>
     <div className={styles.estimateLines}>
-      <div className={styles.groupHead}><h3>Parts</h3>
-        <label className={styles.inlineField} htmlFor="salvage-betterment_rate">Betterment on parts
+      {/* The tag beside a heading covers every box in its lines. */}
+      <div className={styles.groupHead}><span className={styles.labelLine}><h3>Parts</h3><BoxTag mark="optional" /></span>
+        <span className={styles.labelLine}><label className={styles.inlineField} htmlFor="salvage-betterment_rate">Betterment on parts
           <input id="salvage-betterment_rate" type="number" min={0} max={100} step="any" value={draft.betterment_rate === null || draft.betterment_rate === undefined ? "" : scalar(draft.betterment_rate)}
-            disabled={disabled} onChange={(event) => update("betterment_rate", numberOrNull(event.target.value))} />%</label>
+            disabled={disabled} aria-describedby="salvage-betterment_rate-mark" onChange={(event) => update("betterment_rate", numberOrNull(event.target.value))} />%</label><BoxTag mark="optional" id="salvage-betterment_rate-mark" /></span>
       </div>
       {parts.length ? <div className={styles.tableScroll}><table className={styles.lines}>
         <thead><tr><th className={styles.colNumber}>#</th><th>Description</th><th className={styles.colCode}>Part #</th><th className={styles.colQty}>Qty</th>
@@ -298,10 +326,10 @@ export function RepairEstimateEditor({ draft, update, disabled, currency }: { dr
         })}</tbody></table></div> : <p className={styles.muted}>No parts listed.</p>}
       <button type="button" className={styles.addLine} disabled={disabled} onClick={() => update("repair_items", [...parts, { name: "", quantity: 1, unit_price: 0, line_total: 0 }])}><Plus className="size-4" /> Add part</button>
 
-      <div className={styles.groupHead}><h3>Labour</h3>
-        <label className={styles.inlineField} htmlFor="salvage-labour_rate_default">Default rate / h
-          <input id="salvage-labour_rate_default" type="number" min={0} step="any" value={scalar(draft.labour_rate_default)} disabled={disabled}
-            onChange={(event) => update("labour_rate_default", event.target.value === "" ? "" : Number(event.target.value))} /></label>
+      <div className={styles.groupHead}><span className={styles.labelLine}><h3>Labour</h3><BoxTag mark="optional" /></span>
+        <span className={styles.labelLine}><label className={styles.inlineField} htmlFor="salvage-labour_rate_default">Default rate / h
+          <input id="salvage-labour_rate_default" type="number" min={0} step="any" value={scalar(draft.labour_rate_default)} disabled={disabled} aria-describedby="salvage-labour_rate_default-mark"
+            onChange={(event) => update("labour_rate_default", event.target.value === "" ? "" : Number(event.target.value))} /></label><BoxTag mark="optional" id="salvage-labour_rate_default-mark" /></span>
       </div>
       {labour.length ? <div className={styles.tableScroll}><table className={styles.lines}>
         <thead><tr><th className={styles.colNumber}>#</th><th>Task</th><th className={styles.colQty}>Hours</th><th className={styles.colMoney}>Rate / h</th><th className={styles.colMoney}>Total</th><th className={styles.colActions} /></tr></thead>
@@ -360,10 +388,11 @@ export function AcvWorksheetEditor({ id, value, onChange, disabled, currency, on
       <span className={styles.worksheetTag}>{totals?.rounded !== null && totals?.rounded !== undefined ? `rounds to ${formatMoney(totals.rounded, currency)}` : "optional"}</span></summary>
     <div className={styles.worksheetBody}>
       <p className={styles.muted}>{note || "Each component's replacement cost × (1 − annual rate) for each year of age, rounded to the nearest $100. It prints as a worksheet; when no Actual Cash Value is entered, the report uses its rounded value."}</p>
-      <label className={styles.inlineField} htmlFor={`${id}-age`}>Age (years)
-        <input id={`${id}-age`} type="number" min={0} max={100} step="any" value={age === null ? "" : age} disabled={disabled} onChange={(event) => set({ age_years: numberOrNull(event.target.value) })} /></label>
+      <span className={styles.labelLine}><label className={styles.inlineField} htmlFor={`${id}-age`}>Age (years)
+        <input id={`${id}-age`} type="number" min={0} max={100} step="any" value={age === null ? "" : age} disabled={disabled} aria-describedby={`${id}-age-mark`} onChange={(event) => set({ age_years: numberOrNull(event.target.value) })} /></label>
+        <BoxTag mark="optional" id={`${id}-age-mark`} /></span>
       {components.length ? <div className={styles.tableScroll}><table className={styles.lines}>
-        <thead><tr><th>Component</th><th className={styles.colMoney}>Replacement</th><th className={styles.colQty}>Rate %</th><th className={styles.colMoney}>Retained</th><th className={styles.colActions} /></tr></thead>
+        <thead><tr><th><span className={styles.labelLine}>Component<BoxTag mark="optional" /></span></th><th className={styles.colMoney}>Replacement</th><th className={styles.colQty}>Rate %</th><th className={styles.colMoney}>Retained</th><th className={styles.colActions} /></tr></thead>
         <tbody>{components.map((c, index) => <tr key={index}>
           <td><input aria-label={`Component ${index + 1}`} value={c.name || ""} maxLength={120} disabled={disabled} onChange={(event) => setComponent(index, "name", event.target.value)} /></td>
           <td><input aria-label={`Component ${index + 1} replacement cost`} type="number" min={0} step="any" className={styles.number} value={c.replacement_cost ?? ""} disabled={disabled} onChange={(event) => setComponent(index, "replacement_cost", numberOrNull(event.target.value))} /></td>
@@ -378,10 +407,10 @@ export function AcvWorksheetEditor({ id, value, onChange, disabled, currency, on
         {onUse && totals?.rounded !== null && totals?.rounded !== undefined ? <button type="button" className="app-button" disabled={disabled} onClick={() => onUse(totals.rounded as number)}>{useLabel} ({formatMoney(totals.rounded, currency)})</button> : null}
       </div>
       <div className={styles.fields}>
-        <label className={`${styles.field} ${styles.wide}`} htmlFor={`${id}-basis`}>Valuation basis notes
-          <textarea id={`${id}-basis`} maxLength={4000} value={sheet.basis_notes || ""} disabled={disabled} onChange={(event) => set({ basis_notes: event.target.value })} /></label>
-        <label className={`${styles.field} ${styles.wide}`} htmlFor={`${id}-rates`}>Support for the rates
-          <textarea id={`${id}-rates`} maxLength={4000} value={sheet.rate_support || ""} disabled={disabled} onChange={(event) => set({ rate_support: event.target.value })} /></label>
+        <div className={`${styles.field} ${styles.wide}`}><span className={styles.labelLine}><label htmlFor={`${id}-basis`}>Valuation basis notes</label><BoxTag mark="optional" id={`${id}-basis-mark`} /></span>
+          <textarea id={`${id}-basis`} maxLength={4000} value={sheet.basis_notes || ""} disabled={disabled} aria-describedby={`${id}-basis-mark`} onChange={(event) => set({ basis_notes: event.target.value })} /></div>
+        <div className={`${styles.field} ${styles.wide}`}><span className={styles.labelLine}><label htmlFor={`${id}-rates`}>Support for the rates</label><BoxTag mark="optional" id={`${id}-rates-mark`} /></span>
+          <textarea id={`${id}-rates`} maxLength={4000} value={sheet.rate_support || ""} disabled={disabled} aria-describedby={`${id}-rates-mark`} onChange={(event) => set({ rate_support: event.target.value })} /></div>
       </div>
     </div>
   </details>;
@@ -416,8 +445,8 @@ export function PhotoCaptionGrid({ id, photos, captions, onCaption, marks, disab
         {markOff ? null : <span className={styles.photoMark} aria-hidden="true"><Lasso className="size-3.5" /> {loops.length ? "Edit damage" : "Mark damage"}</span>}
       </button>
       <figcaption><label className="sr-only" htmlFor={`${id}-caption-${index}`}>Caption for photo {index + 1}</label>
-        {drafted ? <SoftwareDraftTag id={tagId} className={styles.captionTag} /> : null}
-        <input id={`${id}-caption-${index}`} value={list[index] || ""} maxLength={300} placeholder="Add a caption" disabled={disabled} aria-describedby={drafted ? tagId : undefined}
+        <BoxTag mark={drafted ? "software" : "optional"} id={tagId} className={styles.captionTag} />
+        <input id={`${id}-caption-${index}`} value={list[index] || ""} maxLength={300} placeholder="Add a caption" disabled={disabled} aria-describedby={tagId}
           onChange={(event) => set(index, event.target.value)} /></figcaption>
     </figure>;
   })}</div>;

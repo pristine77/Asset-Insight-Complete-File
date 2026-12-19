@@ -92,7 +92,7 @@ describe("Salvage vehicle detail review", () => {
     const details = fixture(), showPhoto = vi.fn();
     details.fields[0].evidence[0].evidence = "<script>alert(1)</script>";
     render(<SalvageVehicleDetails details={details} disabled={false} onChange={vi.fn()} onViewPhoto={showPhoto} photoCount={3} />);
-    const make = screen.getByLabelText("Make").closest("div")!;
+    const make = screen.getByLabelText("Make").closest("div")!.parentElement!;
     fireEvent.click(within(make).getByText("Image evidence (1)"));
     fireEvent.click(screen.getByRole("button", { name: "View photo 1 for Make" }));
     expect(showPhoto).toHaveBeenCalledWith(0);

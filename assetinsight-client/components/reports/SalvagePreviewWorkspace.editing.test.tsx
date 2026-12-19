@@ -202,6 +202,8 @@ describe("Software drafts and repair rates in the preview", () => {
     photo_captions: ["Identification   plate.", "Rear bumper."], software_drafts: drafts, ...extra,
   } });
   const labelOf = (id: string) => document.querySelector(`label[for="${id}"]`);
+  // Each box's tag is its description (owner 2026-12-19: "mark every box").
+  const box = (id: string) => document.getElementById(id)!;
   const note = () => screen.queryByRole("note");
 
   it("tags each section still as the software drafted it, until it is edited", async () => {
@@ -209,27 +211,27 @@ describe("Software drafts and repair rates in the preview", () => {
     expect(note()).toHaveTextContent("Sections marked Software draft were written by the software from the photos. Check or edit them, then Save & regenerate report.");
     expect(screen.getByLabelText("Appraiser comments")).toHaveAccessibleDescription("Software draft");
     tab(/Repair estimate/);
-    expect(labelOf("salvage-repair_notes")).toHaveTextContent("Software draft");
-    expect(labelOf("salvage-tax_rate")).toHaveTextContent("Software draft");
+    expect(box("salvage-repair_notes")).toHaveAccessibleDescription(/^Software draft/);
+    expect(box("salvage-tax_rate")).toHaveAccessibleDescription(/^Software draft/);
     tab(/Photos/);
     // Caption 1 matches once its spaces are evened out; caption 2 was changed.
     expect(screen.getByLabelText("Caption for photo 1")).toHaveAccessibleDescription("Software draft");
-    expect(screen.getByLabelText("Caption for photo 2")).not.toHaveAccessibleDescription();
+    expect(screen.getByLabelText("Caption for photo 2")).toHaveAccessibleDescription("Optional");
 
     fireEvent.change(screen.getByLabelText("Appraiser comments"), { target: { value: "Front-end collision damage, confirmed on site." } });
     expect(screen.getByLabelText("Appraiser comments")).not.toHaveAccessibleDescription();
     fireEvent.change(screen.getByLabelText("Caption for photo 1"), { target: { value: "VIN plate." } });
-    expect(screen.getByLabelText("Caption for photo 1")).not.toHaveAccessibleDescription();
+    expect(screen.getByLabelText("Caption for photo 1")).toHaveAccessibleDescription("Optional");
     tab(/Repair estimate/);
     fireEvent.change(screen.getByLabelText("Estimate notes", { exact: false }), { target: { value: "GST is the responsibility of the insured." } });
-    expect(labelOf("salvage-repair_notes")).not.toHaveTextContent("Software draft");
+    expect(box("salvage-repair_notes")).not.toHaveAccessibleDescription(/Software draft/);
     expect(note()).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "12" } });
-    expect(labelOf("salvage-tax_rate")).not.toHaveTextContent("Software draft");
+    expect(box("salvage-tax_rate")).not.toHaveAccessibleDescription(/Software draft/);
     expect(note()).not.toBeInTheDocument();
     // Typing the drafted rate again is the draft again.
     fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "13" } });
-    expect(labelOf("salvage-tax_rate")).toHaveTextContent("Software draft");
+    expect(box("salvage-tax_rate")).toHaveAccessibleDescription(/^Software draft/);
 
     vi.mocked(SalvageService.savePreview).mockResolvedValue({ data: report({ revision: 3 }) });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
@@ -275,14 +277,14 @@ describe("Software drafts and repair rates in the preview", () => {
     expect(figure()).toHaveTextContent("$700.60");
     tab(/Repair estimate/);
     expect(screen.getByLabelText(/Shop supplies \(% of labour\)/)).toHaveValue(10);
-    expect(labelOf("unit1-tax_rate")).toHaveTextContent("Software draft");
+    expect(box("unit1-tax_rate")).toHaveAccessibleDescription(/^Software draft/);
     // A typed amount wins over its rate, even 0.
     fireEvent.change(screen.getByLabelText(/^Taxes/), { target: { value: "0" } });
     expect(figure()).toHaveTextContent("$620.00");
     fireEvent.change(screen.getByLabelText(/^Taxes/), { target: { value: "" } });
     fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "5" } });
     expect(figure()).toHaveTextContent("$651.00");
-    expect(labelOf("unit1-tax_rate")).not.toHaveTextContent("Software draft");
+    expect(box("unit1-tax_rate")).not.toHaveAccessibleDescription(/Software draft/);
     // The software's labour line still needs checking.
     expect(note()).toBeInTheDocument();
     tab(/Research/);

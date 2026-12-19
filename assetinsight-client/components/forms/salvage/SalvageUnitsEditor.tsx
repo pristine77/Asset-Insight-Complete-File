@@ -6,6 +6,12 @@ import { SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_MAX_IMAGES, salvagePhotoError, ty
 import ImageAnnotatorModal, { type AnnotatorAction, type DamageLoop } from "./ImageAnnotatorModal";
 import SalvageThumbnail from "./SalvageThumbnail";
 import { FIELD_CLASS } from "../real-estate/Field";
+import { salvageBoxEmpty } from "@/lib/salvageRecommendedFields";
+import { salvageLabelMark } from "./salvageFieldMarks";
+
+/** What identifies each unit (owner 2026-12-19: "mark every box"); every other unit box is optional. */
+const RECOMMENDED = new Set<string>(["year", "make", "item_model", "vin", "hours", "damage_description"]);
+const markOf = (key: string, value: unknown) => salvageLabelMark({ recommended: RECOMMENDED.has(key), empty: salvageBoxEmpty(value) });
 
 /*
   Units 2 onward of a Salvage report (owner, 2026-11-01: one report covers
@@ -130,14 +136,14 @@ export default function SalvageUnitsEditor({ units, onChange, disabled, primaryP
           <div className="grid gap-x-4 gap-y-3 sm:grid-cols-3">
             {TEXT_FIELDS.map(([key, label, placeholder]) => (
               <div key={key} className="grid min-w-0 content-start gap-1.5">
-                <label htmlFor={`unit-${unit.key}-${key}`} className="text-[13px] font-semibold text-[var(--app-text)]">{label}</label>
+                <label htmlFor={`unit-${unit.key}-${key}`} className={`text-[13px] font-semibold text-[var(--app-text)] ${markOf(key, unit.fields[key])}`}>{label}</label>
                 <input id={`unit-${unit.key}-${key}`} className={FIELD_CLASS} value={String(unit.fields[key] ?? "")} placeholder={placeholder}
                   disabled={disabled} onChange={(e) => field(index, key, e.target.value)} />
               </div>
             ))}
             {LONG_FIELDS.map(([key, label]) => (
               <div key={key} className="col-span-full grid gap-1.5">
-                <label htmlFor={`unit-${unit.key}-${key}`} className="text-[13px] font-semibold text-[var(--app-text)]">{label}</label>
+                <label htmlFor={`unit-${unit.key}-${key}`} className={`text-[13px] font-semibold text-[var(--app-text)] ${markOf(key, unit.fields[key])}`}>{label}</label>
                 <textarea id={`unit-${unit.key}-${key}`} rows={2} className={`${FIELD_CLASS} resize-y`} value={String(unit.fields[key] ?? "")}
                   disabled={disabled} onChange={(e) => field(index, key, e.target.value)} />
               </div>

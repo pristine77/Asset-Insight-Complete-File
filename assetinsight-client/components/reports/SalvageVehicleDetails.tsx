@@ -3,6 +3,11 @@
 import { useId } from "react";
 import type { SalvageVehicleDetails as VehicleDetails, SalvageVehicleField } from "@/lib/salvageAssessment";
 import styles from "./SalvagePreviewWorkspace.module.css";
+import { BoxTag } from "./SalvagePreviewParts";
+import type { SalvageBoxMark } from "@/lib/salvageRecommendedFields";
+
+/* What identifies the vehicle and what research starts from (lib/salvageRecommendedFields.ts). */
+const RECOMMENDED = new Set(["year", "make", "model", "vin", "odometer"]);
 
 type Props = {
   details: VehicleDetails;
@@ -38,20 +43,24 @@ export default function SalvageVehicleDetails({ details, overrides = {}, disable
     const change = (raw: string) => {
       if (!disabled) onChange({ ...overrides, [field.key]: raw === "" ? null : raw });
     };
+    // Every box carries one mark (owner 2026-12-19): a value the software read or decoded until the appraiser changes it, else its kind.
+    const mark: SalvageBoxMark = !manual(field) && value && field.status !== "unknown" ? "software" : RECOMMENDED.has(field.key) ? "recommended" : "optional";
+    const describedBy = `${inputId}-mark ${inputId}-status`;
     return <div key={field.key} className={styles.vehicleField}>
-      <label className={styles.field} htmlFor={inputId}>
-        <span className={styles.vehicleLabel}>{field.label}</span>
-        {selectOptions.length > 0 ? <select id={inputId} value={value} disabled={disabled} aria-describedby={`${inputId}-status`} onChange={(event) => change(event.target.value)}>
+      <div className={styles.field}>
+        <span className={styles.labelLine}><label className={styles.vehicleLabel} htmlFor={inputId}>{field.label}</label>
+          <BoxTag mark={mark} empty={!value} id={`${inputId}-mark`} softwareLabel={field.status === "conflict" ? "Software – check" : "Read by software"} /></span>
+        {selectOptions.length > 0 ? <select id={inputId} value={value} disabled={disabled} aria-describedby={describedBy} onChange={(event) => change(event.target.value)}>
           <option value="">Cannot find from image</option>{options.map((option) => <option value={option} key={option}>{field.key === "odometerUnit" ? option === "km" ? "Kilometres (km)" : option === "mi" ? "Miles (mi)" : option === "hr" ? "Hours (hr)" : option : option}</option>)}
         </select> : <input id={inputId} value={value} disabled={disabled} placeholder="Cannot find from image"
-          aria-describedby={`${inputId}-status`} maxLength={field.key === "vin" ? 17 : 1000}
+          aria-describedby={describedBy} maxLength={field.key === "vin" ? 17 : 1000}
           list={field.options?.length ? `${inputId}-options` : undefined}
           inputMode={field.type === "number" || field.key === "year" || field.key === "odometer" ? "decimal" : "text"}
           autoCapitalize={field.key === "vin" || field.key === "serialNumber" ? "characters" : "sentences"}
           spellCheck={field.key === "vin" || field.key === "serialNumber" ? false : undefined}
           onChange={(event) => change(field.key === "vin" ? event.target.value.toUpperCase() : event.target.value)} />}
         {!selectOptions.length && field.options?.length ? <datalist id={`${inputId}-options`}>{field.options.map((option) => <option key={option} value={option} />)}</datalist> : null}
-      </label>
+      </div>
       <p id={`${inputId}-status`} className={`${styles.vehicleStatus} ${!manual(field) && field.status === "conflict" ? styles.vehicleConflict : ""}`}>{status}</p>
       {field.key === "category" && Object.hasOwn(overrides, field.key) && overrides[field.key] !== details.category ? <p className={styles.vehicleStatus}>Save to update the vehicle-type specification fields. Saving does not run paid research.</p> : null}
       {field.evidence.length > 0 ? <details className={styles.vehicleEvidence}>

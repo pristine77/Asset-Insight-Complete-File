@@ -3,6 +3,7 @@
 import { useId } from "react";
 import { SALVAGE_REPORT_CONTEXT_FIELDS, editableSalvageReportContext, type SalvageReportContext } from "@/lib/salvageReportEnrichment";
 import styles from "./SalvagePreviewWorkspace.module.css";
+import { BoxTag } from "./SalvagePreviewParts";
 
 const LABELS = {
   en: ["Intended use", "Scope of work", "Valuation premise", "Pre-loss condition", "Inspection basis", "Repair estimate status", "Repair estimate date", "Lead time notes", "Market context", "Reconciliation notes", "Appraiser conclusion", "Client comments"],
@@ -19,9 +20,10 @@ export default function SalvageReportContextEditor({ value, language = "en", dis
   return <section className={styles.section}><details><summary className="cursor-pointer font-semibold">{title}</summary>
     <p className={`${styles.muted} my-3`}>{hint}</p>
     <div className={styles.fields}>{SALVAGE_REPORT_CONTEXT_FIELDS.map((key, index) => <div className={styles.field} key={key}>
-      <label htmlFor={`${prefix}-${key}`}>{LABELS[locale][index]}</label>{key === "repair_estimate_date"
-        ? <input id={`${prefix}-${key}`} type="date" value={context[key] || ""} disabled={disabled} onChange={event => { if (!disabled) onChange({ ...context, [key]: event.target.value || null }); }} />
-        : <textarea id={`${prefix}-${key}`} rows={3} maxLength={6000} value={context[key] || ""} disabled={disabled} onChange={event => { if (!disabled) onChange({ ...context, [key]: event.target.value || null }); }} />}
+      {/* Every box carries a mark (owner 2026-12-19); these notes are all optional. */}
+      <span className={styles.labelLine}><label htmlFor={`${prefix}-${key}`}>{LABELS[locale][index]}</label><BoxTag mark="optional" id={`${prefix}-${key}-mark`} /></span>{key === "repair_estimate_date"
+        ? <input id={`${prefix}-${key}`} type="date" aria-describedby={`${prefix}-${key}-mark`} value={context[key] || ""} disabled={disabled} onChange={event => { if (!disabled) onChange({ ...context, [key]: event.target.value || null }); }} />
+        : <textarea id={`${prefix}-${key}`} aria-describedby={`${prefix}-${key}-mark`} rows={3} maxLength={6000} value={context[key] || ""} disabled={disabled} onChange={event => { if (!disabled) onChange({ ...context, [key]: event.target.value || null }); }} />}
     </div>)}</div>
   </details></section>;
 }
