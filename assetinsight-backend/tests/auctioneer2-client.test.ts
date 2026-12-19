@@ -178,7 +178,7 @@ describe("Auctioneer 2.0 client", () => {
     expect(JSON.parse(init.body)).toEqual({ lotNumber: "12" });
     const error = await send("row/guid", { lotNumber: "12" }).catch(error => error);
     expect(error).toMatchObject({ statusCode: 409, upstreamStatus: 409, code: "LOT_NUMBER_CONFLICT", ambiguousWrite: false });
-    expect(error.message).toContain("same auction event");
+    expect(error.message).toContain("Another lot in Auctioneer already uses this lot number.");
     expect(error.message).not.toContain("test-secret");
   });
 
@@ -252,6 +252,15 @@ describe("Auctioneer 2.0 client", () => {
     expect(error.message).toContain("Lot number 1 is already assigned within this event.");
   });
 
+  it("keeps Auctioneer's contract-wide conflict (since 2026-12-19) as a lot-number conflict", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      error: "Lot number 82 is already assigned within this contract.", code: "LOT_NUMBER_CONFLICT",
+    }), { status: 409 })));
+    const error = await completeConditionReport("row-guid", { lotNumber: "82" }).catch(value => value);
+    expect(error).toMatchObject({ statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: 409, ambiguousWrite: false });
+    expect(error.message).toContain("Lot number 82 is already assigned within this contract.");
+  });
+
   it("recognizes a plain-text conflict without reflecting arbitrary response text", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Lot number 1000A is already assigned within this event.", { status: 409 })));
     const error = await submitLot({ contractId: "c-1", lotNumber: "1000A" }).catch(value => value);
@@ -267,7 +276,7 @@ describe("Auctioneer 2.0 client", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 409 })));
     const error = await completeConditionReport("row-guid", { lotNumber: "12" }).catch(value => value);
     expect(error.message).toContain("LOT_NUMBER_CONFLICT");
-    expect(error.message).toContain("same auction event");
+    expect(error.message).toContain("Another lot in Auctioneer already uses this lot number.");
   });
 
   it.each([
@@ -293,7 +302,7 @@ describe("Auctioneer 2.0 client", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 409 })));
     const error = await completeConditionReport("row-guid", { lotNumber: "1" }).catch(value => value);
     expect(error).toMatchObject({ code: "LOT_NUMBER_CONFLICT", statusCode: 409 });
-    expect(error.message).toContain("same auction event");
+    expect(error.message).toContain("Another lot in Auctioneer already uses this lot number.");
     expect(error.message).not.toMatch(/test-secret|<html>|https:|private\.example|X-API-Key/);
   });
 
@@ -325,7 +334,7 @@ describe("Auctioneer 2.0 client", () => {
     }), { status: 409 })));
     const error = await completeConditionReport("row-guid", { lotNumber: "1" }).catch(value => value);
     expect(error).toMatchObject({ code: "LOT_NUMBER_CONFLICT", statusCode: 409 });
-    expect(error.message).toContain("same auction event");
+    expect(error.message).toContain("Another lot in Auctioneer already uses this lot number.");
     expect(error.message).not.toContain("1234567890");
   });
 

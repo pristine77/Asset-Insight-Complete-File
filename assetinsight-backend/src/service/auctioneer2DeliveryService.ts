@@ -604,11 +604,68 @@ function completeCrBody(input: {
   };
 }
 
+/*
+   ── A SEND GOES THROUGH (owner 2026-12-19) ───────────────────────────────
+
+   "remove all this blocks and let the report go through." Sends kept failing
+   for reasons that never needed to stop the lot itself (Erik Parker's 826110
+   and 826258, Cullen Sutherland's 826188, Jacob Adams' NB93571), and Retry
+   repeated the same refusal forever. So a send now carries on wherever
+   Auctioneer's refusal is about something the lot can go without, and says
+   so on the delivery instead:
+
+     - LOT NUMBER ALREADY TAKEN. The report's number (often read off the lot
+       tag in the first photo) is already used by another lot. Since
+       2026-12-19 Auctioneer refuses only a number another lot on the SAME
+       CONTRACT holds (owner: "Only refuse if the contract has same lot
+       number"); other contracts in the sale may share it. When it still
+       refuses, the condition report is completed again without the number:
+       the lot keeps Auctioneer's own number, and the delivery records the
+       number that was refused (lotNumberKept).
+     - VIDEO REFUSED. Auctioneer would not take the lot's video link, or the
+       saved link is no longer published. The lot goes without it (videoSkipped).
+     - CLOSE MY PART NOT POSSIBLE YET. Every lot is sent, but the part cannot
+       be closed (another of the user's sends failed, a reserved next lot, the
+       work belongs to someone else, the other send never finished). The send
+       counts as sent and the part stays open (closeLeftOpen); the user closes
+       it later with Close my part.
+
+   What still stops a send: Auctioneer slow or down (it tries again by
+   itself), a refusal of the lot itself (contract completed, Schedule A item
+   missing), and the checks that stop a lot being sent twice or onto the
+   wrong lot. A close already asked of Auctioneer that did not confirm also
+   keeps retrying: it may have closed, and sending on as if it had not could
+   clash with it.
+*/
+function isLotNumberTaken(error: unknown): boolean {
+  return error instanceof Auctioneer2ClientError && error.code === "LOT_NUMBER_CONFLICT";
+}
+
+/** complete-cr, sent again without the lot number when Auctioneer says it is taken. */
+async function completeCrKeepingNumberOnClash(
+  checkpoint: IAuctioneerDeliveryLotCheckpoint,
+  lotId: string,
+  body: ReturnType<typeof completeCrBody>,
+  operation: string
+): Promise<Auctioneer2Record> {
+  try {
+    return assertSuccessfulResponse(await completeConditionReport(lotId, body), operation);
+  } catch (error) {
+    if (!body.lotNumber || !isLotNumberTaken(error)) throw error;
+    const { lotNumber, ...withoutNumber } = body;
+    // A 409 completed nothing, so asking again without the number is safe.
+    const response = assertSuccessfulResponse(await completeConditionReport(lotId, withoutNumber), operation);
+    checkpoint.lotNumberKept = { requested: String(lotNumber), at: new Date() };
+    return response;
+  }
+}
+
 async function reconcileCompletedLotNumber(
   lotId: string,
   lot: any,
   remote: Auctioneer2Record,
-  keepAuctioneerLotNumber = false
+  keepAuctioneerLotNumber = false,
+  checkpoint?: IAuctioneerDeliveryLotCheckpoint
 ): Promise<void> {
   // A sale-pending lot keeps Auctioneer's number (auctioneerSaleEventPending.ts).
   if (keepAuctioneerLotNumber) return;
@@ -620,10 +677,18 @@ async function reconcileCompletedLotNumber(
   // A prior completion (including an older worker) may have moved the CR but
   // left its number unset. Update only that field; never replay photos or CR.
   // A lost response is safe to retry because assigning the same number is a no-op.
-  const response = assertSuccessfulResponse(
-    await patchLot(lotId, { lotNumber }),
-    "returning the completed CR lot number"
-  );
+  let response: Auctioneer2Record;
+  try {
+    response = assertSuccessfulResponse(
+      await patchLot(lotId, { lotNumber }),
+      "returning the completed CR lot number"
+    );
+  } catch (error) {
+    // Taken by another lot in the sale: the lot keeps Auctioneer's number (A SEND GOES THROUGH).
+    if (!isLotNumberTaken(error)) throw error;
+    if (checkpoint) checkpoint.lotNumberKept = { requested: lotNumber, at: new Date() };
+    return;
+  }
   if (
     Array.isArray(response.updatedFields) &&
     response.updatedFields.includes("lotNumber")
@@ -742,7 +807,7 @@ async function deliverScheduleALot(input: {
       }
     }
     if (final && !checkpoint.conditionReportCompletedAt) {
-      await reconcileCompletedLotNumber(lotId, lot, remote, keepNumber);
+      await reconcileCompletedLotNumber(lotId, lot, remote, keepNumber, checkpoint);
       checkpoint.conditionReportCompletedAt = new Date();
       await storeLotConditionReportPdf({ workItem, checkpoint, report, manifest, lotIndex, lotId, completedBy });
       checkpoint.status = "sent";
@@ -796,18 +861,17 @@ async function deliverScheduleALot(input: {
     checkpoint.status = "processing";
     checkpoint.step = "completing_condition_report";
     await persistDelivery(workItem);
-    assertSuccessfulResponse(
-      await completeConditionReport(
-        lotId,
-        completeCrBody({
-          lot,
-          destination,
-          opTaskDescription,
-          completedBy,
-          submissionGuid: checkpoint.sourceSubmissionId || source.submissionId,
-          keepAuctioneerLotNumber: keepNumber,
-        })
-      ),
+    await completeCrKeepingNumberOnClash(
+      checkpoint,
+      lotId,
+      completeCrBody({
+        lot,
+        destination,
+        opTaskDescription,
+        completedBy,
+        submissionGuid: checkpoint.sourceSubmissionId || source.submissionId,
+        keepAuctioneerLotNumber: keepNumber,
+      }),
       "completing a Schedule A condition report"
     );
     checkpoint.conditionReportCompletedAt = new Date();
@@ -1020,7 +1084,7 @@ async function deliverUnknownLot(input: {
 
   let remote = await getLot(lotId);
   if (isFinalRemoteState(remote, destination)) {
-    await reconcileCompletedLotNumber(lotId, lot, remote);
+    await reconcileCompletedLotNumber(lotId, lot, remote, false, checkpoint);
     checkpoint.conditionReportCompletedAt =
       checkpoint.conditionReportCompletedAt || new Date();
     await storeLotConditionReportPdf({ workItem, checkpoint, report, manifest, lotIndex, lotId, completedBy });
@@ -1096,17 +1160,16 @@ async function deliverUnknownLot(input: {
     checkpoint.status = "processing";
     checkpoint.step = "completing_condition_report";
     await persistDelivery(workItem);
-    const response = assertSuccessfulResponse(
-      await completeConditionReport(
-        lotId,
-        completeCrBody({
-          lot,
-          destination,
-          opTaskDescription,
-          completedBy,
-          submissionGuid: checkpoint.createdSubmissionId,
-        })
-      ),
+    const response = await completeCrKeepingNumberOnClash(
+      checkpoint,
+      lotId,
+      completeCrBody({
+        lot,
+        destination,
+        opTaskDescription,
+        completedBy,
+        submissionGuid: checkpoint.createdSubmissionId,
+      }),
       "completing an Unknown Lot condition report"
     );
     const finalStatus = responseStatus(response);
@@ -1133,22 +1196,37 @@ async function uploadApprovedVideo(input: {
   report: any; manifest: any; lot: any; lotId: string; lotIndex: number;
 }): Promise<void> {
   const { workItem, checkpoint, report, manifest, lot, lotId, lotIndex } = input;
-  if (checkpoint.videoUploadedAt) return;
+  if (checkpoint.videoUploadedAt || checkpoint.videoSkipped) return;
+  // The lot goes without its video rather than failing (A SEND GOES THROUGH).
+  const skipVideo = async (reason: string) => {
+    checkpoint.videoSkipped = { reason, at: new Date() };
+    checkpoint.step = "video_skipped";
+    await persistDelivery(workItem);
+  };
   let url: string | null;
   try { url = frozenAuctioneerVideo(manifest, lot, lotIndex); }
-  catch { throw new AuctioneerDeliveryError("The saved lot video manifest is invalid. Ask support to review this delivery before retrying."); }
+  catch { return skipVideo("The saved video link could not be read."); }
   if (!url) return;
   const receiptId = manifest.videoReceiptIdsByLot?.[lotIndex];
   // A Salvage Appraisal is never queued as a lot delivery (queueAuctioneerDelivery refuses it).
-  if (receiptId) await assertAuctioneerVideoReceipt(report, workItem.selectedReportType as AuctioneerLotReportType, receiptId, url);
+  if (receiptId) {
+    try { await assertAuctioneerVideoReceipt(report, workItem.selectedReportType as AuctioneerLotReportType, receiptId, url); }
+    catch (error) {
+      if (!(error instanceof AuctioneerDeliveryError)) throw error;
+      return skipVideo("The video is no longer published on YouTube.");
+    }
+  }
   if (workItem.reportRecovery) await verifyAuctioneerRecoveryIdentity(workItem);
   checkpoint.step = "setting_video";
   await persistDelivery(workItem);
   // Photos are checkpointed separately; same-link retries are idempotent upstream.
   try { assertSuccessfulResponse(await setLotVideo(lotId, url), "setting the lot video"); }
   catch (error) {
-    if (error instanceof Auctioneer2ClientError && (error.upstreamStatus === 400 || error.code === "auctioneer2_invalid_video")) {
-      throw new AuctioneerDeliveryError("Auctioneer rejected the lot video link. Photos already accepted are preserved. Ask the auction team to verify YouTube video support, then retry the same delivery.");
+    const status = error instanceof Auctioneer2ClientError ? Number(error.upstreamStatus) : NaN;
+    // A refusal of the link itself. Auctioneer slow or down still waits and tries again.
+    if (error instanceof Auctioneer2ClientError && !auctioneerWasUnavailable(error) &&
+        (error.code === "auctioneer2_invalid_video" || (status >= 400 && status < 500))) {
+      return skipVideo("Auctioneer would not take the video link.");
     }
     throw error;
   }
@@ -1175,6 +1253,47 @@ async function completedByFor(workItem: IAuctioneerWorkItem): Promise<string> {
   );
 }
 
+/**
+ * Close my part, or, when it cannot be done yet, leave the part open and let
+ * the send count as sent (A SEND GOES THROUGH). Every lot is already sent.
+ * Still thrown: a save conflict, a wait the job queue will run again by
+ * itself, and any failure once Auctioneer was asked to close.
+ */
+async function closeContractOrLeaveOpen(
+  workItem: IAuctioneerWorkItem,
+  completedBy: string,
+  run?: { attempt: number }
+): Promise<void> {
+  const progress = { asked: false };
+  try {
+    await closeContractAfterDelivery(workItem, completedBy, progress);
+  } catch (error) {
+    if (progress.asked || isDeliverySaveConflict(error)) throw error;
+    const waitsAgain = Boolean(run) && (
+      (auctioneerContractBusy(error) && AUCTIONEER_CONTRACT_WAIT_DELAYS_MS[run!.attempt - 1] !== undefined) ||
+      (auctioneerWasUnavailable(error) && AUCTIONEER_DELIVERY_RETRY_DELAYS_MS[run!.attempt - 1] !== undefined));
+    if (waitsAgain) throw error;
+    workItem.delivery.closeLeftOpen = { reason: closeLeftOpenReason(error), at: new Date() };
+    console.warn("[Auctioneer2Delivery] lots sent; Close my part left open", {
+      workItemId: String(workItem._id),
+      contractNo: clean(workItem.contract?.contractNo),
+      reason: workItem.delivery.closeLeftOpen.reason,
+    });
+  }
+}
+
+/** Why the part stayed open, without the "every lot was sent" and "retry" wording of a failed send. */
+export function closeLeftOpenReason(error: unknown): string {
+  const text = safeDeliveryError(error)
+    .replace(/^Every lot(?: in this delivery)? was (?:sent|delivered)(?:, but|\.)\s*/i, "")
+    .split(/(?<=\.)\s+/)
+    .filter((sentence) => !/^Retry\b/i.test(sentence))
+    .join(" ")
+    .trim();
+  const reason = text ? text.charAt(0).toUpperCase() + text.slice(1) : "Auctioneer could not close it yet.";
+  return reason.slice(0, 400);
+}
+
 /*
    ── CLOSING THE CONTRACT AFTER A DELIVERY ─────────────────────────────────
 
@@ -1199,12 +1318,15 @@ async function completedByFor(workItem: IAuctioneerWorkItem): Promise<string> {
 */
 async function closeContractAfterDelivery(
   workItem: IAuctioneerWorkItem,
-  completedBy: string
+  completedBy: string,
+  /** Set once Auctioneer is asked to close: from then on a failure keeps retrying (A SEND GOES THROUGH). */
+  progress: { asked: boolean } = { asked: false }
 ): Promise<void> {
   const assignedUserId = workItem.assignmentUserId
     ? String(workItem.assignmentUserId)
     : "";
   if (!assignedUserId) {
+    progress.asked = true;
     assertSuccessfulResponse(
       await completeContractTask(workItem.contract.id, { completedBy }),
       "completing the contract task"
@@ -1262,6 +1384,7 @@ async function closeContractAfterDelivery(
       );
     }
     await lease.assertOwned();
+    progress.asked = true;
     await beginAuctioneerContractClose(workItem.contract.id, assignedUserId);
     let outcome: Awaited<ReturnType<typeof closeContractPartForUser>>;
     try {
@@ -1624,7 +1747,7 @@ export async function runAuctioneerDeliveryJob(
       // Every lot is checkpointed as sent by now and nothing below resends one,
       // so a failure from here is the contract close, not the last lot.
       activeCheckpoint = undefined;
-      await closeContractAfterDelivery(workItem, completedBy);
+      await closeContractOrLeaveOpen(workItem, completedBy, run);
     }
 
     // Clear the active uniqueness key only after all lot and optional contract actions

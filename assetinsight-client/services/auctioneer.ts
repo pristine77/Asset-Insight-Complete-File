@@ -361,6 +361,16 @@ export type AuctioneerDeliverySummary = {
   /** Whether the whole contract was complete when that close was confirmed. */
   contractTaskCompleted?: boolean;
   contractCloseUserStatus?: "completed" | "revoked";
+  /**
+   * Sent, but Close my part could not be done yet, so the user's part is still
+   * open (owner 2026-12-19, "let the report go through"). Close my part closes it.
+   */
+  partLeftOpen?: boolean;
+  /**
+   * What went differently so the send could go through: a lot number already
+   * used in the sale, a video left off, the part left open. Sent deliveries only.
+   */
+  notes?: string[];
   /** Auctioneer acknowledged a Proposal review return instead of a board delivery. */
   proposalReturn?: {
     returnedAt: string;
@@ -1124,6 +1134,15 @@ function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
         : undefined,
     contractCloseUserStatus: raw.contractCloseUserStatus === "completed" || raw.contractCloseUserStatus === "revoked"
       ? raw.contractCloseUserStatus : undefined,
+    ...(state === "sent" && raw.partLeftOpen === true ? { partLeftOpen: true } : {}),
+    ...(() => {
+      if (state !== "sent" || !Array.isArray(raw.notes)) return {};
+      const notes = raw.notes
+        .filter((note: unknown): note is string => typeof note === "string" && note.trim().length > 0 && note.length <= 600)
+        .map((note: string) => note.trim())
+        .slice(0, 10);
+      return notes.length ? { notes } : {};
+    })(),
     ...(hasProposalReceipt ? { proposalReturn: { returnedAt, itemCount, remainsInAssetInsight } } : {}),
     error: textValue(delivery.error, raw.error) || undefined,
     ...(() => {

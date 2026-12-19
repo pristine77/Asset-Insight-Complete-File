@@ -114,7 +114,7 @@ const REPORT_ACTION_CLASS_NAME =
 
 function auctioneerDeliveryPresentation(
   delivery?: AuctioneerDeliverySummary
-): { label: string; color: string; bg: string } | null {
+): { label: string; color: string; bg: string; notes?: string[] } | null {
   if (!delivery) return null;
   // Auctioneer 2.0 did not answer in time; the send tries again by itself
   // (owner 2026-12-08, contract 826121).
@@ -169,12 +169,30 @@ function auctioneerDeliveryPresentation(
           : delivery.contractCloseUserStatus === "revoked"
             ? "Sent · assignment removed"
           : "Sent · your part closed"
-        : "Sent",
+        : delivery.partLeftOpen
+          ? "Sent · your part still open"
+          : "Sent",
       color: "var(--app-success)",
       bg: "var(--app-success-soft)",
     },
   };
-  return values[delivery.state] || values.not_ready;
+  const presentation = values[delivery.state] || values.not_ready;
+  // What went differently so the send could go through (owner 2026-12-19).
+  return delivery.state === "sent" && delivery.notes?.length
+    ? { ...presentation, notes: delivery.notes }
+    : presentation;
+}
+
+/** The notes under a sent delivery: a lot number Auctioneer kept, a video left off, a part left open. */
+function DeliveryNotes({ notes, className = "" }: { notes?: string[]; className?: string }) {
+  if (!notes?.length) return null;
+  return (
+    <ul className={`mt-1 space-y-0.5 text-[11px] leading-4 text-[var(--app-warning)] ${className}`} aria-label="Delivery notes">
+      {notes.map((note) => (
+        <li key={note} className="break-words">{note}</li>
+      ))}
+    </ul>
+  );
 }
 
 /*
@@ -2252,6 +2270,7 @@ export default function ReportsPage() {
                       {deliveryStatus.label}
                     </p>
                   ) : null}
+                  <DeliveryNotes notes={deliveryStatus?.notes} />
 
                   <div className="mt-3.5 flex flex-col gap-3 border-t border-[var(--app-border)] pt-3 sm:flex-row sm:items-end sm:justify-between">
                     {/* Never squeezed: the files and actions beside it wrap instead. */}
@@ -2408,6 +2427,7 @@ export default function ReportsPage() {
                               {deliveryStatus.label}
                             </span>
                           ) : null}
+                          <DeliveryNotes notes={deliveryStatus?.notes} className="max-w-xs" />
                         </td>
                         <td className="border-r border-[var(--app-border)] px-2.5 py-2.5">
                           {renderFileControls(group)}

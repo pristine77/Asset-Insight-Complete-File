@@ -136,6 +136,14 @@ export interface IAuctioneerDeliveryLotCheckpoint {
   arrivedAt?: Date;
   pushedAt?: Date;
   lastError?: string;
+  /**
+   * The report's lot number was already used in the sale, so the lot went in
+   * under Auctioneer's own number instead of failing (owner 2026-12-19, "remove
+   * all this blocks and let the report go through").
+   */
+  lotNumberKept?: { requested: string; at: Date };
+  /** Auctioneer would not take the lot's video, so the lot went without it (owner 2026-12-19). */
+  videoSkipped?: { reason: string; at: Date };
 }
 
 /**
@@ -191,6 +199,12 @@ export interface IAuctioneerDelivery {
   contractCompletedAt?: Date;
   /** Whose part that close was, and Auctioneer's answer (assigned work only). */
   contractClose?: IAuctioneerContractClose;
+  /**
+   * Every lot was sent, but "Close my part" could not be done yet, so the send
+   * counts as sent and the part stays open (owner 2026-12-19). The user closes
+   * it later with Close my part.
+   */
+  closeLeftOpen?: { reason: string; at: Date };
   /**
    * A Proposal list's items went back to Auctioneer in one review-items call
    * (owner 2026-10-28), and whether the Proposal stayed in the Asset Insight
@@ -500,6 +514,14 @@ const DeliveryLotCheckpointSchema = new Schema<IAuctioneerDeliveryLotCheckpoint>
     arrivedAt: { type: Date },
     pushedAt: { type: Date },
     lastError: { type: String },
+    lotNumberKept: {
+      type: new Schema({ requested: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
+      default: undefined,
+    },
+    videoSkipped: {
+      type: new Schema({ reason: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
+      default: undefined,
+    },
   },
   { _id: false }
 );
@@ -710,6 +732,10 @@ const AuctioneerWorkItemSchema = new Schema<IAuctioneerWorkItem>(
       lots: { type: [DeliveryLotCheckpointSchema], default: [] },
       contractCompletedAt: { type: Date },
       contractClose: { type: ContractCloseSchema, default: undefined },
+      closeLeftOpen: {
+        type: new Schema({ reason: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
+        default: undefined,
+      },
       proposalReturn: {
         type: new Schema({
           returnedAt: { type: Date, required: true },

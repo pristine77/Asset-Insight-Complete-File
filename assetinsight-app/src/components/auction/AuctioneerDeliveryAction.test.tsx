@@ -520,6 +520,19 @@ describe('Close my part on the last report', () => {
     alert.mockRestore();
   });
 
+  // owner 2026-12-19 ("let the report go through"): the lots went, the part
+  // stayed open; the card says so, shows why, and still offers Close my part.
+  it('shows a sent report\'s notes and that the part is still open', async () => {
+    const notes = [
+      "Lot number 82 is already used by another lot in Auctioneer, so this lot went in under Auctioneer's own number. Ask the office if it should be renumbered.",
+      "Your part of the contract is still open. Your other delivery for this contract (lot 12) failed or needs attention. Use Close my part when you're ready.",
+    ];
+    await mount({ ...ready, state: 'sent', canSend: false, partLeftOpen: true, notes });
+    expect(screen.getByText('Sent to Auctioneer. Your part of this contract is still open.')).toBeTruthy();
+    for (const note of notes) expect(screen.getByText(note)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Close my part of contract 93530' })).toBeTruthy();
+  });
+
   it('offers no Close my part on a sent report while another report is unsent or once closed', async () => {
     const view = await mount({ ...ready, state: 'sent', canSend: false, canCompleteContract: false, closeAfterOtherReports: { count: 1, lotNumbers: [] } });
     expect(screen.queryByRole('button', { name: /Close my part/ })).toBeNull();

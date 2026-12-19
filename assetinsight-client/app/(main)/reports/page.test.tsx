@@ -1239,6 +1239,21 @@ describe("My Reports thumbnails", () => {
       expect(toast.success).not.toHaveBeenCalled();
     });
 
+    // Owner 2026-12-19 ("let the report go through"): the lots went, the part
+    // stayed open; the row says so and still offers Close my part.
+    it("shows a sent delivery's notes and that the part is still open", async () => {
+      const notes = [
+        "Lot number 82 is already used by another lot in Auctioneer, so this lot went in under Auctioneer's own number. Ask the office if it should be renumbered.",
+        "Your part of the contract is still open. Your other delivery for this contract (lot 12) failed or needs attention. Use Close my part when you're ready.",
+      ];
+      mocks.getAssetReports.mockResolvedValue({ data: [reportWithThumbnail] });
+      mocks.getDeliveries.mockResolvedValue([{ ...sentAssigned, partLeftOpen: true, notes }]);
+      const table = await completedTable();
+      expect(within(table).getByText("Sent · your part still open")).toBeInTheDocument();
+      for (const note of notes) expect(within(table).getByText(note)).toBeInTheDocument();
+      expect(within(table).getByRole("button", { name: /Close my part of this contract/ })).toBeEnabled();
+    });
+
     it("locks repeated clicks and ignores a result after the account session changes", async () => {
       vi.stubGlobal("confirm", vi.fn(() => true));
       mocks.getAssetReports.mockResolvedValue({ data: [reportWithThumbnail] });

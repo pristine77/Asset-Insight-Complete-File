@@ -3972,6 +3972,34 @@ async function otherDeliveriesOnContract(workItem: any, userId: string): Promise
 }
 
 /**
+ * What went differently so a send could go through (A SEND GOES THROUGH,
+ * auctioneer2DeliveryService.ts, owner 2026-12-19), in words for the person
+ * who sent it. Lots are named by the report's lot number where it has one.
+ */
+export function deliveryNotes(workItem: IAuctioneerWorkItem | any): string[] {
+  const notes: string[] = [];
+  const reportLots = Array.isArray(workItem.delivery?.manifest?.previewData?.lots)
+    ? workItem.delivery.manifest.previewData.lots : [];
+  const lots = Array.isArray(workItem.delivery?.lots) ? workItem.delivery.lots : [];
+  lots.forEach((checkpoint: any, index: number) => {
+    const reportNumber = String(reportLots[index]?.lot_number ?? "").trim();
+    const name = reportNumber ? `Lot ${reportNumber}` : lots.length > 1 ? `Lot ${index + 1} of this report` : "The lot";
+    const requested = String(checkpoint?.lotNumberKept?.requested ?? "").trim();
+    if (requested) {
+      notes.push(`Lot number ${requested} is already used by another lot in Auctioneer, so this lot went in under Auctioneer's own number. Ask the office if it should be renumbered.`);
+    }
+    if (checkpoint?.videoSkipped?.reason) {
+      notes.push(`${name} went without its video. ${String(checkpoint.videoSkipped.reason).trim()}`);
+    }
+  });
+  const leftOpen = workItem.delivery?.closeLeftOpen;
+  if (leftOpen?.reason && !workItem.delivery?.contractClose && !workItem.delivery?.contractCompletedAt) {
+    notes.push(`Your part of the contract is still open. ${String(leftOpen.reason).trim()} Use Close my part when you're ready.`);
+  }
+  return [...new Set(notes)].slice(0, 10);
+}
+
+/**
  * `captureState` is the contract's capture state for the work item's user, when
  * read: a never-sent capture from an earlier opening then reports the current
  * opening it carries into on send (reportedCaptureRevision). `unsentReports`,
@@ -4048,6 +4076,11 @@ function publicDeliverySummary(
         ? true
         : null,
     contractCloseUserStatus: contractClose?.userStatus || null,
+    // A sent delivery whose Close my part could not be done yet (A SEND GOES
+    // THROUGH, auctioneer2DeliveryService.ts); Close my part closes it later.
+    partLeftOpen: state === "sent" && Boolean(workItem.delivery?.closeLeftOpen) &&
+      !contractClose && !workItem.delivery?.contractCompletedAt,
+    notes: state === "sent" ? deliveryNotes(workItem) : [],
     attempts: Number(workItem.delivery?.attempts || 0),
     queuedAt: workItem.delivery?.queuedAt || null,
     completedAt: workItem.delivery?.completedAt || null,

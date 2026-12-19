@@ -86,6 +86,8 @@ function statusText(delivery: AuctioneerDeliverySummary) {
       if (delivery.contractTaskCompleted) return 'Sent to Auctioneer. The contract is complete.';
       if (delivery.contractClosedAt && delivery.contractCompletionScope === 'user')
         return 'Sent to Auctioneer. Your part of this contract is closed.';
+      // owner 2026-12-19: the lots went; Close my part could not be done yet.
+      if (delivery.partLeftOpen) return 'Sent to Auctioneer. Your part of this contract is still open.';
       return 'Sent to Auctioneer.';
   }
 }
@@ -329,6 +331,14 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
       <Text accessibilityLiveRegion="polite" style={[styles.copy, { color: colors.textSecondary }]}>
         {statusText(delivery)}
       </Text>
+      {/* owner 2026-12-19 ("let the report go through"): what went differently. */}
+      {delivery.state === 'sent' && delivery.notes?.length
+        ? delivery.notes.map((item) => (
+            <Text key={item} style={[styles.copy, { color: colors.warning }]}>
+              {item}
+            </Text>
+          ))
+        : null}
       {(delivery.state === 'failed' || delivery.state === 'needs_reconciliation') &&
       delivery.error ? (
         <Text style={[styles.copy, { color: colors.danger }]}>

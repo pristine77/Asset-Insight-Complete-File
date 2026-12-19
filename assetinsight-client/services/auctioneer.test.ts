@@ -782,6 +782,36 @@ describe("AuctioneerService send waiting to try again", () => {
   });
 });
 
+describe("AuctioneerService notes on a send that went through", () => {
+  beforeEach(() => {
+    vi.mocked(API.get).mockReset();
+  });
+
+  // Owner 2026-12-19 ("let the report go through"): a sent delivery says what
+  // went differently, and whether the user's part is still open.
+  it("keeps notes and the open part only on a sent delivery", async () => {
+    const note = "Lot number 82 is already used by another lot in Auctioneer, so this lot went in under Auctioneer's own number.";
+    vi.mocked(API.get).mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: [
+          { workItemId: "sent", state: "sent", partLeftOpen: true, notes: [note, "", 7, "x".repeat(601)] },
+          { workItemId: "failed", state: "failed", partLeftOpen: true, notes: [note] },
+          { workItemId: "plain", state: "sent" },
+        ],
+      },
+    });
+
+    const [sent, failed, plain] = await AuctioneerService.getDeliveries();
+
+    expect(sent).toMatchObject({ state: "sent", partLeftOpen: true, notes: [note] });
+    expect(failed.partLeftOpen).toBeUndefined();
+    expect(failed.notes).toBeUndefined();
+    expect(plain.partLeftOpen).toBeUndefined();
+    expect(plain.notes).toBeUndefined();
+  });
+});
+
 describe("Change report type", () => {
   beforeEach(() => {
     vi.mocked(API.post).mockReset();

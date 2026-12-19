@@ -306,9 +306,11 @@ function safeUpstreamValidation(
       { statusCode: 409, code: refusal, upstreamStatus: status });
   }
 
+  // Auctioneer said "within this event" until 2026-12-19; since then it refuses
+  // only a number another lot on the same contract holds ("within this contract").
   const lotConflict = messages
     .map(message =>
-      /^Lot number ([0-9][A-Za-z0-9,._/-]{0,39}) is already assigned within (?:this|the|the same) (?:auction )?event\.?$/.exec(message)
+      /^Lot number ([0-9][A-Za-z0-9,._/-]{0,39}) is already assigned within (?:this|the|the same) (?:auction )?(event|contract)\.?$/.exec(message)
     )
     .find(match =>
       match && !match[1].toLowerCase().includes(apiKey.toLowerCase())
@@ -318,8 +320,8 @@ function safeUpstreamValidation(
     (codes.has("LOT_NUMBER_CONFLICT") || (codes.size === 0 && lotConflict))
   ) {
     const explanation = lotConflict
-      ? `Lot number ${lotConflict[1]} is already assigned within this event.`
-      : "Another lot in the same auction event already uses this lot number.";
+      ? `Lot number ${lotConflict[1]} is already assigned within this ${lotConflict[2]}.`
+      : "Another lot in Auctioneer already uses this lot number.";
     return new Auctioneer2ClientError(
       `LOT_NUMBER_CONFLICT: ${explanation} Change this lot's number in the report (or the other lot's number in Auctioneer), then retry sending.`,
       { statusCode: 409, code: "LOT_NUMBER_CONFLICT", upstreamStatus: status }

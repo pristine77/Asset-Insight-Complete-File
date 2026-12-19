@@ -50,6 +50,13 @@ export interface AuctioneerDeliverySummary {
    * last one, so while any is left canCompleteContract is false.
    */
   closeAfterOtherReports?: { count: number; lotNumbers: string[] };
+  /**
+   * owner 2026-12-19 ("let the report go through"): sent, but Close my part
+   * could not be done yet, so the user's part is still open.
+   */
+  partLeftOpen?: boolean;
+  /** What went differently so the send could go through. Sent reports only. */
+  notes?: string[];
 }
 
 /** Auctioneer's answer to Close my part. */
@@ -235,6 +242,15 @@ export function parseAuctioneerDelivery(value: unknown): AuctioneerDeliverySumma
   if (value.proposalList === true) {
     result.proposalList = true;
     result.proposalReturn = parseProposalReturn(value.proposalReturn);
+  }
+  // owner 2026-12-19: optional, and a malformed value is dropped.
+  if (result.state === 'sent' && value.partLeftOpen === true) result.partLeftOpen = true;
+  if (result.state === 'sent' && Array.isArray(value.notes)) {
+    const notes = value.notes
+      .filter((note): note is string => typeof note === 'string' && Boolean(note.trim()) && note.length <= 600)
+      .map((note) => note.trim())
+      .slice(0, 10);
+    if (notes.length) result.notes = notes;
   }
   const waiting = record(value.closeAfterOtherReports) ? value.closeAfterOtherReports : null;
   if (waiting && typeof waiting.count === 'number' && Number.isSafeInteger(waiting.count) && waiting.count >= 1) {

@@ -75,6 +75,18 @@ it('keeps numeric zero revision and optional legacy nulls without copying provid
   expect(result).not.toHaveProperty('sentAt');
 });
 
+// owner 2026-12-19 ("let the report go through"): notes and the open part
+// are kept only on a sent delivery, and a bad value never hides the delivery.
+it('keeps notes and the open part only on a sent delivery', () => {
+  const note = "Lot number 82 is already used by another lot in Auctioneer, so this lot went in under Auctioneer's own number.";
+  const sent = parseAuctioneerDelivery({ ...fixture({ state: 'sent', canSend: false }), partLeftOpen: true, notes: [note, '', 7, 'x'.repeat(601)] });
+  expect(sent).toMatchObject({ state: 'sent', partLeftOpen: true, notes: [note] });
+  const failed = parseAuctioneerDelivery({ ...fixture({ state: 'failed' }), partLeftOpen: true, notes: [note] });
+  expect(failed.partLeftOpen).toBeUndefined();
+  expect(failed.notes).toBeUndefined();
+  expect(parseAuctioneerDelivery({ ...fixture({ state: 'sent', canSend: false }), notes: 'not a list' }).notes).toBeUndefined();
+});
+
 it('gets a fresh status through the encoded protected path and validates its immutable context', async () => {
   jest.mocked(api.get).mockResolvedValue(envelope(fixture({ state: 'sent', canSend: false })));
   await expect(service.getDelivery('work/1', fixture())).resolves.toMatchObject({ state: 'sent' });
