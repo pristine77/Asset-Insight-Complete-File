@@ -246,6 +246,25 @@ describe("canonical Canadian salvage review editor", () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
+  // Owner 2026-12-19: "Can the adjusted be editable?"
+  it("edits a found comparable's software adjustments and resets them", () => {
+    const saved = assessment();
+    const software = { description: "Drive: AWD to FWD", amount: -1500, referenceIds: [], appraiserReason: "Software adjustment: AWD adds about CA$1,500.", estimate: "software" as const };
+    saved.candidates = [{ id: "comp-awd", basket: "pre_loss", title: "2018 Ford F-150 XLT AWD", url: "https://dealer.example.ca/1", price: 30000, currency: null, currencyAssumed: true,
+      priceBasis: "asking", eligible: false, usable: true, selected: true, adjustedPrice: 28500, verification: "unverified", referenceIds: [], adjustments: [software],
+      exclusionReasons: ["Unverified source content"], evidence: {} } as unknown as SalvageComparableEvidence];
+    const changed = setup(saved);
+    expect(screen.getByText(/Found comparable 1 — 2018 Ford F-150 XLT AWD · Used · Not verified/)).toBeInTheDocument();
+    expect(screen.getByText(/taken as CAD/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Reset found comparable 1/ })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Found comparable 1 adjustment 1 amount (CAD)"), { target: { value: "-2500" } });
+    // The edited line is the appraiser's, no longer marked as the software's.
+    expect(changed.mock.lastCall?.[0].comparableAdjustments).toEqual({ "comp-awd": [{ description: "Drive: AWD to FWD", amount: -2500, referenceIds: [], appraiserReason: "Software adjustment: AWD adds about CA$1,500." }] });
+    fireEvent.click(screen.getByRole("button", { name: "Reset found comparable 1 to software adjustments" }));
+    expect(changed.mock.lastCall?.[0].comparableAdjustments).toEqual({});
+    expect(screen.getByLabelText("Found comparable 1 adjustment 1 amount (CAD)")).toHaveValue(-1500);
+  });
+
   it("renders saved exclusions, required limitations and source content as text, never executable markup", () => {
     const saved = assessment();
     saved.stale = true;

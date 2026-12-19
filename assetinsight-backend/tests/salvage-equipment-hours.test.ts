@@ -51,21 +51,25 @@ describe("Salvage equipment measured in hours", () => {
     expect(report.inputs.odometerUnit).toBe("hr");
   });
 
-  it("never compares hours with a distance", () => {
+  it("never counts a distance as hours: such a listing only stands in, Not verified", () => {
     const report = assess(tractor, [1, 2, 3].map((index) => listing(index, { odometer: 9000 + index, odometerUnit: "km" })));
     for (const reasons of exclusionsOf(report)) {
       expect(reasons).toContain("Comparable usage is measured in different units (hours versus distance); appraiser rationale is required");
     }
-    expect(report.valuations.asIs.amount).toBeNull();
+    // Owner 2026-12-19: never a report without comparables; they are marked and the value is Low confidence.
+    expect(report.valuations.asIs.status).toBe("limited_evidence");
+    expect(report.valuations.asIs.method).toContain("3 of them not fully checked");
   });
 
   it("flags a large hours difference the way it flags mileage", () => {
     const report = assess(tractor, [listing(1), listing(2), listing(3, { odometer: 9000 })]);
     expect(exclusionsOf(report)[2]).toContain("Hours difference exceeds conservative automatic-selection policy (greater of 2,000 hours or 30% of subject hours); a supported hours adjustment or appraiser rationale is required");
     expect(report.limitations.map((item) => item.code)).toContain("HOURS_SELECTION_POLICY");
-    // The two within the policy still give a value, at Low confidence (owner, 2026-12-12).
+    // The two within the policy give the value at Low confidence (owner, 2026-12-12),
+    // with the third standing in, Not verified, to make three (owner, 2026-12-19).
     expect(report.valuations.asIs.status).toBe("limited_evidence");
-    expect(report.valuations.asIs.comparableIds).toHaveLength(2);
+    expect(report.valuations.asIs.comparableIds).toHaveLength(3);
+    expect(report.comparables.filter((item) => !item.eligible)).toHaveLength(1);
     // 1,999 hours apart is within the policy.
     expect(exclusionsOf(assess(tractor, [listing(4, { odometer: 7999 })]))[0]).toEqual([]);
   });

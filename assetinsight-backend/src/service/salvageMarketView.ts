@@ -139,8 +139,17 @@ const odometerText = (value: unknown, unit: unknown) => {
 };
 
 /** Which table row an adjustment belongs to, from its description. */
+/** How a listing is labelled: one used without passing every check is Not verified (owner 2026-12-19). */
+function checkedLabel(c: Json): string {
+  if (c.verification === "appraiser_supplied") return "Appraiser supplied";
+  if (c.selected && c.eligible === false) return "Not verified";
+  return c.verification === "verified" ? "Source checked" : "Not verified";
+}
+
 function adjustmentRow(description: string): string | null {
   const d = description.toLowerCase();
+  // Drive first: "AWD to FWD" is the drive type, not the engine (owner 2026-12-19).
+  if (/\b(?:awd|fwd|rwd|4wd|2wd|4x4|4x2|all[- ]wheel|front[- ]wheel|rear[- ]wheel|four[- ]wheel|drive ?(?:type|train|line))\b/.test(d)) return "driveType";
   if (/odometer|mileage|kilomet|\bkm\b|\bmiles?\b|hours? meter/.test(d)) return "odometer";
   if (/engine|horsepower|\bhp\b|displacement/.test(d)) return "engineModel";
   if (/transmission|gearbox|gear/.test(d)) return "transmission";
@@ -204,9 +213,12 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
   const method = (v: Json) => localizedSalvageMethod({ status: text(v.status), method: text(v.method),
     priceBasis: text(v.priceBasis) || null, comparableIds: list(v.comparableIds) }, lang);
   const pool = list(canonical ? assessment.comparables : []).concat(list(canonical ? assessment.candidates : []));
+  // A selected listing that is not fully checked may stand in (owner 2026-12-19,
+  // EVERY REPORT HAS COMPARABLES); a fully checked one is preferred.
   const preLoss = pre.status === "software_estimate" ? [] : pool.filter((c: any) =>
-    c?.basket === "pre_loss" && c.eligible !== false && c.verification !== "unverified");
-  const comp: Json | null = preLoss.find((c: any) => c.selected) || preLoss.find((c: any) => c.eligible) || preLoss[0] || null;
+    c?.basket === "pre_loss" && (c.selected || (c.eligible !== false && c.verification !== "unverified")));
+  const comp: Json | null = preLoss.find((c: any) => c.selected && c.eligible !== false) || preLoss.find((c: any) => c.selected)
+    || preLoss.find((c: any) => c.eligible) || preLoss[0] || null;
 
   const rowAdjust = new Map<string, number>();
   const unmatched: { description: string; amount: number | null }[] = [];
@@ -333,7 +345,7 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
         number: index + 1, title: text(c.title), basket: c.basket === "pre_loss" ? "Pre-loss" : "As-is salvage",
         location: [c.location, c.province].map(text).filter(Boolean).join(", "), date: text(c.eventDate),
         basis: BASIS[c.priceBasis] || "Unknown", price: num(c.price), adjustedPrice: num(c.adjustedPrice),
-        verification: c.verification === "appraiser_supplied" ? "Appraiser supplied" : c.verification === "verified" ? "Source checked" : "Not verified",
+        verification: checkedLabel(c),
         source: text(c.sourceName), url: text(c.url) || null, selected: Boolean(c.selected),
       }))
     : list(report.comparableItems).map((c: any, index) => ({
@@ -354,7 +366,8 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
   ];
   const process = canonical ? [
     "Public Canadian market listings were researched for comparable vehicles, in the subject's market first and nationally where needed.",
-    "Each comparable's price and details were checked against the listing it came from; unchecked listings are not used as valuation evidence.",
+    "Each comparable's price and details were checked against the listing it came from. When fewer than three listings passed every check, listings that could not be fully checked, or that differ from the subject, were also used; they are marked Not verified and the value is Low confidence.",
+    "Differences from the subject, such as drive type, trim or kilometres, are priced as adjustments to each comparable's price.",
     // Pre-loss and as-is often share one method sentence; say it once.
     ...new Set([method(pre), method(asIs)]),
   ].filter(Boolean) : ["The valuation is based on the subject data and comparable listings available when the report was generated."];
@@ -369,7 +382,7 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
     { label: "Location", value: [comp.location, comp.province].map(text).filter(Boolean).join(", ") },
     { label: "Date", value: text(comp.eventDate) },
     { label: "Price", value: num(comp.price) === null ? "" : `${BASIS[comp.priceBasis] || ""} CAD ${comp.price.toLocaleString("en-CA")}`.trim() },
-    { label: "Checked", value: comp.verification === "verified" ? "Price and details checked against the listing" : comp.verification === "appraiser_supplied" ? "Supplied by the appraiser" : "Not verified" },
+    { label: "Checked", value: comp.verification === "appraiser_supplied" ? "Supplied by the appraiser" : comp.eligible === false ? "Not verified" : comp.verification === "verified" ? "Price and details checked against the listing" : "Not verified" },
   ].filter((entry) => entry.value) : [];
   const general = [
     ...list(assessment.limitations).map((limit: any) => text(limit.message)).filter(Boolean),

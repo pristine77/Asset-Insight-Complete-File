@@ -184,7 +184,12 @@ describe("evidence-backed valuation", () => {
     const report = assessment(0, { candidates: [item.data, changedPrice.data, changedDate.data], references: [item.ref, changedPrice.ref, changedDate.ref] });
     expect(report.candidates.every((candidate) => !candidate.eligible)).toBe(true);
     expect(report.candidates.flatMap((candidate) => candidate.exclusionReasons)).toContain("Missing verified price evidence");
-    expect(report.valuations.asIs.amount).toBeNull();
+    // Owner 2026-12-19: never a report without comparables. Unproven listings
+    // stand in, marked Not verified, and the value is Low confidence.
+    expect(report.valuations.asIs).toMatchObject({ status: "limited_evidence" });
+    expect(report.valuations.asIs.method).toContain("3 of them not fully checked");
+    expect(report.comparables.every((candidate) => candidate.selected && !candidate.eligible)).toBe(true);
+    expect(report.limitations.map((item) => item.code)).toContain("UNCHECKED_COMPARABLES");
   });
 
   it("requires dates, mileage and geographic subject inputs", () => {
@@ -205,7 +210,10 @@ describe("evidence-backed valuation", () => {
     const report = assessment(0, { candidates: items.map((item) => item.data), references: items.map((item) => item.ref) });
     expect(report.valuations.asIs.amount).toBe(12000);
     expect(report.limitations.map((item) => item.code)).toContain("EXPANDED_EVIDENCE_DATES");
-    expect(assessment(0, { inputs: { ...subject, effectiveDate: "2027-09-08" }, candidates: items.map((item) => item.data), references: items.map((item) => item.ref) }).valuations.asIs.amount).toBeNull();
+    // More than a year old: not fully checked, so it stands in only as Not verified (owner 2026-12-19).
+    const stale = assessment(0, { inputs: { ...subject, effectiveDate: "2027-09-08" }, candidates: items.map((item) => item.data), references: items.map((item) => item.ref) });
+    expect(stale.candidates.every((candidate) => !candidate.eligible && candidate.exclusionReasons.includes("Evidence must be dated on/before valuation date and no older than one year"))).toBe(true);
+    expect(stale.valuations.asIs.status).toBe("limited_evidence");
   });
 
   it("deduplicates VINs, listing IDs, aliases and syndicated vehicle fingerprints", () => {

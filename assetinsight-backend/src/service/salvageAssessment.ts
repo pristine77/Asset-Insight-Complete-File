@@ -35,6 +35,8 @@ export interface SalvageAdjustment {
   amount: number | null;
   referenceIds: string[];
   appraiserReason: string | null;
+  /** Priced by the research, not the appraiser (owner 2026-12-19: "do auto adjustment"). */
+  estimate?: SalvageLineEstimate;
 }
 export interface SalvageComparableEvidence {
   id: string;
@@ -70,6 +72,17 @@ export interface SalvageComparableEvidence {
   eligible: boolean;
   selected: boolean;
   exclusionReasons: string[];
+  /**
+   * May count toward the value although not fully checked (owner 2026-12-19,
+   * EVERY REPORT HAS COMPARABLES in evaluateCandidate). Absent on older saves.
+   */
+  usable?: boolean;
+  /** The page showed no currency, so the price was taken as the report's (CAD). */
+  currencyAssumed?: boolean;
+  /** What the final research review said about this listing. */
+  reviewConcerns?: string[];
+  /** The research's own adjustments, kept while the appraiser's edit replaces them. */
+  softwareAdjustments?: SalvageAdjustment[];
   adjustedPrice: number | null;
   ageDays: number | null;
 }
@@ -145,6 +158,12 @@ export interface SalvageAssessmentInputs {
   suppliedComparables: SalvageComparableEvidence[];
   suppliedReferences: SalvageReference[];
   overrides: { preLoss: SalvageCostInput | null; asIs: SalvageCostInput | null };
+  /**
+   * The appraiser's own adjustments for a comparable the research found, by its
+   * id (owner 2026-12-19: "Can the adjusted be editable?"). They replace that
+   * listing's software adjustments; deleting the entry restores them.
+   */
+  comparableAdjustments?: Record<string, SalvageAdjustment[]>;
 }
 /*
   A Salvage report always comes out full (owner, 2026-12-12: "when stuff like
@@ -404,11 +423,23 @@ function normalizeCandidate(value: unknown, aliases = new Map<string, string>())
     price: positive(raw.price), currency: /^[A-Z]{3}$/.test(String(raw.currency).toUpperCase()) ? String(raw.currency).toUpperCase() : null,
     priceBasis: basis, verification: raw.verification === "verified" || raw.verification === "appraiser_supplied" ? raw.verification : "unverified",
     evidence, referenceIds: [...new Set([...refIds(raw.referenceIds), ...Object.values(evidence).map((item) => item.referenceId)])],
-    adjustments: list(raw.adjustments, 20).map((value) => { const adj = object(value); return { description: string(adj.description) || "Unspecified adjustment", amount: number(adj.amount), referenceIds: refIds(adj.referenceIds), appraiserReason: string(adj.appraiserReason, 6000) }; }),
+    adjustments: list(raw.adjustments, 20).map((value) => salvageAdjustment(value, refIds)),
     fx: rate !== null && rate > 0 && fxDate && fxRef ? { cadPerUnit: rate, date: fxDate, referenceId: aliases.get(fxRef) || fxRef } : null,
     appraiserReason: string(raw.appraiserReason, 6000), photoIds: strings(raw.photoIds, SALVAGE_MAX_PHOTOS).filter(validPhotoId),
     eligible: false, selected: false, exclusionReasons: [], adjustedPrice: null, ageDays: null,
+    ...(strings(raw.reviewConcerns, 10).length ? { reviewConcerns: strings(raw.reviewConcerns, 10).map((item) => item.slice(0, 400)) } : {}),
+    ...(Array.isArray(raw.softwareAdjustments) ? { softwareAdjustments: list(raw.softwareAdjustments, 20).map((value) => salvageAdjustment(value, refIds)) } : {}),
   };
+}
+function salvageAdjustment(value: unknown, refIds: (input: unknown) => string[] = strings): SalvageAdjustment {
+  const adj = object(value);
+  return { description: string(adj.description) || "Unspecified adjustment", amount: number(adj.amount), referenceIds: refIds(adj.referenceIds),
+    appraiserReason: string(adj.appraiserReason, 6000), ...estimate(adj) };
+}
+/** The appraiser's adjustments for found comparables, keyed by comparable id. */
+function comparableAdjustments(value: unknown): Record<string, SalvageAdjustment[]> {
+  return Object.fromEntries(Object.entries(object(value)).filter(([id, rows]) => /^[A-Za-z][\w-]{0,79}$/.test(id) && Array.isArray(rows)).slice(0, 20)
+    .map(([id, rows]) => [id, list(rows, 20).map((row) => salvageAdjustment(row))]));
 }
 
 /** The stored usage unit, also from the spellings listings and providers use for hours. */
@@ -446,6 +477,7 @@ export function normalizeSalvageAssessmentInputs(value: unknown): SalvageAssessm
     suppliedComparables: list(input.suppliedComparables, 20).map((item) => normalizeCandidate({ ...object(item), verification: "appraiser_supplied" }, supplied.aliases)),
     suppliedReferences: supplied.references,
     overrides: { preLoss: cost(overrides.preLoss), asIs: cost(overrides.asIs) },
+    ...(Object.keys(comparableAdjustments(input.comparableAdjustments)).length ? { comparableAdjustments: comparableAdjustments(input.comparableAdjustments) } : {}),
   };
 }
 
@@ -473,6 +505,18 @@ export function validateSalvageAssessmentInputs(value: unknown): { valid: boolea
   }
   for (const [key, value] of Object.entries(object(raw.sellerCosts))) numeric(object(value).amount, `sellerCosts.${key}.amount`);
   for (const [key, value] of Object.entries(object(raw.overrides))) numeric(object(value).amount, `overrides.${key}.amount`);
+  // The appraiser's adjustments for found comparables: amounts may be negative.
+  if (present(raw.comparableAdjustments)) {
+    if (typeof raw.comparableAdjustments !== "object" || Array.isArray(raw.comparableAdjustments)) errors.push("comparableAdjustments must be an object");
+    else for (const [id, rows] of Object.entries(object(raw.comparableAdjustments)).slice(0, 20)) {
+      if (!Array.isArray(rows)) { errors.push(`comparableAdjustments.${id} must be an array`); continue; }
+      if (rows.length > 20) errors.push(`comparableAdjustments.${id} exceeds 20 entries`);
+      rows.slice(0, 20).forEach((row, index) => {
+        const amount = object(row).amount;
+        if (present(amount) && number(amount) === null) errors.push(`comparableAdjustments.${id}[${index}].amount must be a finite number or null`);
+      });
+    }
+  }
   return { valid: errors.length === 0, errors };
 }
 
@@ -594,8 +638,17 @@ function calculateRepairs(inputs: SalvageAssessmentInputs, refs: Map<string, Sal
 function calculateValue(candidates: SalvageComparableEvidence[], basket: SalvageBasket, override: SalvageCostInput | null, refs: Map<string, SalvageReference>, estimate: SalvageEstimatedValue | null = null): SalvageValueConclusion {
   const eligible = candidates.filter((item) => item.basket === basket && item.eligible);
   const sold = eligible.filter((item) => item.priceBasis === "sold"), asking = eligible.filter((item) => item.priceBasis === "asking");
-  const selection = (sold.length >= 3 ? sold : asking.length >= 3 ? asking : sold.length >= asking.length ? sold : asking).slice(0, 6);
+  // EVERY REPORT HAS COMPARABLES (evaluateCandidate): with fewer than three
+  // fully checked listings, usable ones that are not fully checked make up
+  // three, those with the fewest open points first.
+  const backup = candidates.filter((item) => item.basket === basket && !item.eligible && item.usable && item.adjustedPrice !== null)
+    .sort((left, right) => left.exclusionReasons.length - right.exclusionReasons.length);
+  const toThree = (checked: SalvageComparableEvidence[], basis: SalvagePriceBasis) =>
+    [...checked, ...backup.filter((item) => item.priceBasis === basis).slice(0, Math.max(0, 3 - checked.length))];
+  const soldPool = toThree(sold, "sold"), askingPool = toThree(asking, "asking");
+  const selection = (sold.length >= 3 ? sold : asking.length >= 3 ? asking : soldPool.length >= askingPool.length ? soldPool : askingPool).slice(0, 6);
   for (const item of selection) item.selected = true;
+  const unchecked = selection.filter((item) => !item.eligible).length;
   const base: SalvageValueConclusion = { amount: null, low: null, high: null, currency: "CAD", priceBasis: selection[0]?.priceBasis === "sold" ? "sold" : selection[0]?.priceBasis === "asking" ? "asking" : null,
     status: "insufficient_evidence", comparableIds: selection.map((item) => item.id), method: "At least three eligible distinct vehicles of the same price basis are required. Observed range is not a statistical confidence interval.", referenceIds: [...new Set(selection.flatMap((item) => item.referenceIds))] };
   if (override && override.amount !== null && amountSupported(override.referenceIds, override.appraiserReason, refs, override.amount, override.description)) {
@@ -607,6 +660,8 @@ function calculateValue(candidates: SalvageComparableEvidence[], basket: Salvage
   }
   const prices = selection.map((item) => item.adjustedPrice as number).sort((a, b) => a - b);
   const middle = Math.floor(prices.length / 2), median = prices.length % 2 ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2;
+  if (unchecked) return { ...base, amount: round(median), low: prices[0], high: prices[prices.length - 1], status: "limited_evidence",
+    method: `Low confidence: ${base.priceBasis === "asking" ? "asking-price" : "sold-price"} median of ${prices.length} comparable${prices.length === 1 ? "" : "s"}, ${unchecked} of them not fully checked (marked Not verified). Range is the observed minimum–maximum, not a confidence interval.` };
   if (selection.length < 3) return { ...base, amount: round(median), low: prices[0], high: prices[prices.length - 1], status: "limited_evidence",
     method: `Low confidence: ${base.priceBasis === "asking" ? "asking-price" : "sold-price"} median of ${prices.length} eligible comparable${prices.length === 1 ? "" : "s"}; three or more support a firmer value. Range is the observed minimum–maximum, not a confidence interval.` };
   return { ...base, amount: round(median), low: prices[0], high: prices[prices.length - 1],
@@ -654,28 +709,60 @@ function mileageGap(candidate: SalvageComparableEvidence, input: SalvageAssessme
   // Conservative product selection policy, NOT a Canadian appraisal standard.
   return Math.abs(subjectKm - candidateKm) > Math.max(50000, subjectKm * 0.3);
 }
+/** A listing stated to be outside Canada: a "$" there may not be Canadian dollars. */
+function foreignListing(candidate: { country: string | null }): boolean {
+  return Boolean(candidate.country && !["CA", "CAN", "CANADA"].includes(candidate.country.toUpperCase()));
+}
+/*
+  ── EVERY REPORT HAS COMPARABLES (owner 2026-12-19) ──
+  "I don't ever want a report with no comparables"; "allow such comparables
+  and do auto adjustment. Like AWD adjusted to FWD"; and a price shown with
+  only "$" takes the report's currency, as an Asset report takes the currency
+  of the user's location (a Salvage report is always CAD).
+
+  Every reason a listing is not a fully checked comparable still lands in
+  exclusionReasons, and `eligible` still means fully checked. A reason that
+  only says the listing could not be fully checked, or that it differs from
+  the subject in a way nobody priced, leaves it `usable`: it counts behind the
+  fully checked listings when there are fewer than three of them, is marked
+  Not verified in the report, and the value is Low confidence. Only a listing
+  that cannot stand for this vehicle at all (no price, a bid or reserve,
+  another make or model, damaged in the undamaged group, an unconvertible
+  foreign price...) is not usable.
+
+  Differences are priced by the research (software adjustments, marked
+  estimate: "software") or by the appraiser, who can edit them
+  (inputs.comparableAdjustments). An adjustment with an amount is applied;
+  one without a supporting reason is noted, not dropped.
+*/
 function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageAssessmentInputs, refs: Map<string, SalvageReference>): SalvageComparableEvidence {
   const exclusions: string[] = [];
+  let usable = true;
+  const block = (reason: string) => { exclusions.push(reason); usable = false; };
   const manual = candidate.verification === "appraiser_supplied" && Boolean(candidate.appraiserReason && candidate.appraiserReason.length >= 10)
     && candidate.referenceIds.some((id) => refs.get(id)?.kind === "appraiser" || refs.get(id)?.kind === "photo");
   if (!manual && candidate.verification !== "verified") exclusions.push("Unverified source content");
-  if (!candidate.referenceIds.every((id) => refs.has(id))) exclusions.push("Unresolved evidence reference");
-  if (!candidate.url && !manual) exclusions.push("Missing or unsafe source URL");
+  if (!candidate.referenceIds.every((id) => refs.has(id))) block("Unresolved evidence reference");
+  if (!candidate.url && !manual) block("Missing or unsafe source URL");
   if (candidate.url && !manual && !candidate.referenceIds.some((id) => refs.get(id)?.url === candidate.url)) exclusions.push("Source URL is not linked to saved evidence");
-  if (candidate.price === null || candidate.price <= 0) exclusions.push("Missing supported positive price");
-  if (candidate.priceBasis !== "sold" && candidate.priceBasis !== "asking") exclusions.push("Reserve, current bid or unknown price basis is not a realized/asking value");
+  if (candidate.price === null || candidate.price <= 0) block("Missing supported positive price");
+  if (candidate.priceBasis !== "sold" && candidate.priceBasis !== "asking") block("Reserve, current bid or unknown price basis is not a realized/asking value");
   // A comparable's usage only matters when the subject's is known: unknown
   // subject usage is a limitation, not a reason to reject every comparable.
   const subjectUsage = input.odometer !== null && input.odometerUnit !== null;
   if (candidate.year === null || !candidate.make || !candidate.model || !candidate.condition || (subjectUsage && (candidate.odometer === null || !candidate.odometerUnit))) {
-    exclusions.push(input.odometerUnit === "hr" ? "Missing critical specification, hours or condition" : "Missing critical vehicle specification, mileage or condition");
+    const reason = input.odometerUnit === "hr" ? "Missing critical specification, hours or condition" : "Missing critical vehicle specification, mileage or condition";
+    if (!candidate.make || !candidate.model) block(reason); else exclusions.push(reason);
   }
   if (!candidate.country || !candidate.location) exclusions.push("Missing market location");
   // An unknown subject year lowers the confidence instead of excluding every
   // comparable (owner, 2026-12-12): make and model still have to match.
-  if (!input.make || !input.model || !input.province || !input.market || !input.effectiveDate) exclusions.push("Subject identity, Canadian market or valuation date incomplete");
-  if (input.make && candidate.make && normalizedText(input.make) !== normalizedText(candidate.make)) exclusions.push("Different make requires professional selection outside automatic valuation");
-  if (input.model && candidate.model && normalizedText(input.model) !== normalizedText(candidate.model)) exclusions.push("Different model requires professional selection outside automatic valuation");
+  if (!input.make || !input.model || !input.province || !input.market || !input.effectiveDate) {
+    const reason = "Subject identity, Canadian market or valuation date incomplete";
+    if (!input.make || !input.model) block(reason); else exclusions.push(reason);
+  }
+  if (input.make && candidate.make && normalizedText(input.make) !== normalizedText(candidate.make)) block("Different make requires professional selection outside automatic valuation");
+  if (input.model && candidate.model && normalizedText(input.model) !== normalizedText(candidate.model)) block("Different model requires professional selection outside automatic valuation");
   // Owner 2026-12-11: "if asset is 2022, comparable should look for 2022 to
   // 2018 ... add newer model too": up to four model years older or newer,
   // unless a supported adjustment or the appraiser's rationale covers more.
@@ -687,11 +774,11 @@ function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageA
   const condition = conditionSignals(candidate.condition), subjectCondition = conditionSignals(`${input.condition || ""}; ${input.damageDescription || ""}; ${input.lossType || ""}`);
   const candidateBrand = statedBrand(candidate.brand), subjectBrand = statedBrand(input.documentedBrand);
   if (!reasoned(candidate.appraiserReason)) {
-    if (candidate.basket === "pre_loss" && (condition.damaged || candidateBrand === "salvage" || candidateBrand === "irreparable")) exclusions.push("Pre-loss basket contains explicit unrepaired damage or a salvage/irreparable listing brand; appraiser rationale is required");
-    if (candidate.basket === "as_is" && subjectCondition.damaged && condition.undamaged && !condition.damaged) exclusions.push("Undamaged comparable conflicts with the damaged as-is subject; appraiser rationale is required");
+    if (candidate.basket === "pre_loss" && (condition.damaged || candidateBrand === "salvage" || candidateBrand === "irreparable")) block("Pre-loss basket contains explicit unrepaired damage or a salvage/irreparable listing brand; appraiser rationale is required");
+    if (candidate.basket === "as_is" && subjectCondition.damaged && condition.undamaged && !condition.damaged) block("Undamaged comparable conflicts with the damaged as-is subject; appraiser rationale is required");
     // A post-loss salvage brand does not establish the subject's pre-loss brand.
     // Compare as-is brands, or known normal/rebuilt pre-loss context, only.
-    if (candidateBrand && subjectBrand && candidateBrand !== subjectBrand && (candidate.basket === "as_is" || ["normal", "rebuilt"].includes(subjectBrand))) exclusions.push("Stated comparable brand conflicts with the supplied subject brand; appraiser rationale is required, without certifying either brand");
+    if (candidateBrand && subjectBrand && candidateBrand !== subjectBrand && (candidate.basket === "as_is" || ["normal", "rebuilt"].includes(subjectBrand))) block("Stated comparable brand conflicts with the supplied subject brand; appraiser rationale is required, without certifying either brand");
     const supportedMileageAdjustment = candidate.adjustments.some((adjustment) => /\b(?:mileage|odometer|kilometres?|kilometers?|kilométrage|kilometrage)\b/.test(normalizedText(adjustment.description))
       && amountSupported(adjustment.referenceIds, adjustment.appraiserReason, refs, adjustment.amount, adjustment.description, true));
     if (mileageGap(candidate, input) && !supportedMileageAdjustment) exclusions.push("Mileage difference exceeds conservative automatic-selection policy (greater of 50,000 km or 30% of subject mileage); a supported mileage adjustment or appraiser rationale is required");
@@ -700,10 +787,18 @@ function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageA
       && amountSupported(adjustment.referenceIds, adjustment.appraiserReason, refs, adjustment.amount, adjustment.description, true));
     if (hoursGap(candidate, input) && !supportedHoursAdjustment) exclusions.push("Hours difference exceeds conservative automatic-selection policy (greater of 2,000 hours or 30% of subject hours); a supported hours adjustment or appraiser rationale is required");
   }
+  // A price shown with only "$" is in the report's currency unless the listing
+  // says it is outside Canada (owner 2026-12-19). Recomputed on every rebuild.
+  const reportCurrency = input.currency || "CAD";
+  const currencyStated = manual ? Boolean(candidate.currency) : hasEvidence(candidate, "currency", refs);
+  candidate.currencyAssumed = !currencyStated && !foreignListing(candidate) && (!candidate.currency || candidate.currency === reportCurrency);
+  if (candidate.currencyAssumed) candidate.currency = reportCurrency;
   if (!manual) for (const field of ["price", "priceBasis", "currency", "year", "make", "model", "condition", "eventDate", ...(subjectUsage ? ["odometer"] : []), "location"]) {
+    if (field === "currency" && candidate.currencyAssumed) continue;
     if (!hasEvidence(candidate, field, refs)) exclusions.push(`Missing verified ${field} evidence`);
   }
   if (!manual && candidate.brand && !hasEvidence(candidate, "brand", refs)) exclusions.push("Missing verified brand evidence");
+  for (const concern of candidate.reviewConcerns || []) exclusions.push(`The final research review raised a concern: ${concern}`);
   if (candidate.eventDate && input.effectiveDate) candidate.ageDays = Math.round((new Date(input.effectiveDate).getTime() - new Date(candidate.eventDate).getTime()) / 86400000);
   if (candidate.ageDays === null || candidate.ageDays < 0 || candidate.ageDays > 365) exclusions.push("Evidence must be dated on/before valuation date and no older than one year");
   let converted = candidate.price;
@@ -717,20 +812,22 @@ function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageA
     } catch { /* Unstructured or unverified conversion evidence is not a rate. */ }
     const fxAge = candidate.fx && input.effectiveDate ? (new Date(input.effectiveDate).getTime() - new Date(candidate.fx.date).getTime()) / 86400000 : null;
     if (!candidate.currency || !candidate.fx || !observationMatches || !fxUrl || !(fxUrl.hostname === "bankofcanada.ca" || fxUrl.hostname.endsWith(".bankofcanada.ca")) || fxAge === null || fxAge < 0 || fxAge > 7) {
-      exclusions.push("Missing dated Bank of Canada conversion evidence"); converted = null;
+      block("Missing dated Bank of Canada conversion evidence"); converted = null;
     } else if (converted !== null) converted = round(converted * candidate.fx.cadPerUnit);
   }
   let adjustmentTotal = 0;
   for (const adjustment of candidate.adjustments) {
-    if (adjustment.amount === null || !amountSupported(adjustment.referenceIds, adjustment.appraiserReason, refs, adjustment.amount, adjustment.description, true)) exclusions.push("Unsupported adjustment");
-    else adjustmentTotal += adjustment.amount;
+    if (adjustment.amount === null) { exclusions.push("Adjustment without an amount"); continue; }
+    if (!amountSupported(adjustment.referenceIds, adjustment.appraiserReason, refs, adjustment.amount, adjustment.description, true)) exclusions.push("Unsupported adjustment");
+    adjustmentTotal += adjustment.amount;
   }
   if (converted !== null) {
     candidate.adjustedPrice = round(converted + adjustmentTotal);
-    if (candidate.adjustedPrice <= 0) exclusions.push("Adjusted price must be positive");
+    if (candidate.adjustedPrice <= 0) block("Adjusted price must be positive");
   }
   candidate.exclusionReasons = [...new Set(exclusions)];
   candidate.eligible = candidate.exclusionReasons.length === 0 && candidate.adjustedPrice !== null;
+  candidate.usable = usable && candidate.adjustedPrice !== null;
   return candidate;
 }
 
@@ -746,7 +843,7 @@ function duplicateKeys(item: SalvageComparableEvidence): string[] {
 }
 function candidateScore(item: SalvageComparableEvidence, input: SalvageAssessmentInputs): number {
   return (item.eligible ? 10000 : 0) + (item.priceBasis === "sold" ? 1000 : 0) + (item.province && item.province === input.province ? 300 : 0)
-    + (["CA", "CANADA"].includes(item.country || "") ? 100 : 0) + (item.ageDays !== null && item.ageDays <= 90 ? 50 : 0)
+    + (item.usable ? 2000 : 0) + (["CA", "CANADA"].includes(item.country || "") ? 100 : 0) + (item.ageDays !== null && item.ageDays <= 90 ? 50 : 0)
     - (item.ageDays || 0) / 1000 - (item.year && input.year ? Math.abs(item.year - input.year) : 20);
 }
 
@@ -773,13 +870,24 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   const invalidRefIds = new Set(invalidPhotoReferences.map((reference) => reference.id));
   const references = normalizedReferences.references.filter((reference) => !invalidRefIds.has(reference.id));
   const refs = new Map(references.map((ref) => [ref.id, ref]));
-  const candidates = [...inputs.suppliedComparables, ...(options.candidates || [])].slice(0, 20)
-    .map((candidate) => evaluateCandidate(normalizeCandidate(candidate, aliases), inputs, refs));
+  const edits = inputs.comparableAdjustments || {};
+  const candidates = [...inputs.suppliedComparables, ...(options.candidates || [])].slice(0, 20).map((candidate) => {
+    const normalized = normalizeCandidate(candidate, aliases);
+    // The appraiser's edit replaces a found listing's software adjustments,
+    // which are kept so that removing the edit restores them.
+    if (normalized.verification !== "appraiser_supplied") {
+      const original = normalized.softwareAdjustments || normalized.adjustments, edited = edits[normalized.id];
+      if (edited) { normalized.softwareAdjustments = structuredClone(original); normalized.adjustments = structuredClone(edited); }
+      else if (normalized.softwareAdjustments) { normalized.adjustments = normalized.softwareAdjustments; delete normalized.softwareAdjustments; }
+    }
+    return evaluateCandidate(normalized, inputs, refs);
+  });
   let invalidCandidatePhotos = false;
   for (const candidate of candidates) if (candidate.photoIds.some((id) => !availablePhotos.has(id))) {
     invalidCandidatePhotos = true;
     candidate.photoIds = candidate.photoIds.filter((id) => availablePhotos.has(id));
     candidate.eligible = false;
+    candidate.usable = false;
     candidate.exclusionReasons.push("Referenced photo is not present in this report");
   }
   candidates.sort((left, right) => candidateScore(right, inputs) - candidateScore(left, inputs) || left.id.localeCompare(right.id));
@@ -798,7 +906,7 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   });
   candidates.forEach((item, index) => {
     const first = find(index);
-    if (first !== index) { item.eligible = false; item.exclusionReasons.push(`Duplicate vehicle/listing: ${candidates[first].id}`); }
+    if (first !== index) { item.eligible = false; item.usable = false; item.exclusionReasons.push(`Duplicate vehicle/listing: ${candidates[first].id}`); }
   });
   // Distinct row IDs are required even for rejected duplicate candidates.
   const rowIds = new Set<string>();
@@ -851,8 +959,12 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   if (net === null) add("NET_RECOVERY_INCOMPLETE", "Gross recovery or documented seller-side fees, transport, storage and disposal costs are incomplete; no definitive net recovery is available.");
   if (comparables.some((item) => item.ageDays !== null && item.ageDays > 90)) add("EXPANDED_EVIDENCE_DATES", "Selected evidence includes listings older than 90 days; no automatic time adjustment was invented.");
   if (comparables.some((item) => item.province !== inputs.province)) add("EXPANDED_GEOGRAPHY", "Selected evidence includes markets outside the subject province; geographic differences require professional review.");
-  if (comparables.some((item) => !["CA", "CANADA"].includes(item.country || ""))) add("FOREIGN_MARKET_EVIDENCE", "Foreign-market evidence is included with any documented CAD conversion; currency conversion does not establish Canadian-market comparability.");
+  if (comparables.some(foreignListing)) add("FOREIGN_MARKET_EVIDENCE", "Foreign-market evidence is included with any documented CAD conversion; currency conversion does not establish Canadian-market comparability.");
   if (comparables.some((item) => item.fx && item.fx.date !== inputs.effectiveDate)) add("PRIOR_DATE_FX_OBSERVATION", "A Bank of Canada daily rate from before the valuation date was used because no exact-date observation was available. Each comparable records the actual rate date (within seven days).");
+  // EVERY REPORT HAS COMPARABLES (owner 2026-12-19): say plainly what stands in for full checks.
+  if (comparables.some((item) => !item.eligible)) add("UNCHECKED_COMPARABLES", "Some comparables did not pass every check: their listing page could not be fully checked, or they differ from this vehicle in a way that was not priced. They are marked Not verified and the value is Low confidence.", "warning", false);
+  if (comparables.some((item) => item.currencyAssumed)) add("ASSUMED_LISTING_CURRENCY", "Some listing pages showed only a dollar sign; those prices were taken as Canadian dollars, the currency of this report.", "warning", false);
+  if (comparables.some((item) => item.adjustments.some((adjustment) => adjustment.estimate === "software"))) add("SOFTWARE_ADJUSTMENTS", "Differences between the comparables and this vehicle, such as drive type, trim or kilometres, were priced by the software; confirm or edit each adjustment.", "warning", false);
   if (comparables.some((item) => item.verification === "appraiser_supplied")) add("APPRAISER_SUPPLIED_EVIDENCE", "Selected evidence includes appraiser-supplied records; the appraiser's attribution is not independent web verification.");
   if (candidates.some((item) => hoursGap(item, inputs))) add("HOURS_SELECTION_POLICY", "Automatic selection flags an hours difference greater than the larger of 2,000 hours or 30% of subject hours. This conservative product policy is not a Canadian appraisal standard; inclusion requires a supported hours adjustment or recorded appraiser rationale.");
   if (candidates.some((item) => mileageGap(item, inputs))) add("MILEAGE_SELECTION_POLICY", "Automatic selection flags a mileage difference greater than the larger of 50,000 km or 30% of subject mileage (miles converted to kilometres). This conservative product policy is not a Canadian appraisal standard; inclusion requires a supported mileage adjustment or recorded appraiser rationale.");

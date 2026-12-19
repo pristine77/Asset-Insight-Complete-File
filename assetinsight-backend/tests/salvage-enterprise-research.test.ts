@@ -211,13 +211,15 @@ describe("Enterprise Salvage orchestration", () => {
     await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...subject, vin: "2CNALDEC1B6123456" },
       appraiser_email: "private@example.com", client_address: "123 Secret Road", claim_number: "SECRET-CLAIM" }, imageUrls: [], onCheckpoint: vi.fn() });
     const searches = mocks.create.mock.calls.filter(([params]) => params.tools?.length);
-    // Two market searches plus the estimate of the figures still blank (2026-12-12).
-    expect(searches.map(([params]) => params.text.format.name)).toEqual(["salvage_market_candidates", "salvage_market_candidates", "salvage_software_estimates"]);
+    // Two market searches, each widened once because the fixture finds no
+    // usable listing (owner 2026-12-19), plus the estimate of the figures still blank (2026-12-12).
+    expect(searches.map(([params]) => params.text.format.name)).toEqual(["salvage_market_candidates", "salvage_market_candidates", "salvage_market_candidates", "salvage_market_candidates", "salvage_software_estimates"]);
     const payload = JSON.stringify(searches);
     for (const privateValue of ["private@example.com", "123 Secret Road", "SECRET-CLAIM", "2CNALDEC1B6123456"]) expect(payload).not.toContain(privateValue);
     const markets = searches.filter(([params]) => params.text.format.name === "salvage_market_candidates");
     expect(markets.every(([params]) => params.max_tool_calls === 4 && params.text.format.strict && params.tool_choice === "required")).toBe(true);
-    expect(searches[2]![0]).toMatchObject({ max_tool_calls: 3, tool_choice: "auto", text: { format: { strict: true } } });
+    expect(markets.map(([params]) => JSON.parse(params.input).task.includes("search wider"))).toEqual([false, true, false, true]);
+    expect(searches[4]![0]).toMatchObject({ max_tool_calls: 3, tool_choice: "auto", text: { format: { strict: true } } });
     expect(payload).toContain("Verify identity");
     // Only the public VIN decoder receives the VIN.
     expect(mocks.vin).toHaveBeenCalledWith("2CNALDEC1B6123456", expect.any(Number));
@@ -394,6 +396,21 @@ describe("Retrieved comparable evidence", () => {
     const value = { ...candidate, fieldEvidence: [{ field: "priceBasis", quote }] };
     expect((await verifySalvageCandidate(value, "as_is", [url], Date.now() + 10000)).candidate.priceBasis).toBe("unknown");
   });
+  // Owner 2026-12-19: "do auto adjustment. Like AWD adjusted to FWD".
+  it("carries the research's priced differences as software adjustments", async () => {
+    mocks.fetch.mockResolvedValue({ url, text: "2011 Chevrolet Equinox. Sold CAD 4,500.", accessedAt: "2026-09-08", contentHash: "fixturehash" });
+    const priced = { ...candidate, adjustments: [{ description: "Drive: AWD to FWD", amount: -1500.4, reason: "AWD adds about CA$1,500 on this model." },
+      { description: "", amount: 300, reason: "No description" }, { description: "Same colour", amount: 0, reason: "No difference" }] };
+    const { candidate: result } = await verifySalvageCandidate(priced, "as_is", [url], Date.now() + 10000);
+    expect(result.adjustments).toEqual([{ description: "Drive: AWD to FWD", amount: -1500, referenceIds: [],
+      appraiserReason: "Software adjustment: AWD adds about CA$1,500 on this model.", estimate: "software" }]);
+  });
+  it("keeps details the page does not quote, unverified, but never an unquoted price or date", async () => {
+    mocks.fetch.mockResolvedValue({ url, text: "Chevrolet Equinox for sale.", accessedAt: "2026-09-08", contentHash: "fixturehash" });
+    const { candidate: result } = await verifySalvageCandidate({ ...candidate, trim: "LT AWD", eventDate: "2026-09-01" }, "as_is", [url], Date.now() + 10000);
+    expect(result).toMatchObject({ trim: "LT AWD", year: 2011, price: null, priceBasis: "unknown", eventDate: null });
+    expect(result.evidence.trim).toBeUndefined();
+  });
   it("does not fetch an unattributed or private URL", async () => {
     expect((await verifySalvageCandidate(candidate, "as_is", [], Date.now() + 10000)).candidate.verification).toBe("unverified");
     expect((await verifySalvageCandidate({ ...candidate, url: "http://127.0.0.1/" }, "as_is", ["http://127.0.0.1/"], Date.now() + 10000)).candidate.url).toBeNull();
@@ -509,7 +526,8 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(assessment.vehicleDetails.fields.find((field: any) => field.key === "model")).toMatchObject({ value: "Avenger", status: "decoded" });
     expect(assessment.references.find((reference: any) => reference.id === "ref-vin-decode")).toMatchObject({ url: decoded.url, excerpt: expect.stringContaining("Model: Avenger") });
     const markets = mocks.create.mock.calls.filter(([params]) => params.text.format.name === "salvage_market_candidates");
-    expect(markets).toHaveLength(2);
+    // Each basket is searched, then widened once: the fixture finds no listing (owner 2026-12-19).
+    expect(markets).toHaveLength(4);
     expect(JSON.parse(markets[0]![0].input).subject).toMatchObject({ year: 2009, model: "Avenger" });
     expect(assessment.limitations.map((item: any) => item.code)).not.toContain("SUBJECT_IDENTITY_INCOMPLETE");
   });
@@ -540,7 +558,7 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     withEstimates();
     await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...snapshot.assessment_inputs, model: "Avenger" } }, imageUrls: ["a"], onCheckpoint: vi.fn() });
     const markets = mocks.create.mock.calls.filter(([params]) => params.text.format.name === "salvage_market_candidates");
-    expect(markets).toHaveLength(2);
+    expect(markets).toHaveLength(4);
     expect(JSON.parse(markets[0]![0].input).task).toContain("The subject's model year is unknown");
   });
 
@@ -668,7 +686,8 @@ describe("Salvage search safeguards", () => {
       insured_name: "Person (Test)", assessment_inputs: { ...subject, vin, repairItems: rows, labourItems: [{ description: "Fit hood Person (Test) ZC-001", hours: 1 }] } },
       imageUrls: ["a"], onCheckpoint: vi.fn() });
     const searches = mocks.create.mock.calls.filter(([params]) => params.tools?.length);
-    expect(searches).toHaveLength(4);
+    // Two market searches widened once each, repair evidence and the estimates.
+    expect(searches).toHaveLength(6);
     for (const value of [vin, "555-111-2222", "test@example.org", "ZC-001", "Person (Test)"]) expect(JSON.stringify(searches)).not.toContain(value);
     const lines = (result.assessment as any).inputs.repairItems;
     expect(lines[0]).toMatchObject({ description: rows[0].description, unitPrice: null });

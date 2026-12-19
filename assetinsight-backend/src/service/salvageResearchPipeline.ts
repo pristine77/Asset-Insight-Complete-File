@@ -48,7 +48,7 @@ function savedProviderNarratives(checkpoint: SalvageResearchCheckpoint): Set<str
   // code copied these strings into warnings; remove only the known provider prose.
   return new Set(checkpoint.calls.flatMap((call) => {
     const data = call.result || {};
-    if (["research-plan", "search-pre_loss", "search-as_is", "repair-evidence"].includes(call.stage)) return strings(data.limitations);
+    if (["research-plan", "search-pre_loss", "search-as_is", "search-pre_loss-wide", "search-as_is-wide", "repair-evidence"].includes(call.stage)) return strings(data.limitations);
     if (call.stage === "quality-review" && Array.isArray(data.issues)) return data.issues.map((issue) => cleanText(issue?.message, 1500)).filter(Boolean);
     return [];
   }));
@@ -81,7 +81,8 @@ const CANDIDATE_SCHEMA = object({ title: str, url: str, sourceName: nullableText
   condition: nullableText, brand: nullableText, location: nullableText, province: nullableText, country: nullableText,
   eventDate: nullableText, price: nullableNumber, currency: nullableText,
   priceBasis: enumType(["sold", "asking", "reserve", "current_bid", "unknown"]),
-  fieldEvidence: list(object({ field: enumType(EVIDENCE_FIELDS), quote: str }), 20) });
+  fieldEvidence: list(object({ field: enumType(EVIDENCE_FIELDS), quote: str }), 20),
+  adjustments: list(object({ description: str, amount: { type: "number" }, reason: str }), 6) });
 const SEARCH_SCHEMA = object({ candidates: list(CANDIDATE_SCHEMA, 10), expansionReasons: list(str, 8), limitations: list(str, 10) });
 const QUALITY_SCHEMA = object({ issues: list(object({ message: str, candidateIds: list(str, 20), photoIds: list(str, 50) }), 15), summary: str });
 const REPAIR_SCHEMA = object({ parts: list(object({ description: str, url: str, title: str, unitPrice: nullableNumber,
@@ -267,12 +268,39 @@ function fieldValueMatches(field: string, value: unknown, quote: string): boolea
   return typeof value === "string" && !!value && normalizedText(quote).includes(normalizedText(value));
 }
 
+/*
+  The page was read and does not show this: the price, its basis (a bid is not
+  a sale) and the date are cleared. Descriptive details the page does not
+  quote (year, trim, kilometres, location...) are kept unverified, so the
+  listing can still stand in, marked Not verified (owner 2026-12-19).
+*/
+const UNQUOTED_CLEARED = new Set(["price", "priceBasis", "eventDate"]);
+
+/** A listing that came from a page the search visited, with a price: it can count (owner 2026-12-19). */
+function countsAsListing(candidate: Json): boolean {
+  return Number(candidate.price) > 0 && Boolean(candidate.url)
+    && !(Array.isArray(candidate.exclusionReasons) && candidate.exclusionReasons.some((reason: unknown) => String(reason).includes("not attributable")));
+}
+
+/**
+ * The research's price for each difference from the subject (owner 2026-12-19:
+ * "do auto adjustment. Like AWD adjusted to FWD"). Marked as software
+ * adjustments; the appraiser can edit them in the preview.
+ */
+export function softwareAdjustments(value: unknown): Json[] {
+  return (Array.isArray(value) ? value : []).slice(0, 6).flatMap((item: any) => {
+    const description = cleanText(item?.description, 200), reason = cleanText(item?.reason, 600), amount = Number(item?.amount);
+    if (!description || !Number.isFinite(amount) || amount === 0) return [];
+    return [{ description, amount: Math.round(amount), referenceIds: [], appraiserReason: `Software adjustment: ${reason || description}`, estimate: "software" }];
+  });
+}
+
 /** URL attribution and evidence-text verification are separate, mandatory gates. */
 export async function verifySalvageCandidate(candidate: Json, basket: "pre_loss" | "as_is", consultedUrls: string[], deadlineAt: number): Promise<{ candidate: Json; reference?: Json }> {
   const url = safeSalvageEvidenceUrl(candidate.url);
   const consulted = new Set(consultedUrls.map(safeSalvageEvidenceUrl).filter(Boolean));
   const id = `comp-${hash([basket, url || candidate.url]).slice(0, 16)}`;
-  const base: Json = { ...candidate, id, basket, url, verification: "unverified", evidence: {}, referenceIds: [], adjustments: [], fx: null, photoIds: [], exclusionReasons: [] };
+  const base: Json = { ...candidate, id, basket, url, verification: "unverified", evidence: {}, referenceIds: [], adjustments: softwareAdjustments(candidate.adjustments), fx: null, photoIds: [], exclusionReasons: [] };
   delete base.fieldEvidence;
   if (!url || !consulted.has(url)) { base.exclusionReasons.push("The listing was not attributable to a safe consulted source."); return { candidate: base }; }
   try {
@@ -285,7 +313,9 @@ export async function verifySalvageCandidate(candidate: Json, basket: "pre_loss"
       const quote = cleanText(proposed?.quote, 1200);
       if (quote.length >= 3 && normalizedText(fetched.text).includes(normalizedText(quote)) && fieldValueMatches(field, candidate[field], quote)) {
         base.evidence[field] = { referenceId, quote }; validQuotes.push(quote);
-      } else { base[field] = field === "priceBasis" ? "unknown" : null; }
+      } else if (UNQUOTED_CLEARED.has(field)) {
+        base[field] = field === "priceBasis" ? "unknown" : null;
+      }
     }
     // Store only exact retrieved excerpts; this is never model-generated citation prose.
     const excerpts = [...new Set(validQuotes)];
@@ -598,30 +628,52 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
       : "The subject's model year is unknown: look for the same make and model in any recent model year and record each listing's year.";
     if (!inputs.make || !inputs.model) warnings.push("Make and model are needed for market matching; automated comparable searches were not run.");
     else for (const basket of ["pre_loss", "as_is"] as const) {
+      // EVERY REPORT HAS COMPARABLES (owner 2026-12-19): each difference is
+      // priced (software adjustments), and when the search finds no listing
+      // that can count, it searches once more, wider.
+      const searchTask = (wide: boolean) => `Find at most10 distinct public ${wide ? "" : "Canadian "}${basket === "pre_loss" ? "pre-loss/undamaged market" : "damaged as-is salvage"} comparable vehicle listings. ${wide ? "An earlier search found no usable listing, so search wider: the same make and model in any model year, anywhere in Canada; only if Canada has none, United States listings with their currency recorded as USD. Record why you widened." : "Start in the subject market/province; expand nationally only as needed and record expansion reasons."} Prefer events within90 days of the effective date; never use evidence more than365 days old or later than the effective date. Do not treat retrieval date as listing/sale date. A current bid, reserve, if-bid, unsold listing or scheduled auction is not a sold price. Sold means the sale was explicitly completed/awarded. Record actual source text quotations per field, including numericprice, explicitcurrency, pricebasis, date, identity, condition and location. Quote fields must contain only short verbatim source text: no Markdown, citation syntax, quotation wrappers, appended URLs or commentary; put the source URL only in the url field. Record currency only when the page states it (CAD, C$, USD...); leave it null when the page shows only a dollar sign. For equipment measured by an hour meter, record usage as odometer with odometerUnit "hr" and quote the hours text; use "km" or "mi" only for a distance odometer. ${wide ? "Any model year of the same make and model is acceptable; record each listing's year." : yearRule} Unknown fields are null. For each listing, list every material difference from the subject as an adjustment (drive type such as AWD versus FWD, trim, engine, model year, kilometres or hours, equipment): description names the difference and its direction (for example \"Drive: AWD to FWD\", \"Mileage: 40,000 km more\"), amount is a signed whole number of CAD that converts the listing's price to the subject's specification (negative when the listing is worth more), and reason is one sentence on how you priced it. Use an empty list when the listing matches the subject. Public pages only; no login, paywall bypass or paid source claims. Open the individual listing page; exclude search result summaries. Return every relevant listing you opened, even with some details unknown; return zero candidates only when you found none. Never expose or query a subject VIN or private contact/claim information.`;
+      const runSearch = async (wide: boolean) => {
+        const stage = `search-${basket}${wide ? "-wide" : ""}`;
+        const searched = await execution.json(stage, { instructions: BASE_INSTRUCTIONS,
+          input: JSON.stringify({ task: searchTask(wide), subject, basket, priorities: strings(planned.data.priorities, 8).map((item) => filter(item)) }),
+          tools: [{ type: "web_search", search_context_size: "medium", user_location: { type: "approximate", country: "CA" } }], tool_choice: "required",
+          include: ["web_search_call.action.sources"], max_tool_calls: 4,
+          reasoning, max_output_tokens: 24_000, text: format("salvage_market_candidates", SEARCH_SCHEMA) }, { search: true });
+        checkpoint.stages[stage] = searchResearchNotes(searched.data, searched.consultedUrls, searched.searchPerformed);
+        const rows = Array.isArray(searched.data.candidates) ? searched.data.candidates.slice(0, 10) : [];
+        const found: Json[] = [];
+        for (let index = 0; index < rows.length; index++) {
+          if (!rows[index] || typeof rows[index] !== "object") continue;
+          const key = `verified-${basket}-${wide ? "wide-" : ""}${index}`;
+          let verified = checkpoint.stages[key] as { candidate: Json; reference?: Json } | undefined;
+          if (!verified) {
+            execution.assertRemaining();
+            verified = await verifySalvageCandidate(rows[index], basket, searched.consultedUrls, Date.parse(checkpoint.deadlineAt));
+            checkpoint.stages[key] = verified;
+            await execution.save();
+          }
+          candidates.push(verified.candidate);
+          found.push(verified.candidate);
+          if (verified.reference) references.push(verified.reference);
+        }
+        return { searched, found };
+      };
       await progress(basket === "pre_loss" ? "Researching pre-loss comparables" : "Researching as-is salvage comparables", basket === "pre_loss" ? 61 : 72);
-      const searched = await execution.json(`search-${basket}`, { instructions: BASE_INSTRUCTIONS,
-        input: JSON.stringify({ task: `Find at most10 distinct public Canadian ${basket === "pre_loss" ? "pre-loss/undamaged market" : "damaged as-is salvage"} comparable vehicle listings. Start in the subject market/province; expand nationally only as needed and record expansion reasons. Prefer events within90 days of the effective date; never use evidence more than365 days old or later than the effective date. Do not treat retrieval date as listing/sale date. A current bid, reserve, if-bid, unsold listing or scheduled auction is not a sold price. Sold means the sale was explicitly completed/awarded. Record actual source text quotations per field, including numericprice, explicitcurrency, pricebasis, date, identity, condition and location. Quote fields must contain only short verbatim source text: no Markdown, citation syntax, quotation wrappers, appended URLs or commentary; put the source URL only in the url field. A dollar sign alone does not identify CAD vs USD. For equipment measured by an hour meter, record usage as odometer with odometerUnit "hr" and quote the hours text; use "km" or "mi" only for a distance odometer. ${yearRule} Unknown fields are null. Do not invent adjustments. Public pages only; no login, paywall bypass or paid source claims. Open the individual listing page; exclude search result summaries. Return zero candidates if insufficient evidence. Never expose or query a subject VIN or private contact/claim information.`, subject, basket, priorities: strings(planned.data.priorities, 8).map((item) => filter(item)) }),
-        tools: [{ type: "web_search", search_context_size: "medium", user_location: { type: "approximate", country: "CA" } }], tool_choice: "required",
-        include: ["web_search_call.action.sources"], max_tool_calls: 4,
-        reasoning, max_output_tokens: 24_000, text: format("salvage_market_candidates", SEARCH_SCHEMA) }, { search: true });
-      checkpoint.stages[`search-${basket}`] = searchResearchNotes(searched.data, searched.consultedUrls, searched.searchPerformed);
+      const { searched, found } = await runSearch(false);
       if (!searched.searchPerformed || !searched.consultedUrls.length) {
         stopped = true;
         warnings.push(`The ${basket === "pre_loss" ? "pre-loss" : "as-is salvage"} research phase did not return ${!searched.searchPerformed ? "a confirmed web-search action" : "consulted public source URLs"}. The assessment is partial; no evidence was invented.`);
       }
-      const rows = Array.isArray(searched.data.candidates) ? searched.data.candidates.slice(0, 10) : [];
-      for (let index = 0; index < rows.length; index++) {
-        if (!rows[index] || typeof rows[index] !== "object") continue;
-        const key = `verified-${basket}-${index}`;
-        let verified = checkpoint.stages[key] as { candidate: Json; reference?: Json } | undefined;
-        if (!verified) {
-          execution.assertRemaining();
-          verified = await verifySalvageCandidate(rows[index], basket, searched.consultedUrls, Date.parse(checkpoint.deadlineAt));
-          checkpoint.stages[key] = verified;
-          await execution.save();
+      // A listing can count when it came from a page the search visited and has a price.
+      if (!found.some(countsAsListing)) {
+        try {
+          await progress(basket === "pre_loss" ? "Widening the pre-loss comparable search" : "Widening the as-is salvage comparable search", basket === "pre_loss" ? 66 : 76);
+          const wider = await runSearch(true);
+          if (wider.found.some(countsAsListing)) warnings.push(`No usable ${basket === "pre_loss" ? "pre-loss" : "as-is salvage"} listing was found nearby, so the search was widened to any model year and all of Canada, then the United States.`);
+        } catch (error) {
+          if (!(error instanceof SalvageResearchLimitError)) throw error;
+          warnings.push(`The wider ${basket === "pre_loss" ? "pre-loss" : "as-is salvage"} comparable search could not run within the research limits.`);
         }
-        candidates.push(verified.candidate);
-        if (verified.reference) references.push(verified.reference);
       }
     }
     for (const currency of [...new Set(candidates.map((candidate) => candidate.currency).filter((currency) => currency && currency !== "CAD"))]) {
@@ -734,7 +786,10 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
     for (const issue of Array.isArray(checked.data.issues) ? checked.data.issues : []) if (issue && typeof issue === "object") {
       for (const id of strings((issue as Json).candidateIds, 20)) {
         const reviewed = preliminary.candidates.find((candidate) => candidate.id === id);
-        for (const candidate of candidates.filter((candidate) => reviewed && candidate.url === reviewed.url)) candidate.verification = "unverified";
+        const concern = cleanText((issue as Json).message, 400);
+        for (const candidate of candidates.filter((candidate) => reviewed && candidate.url === reviewed.url)) {
+          candidate.reviewConcerns = [...new Set([...(Array.isArray(candidate.reviewConcerns) ? candidate.reviewConcerns : []), concern || "Raised by the final review"])].slice(0, 10);
+        }
       }
     }
     await progress("Drafting comments and estimate notes", 92);
@@ -775,13 +830,19 @@ export async function runEnterpriseSalvageAssessment(options: EnterpriseSalvageA
   for (const basket of ["pre_loss", "as_is"] as const) if (checkpoint.stages[`search-${basket}`]) {
     const admitted = admission.candidates.filter((candidate) => candidate.basket === basket && candidate.eligible);
     const label = basket === "pre_loss" ? "Pre-loss" : "As-is salvage";
-    if (!admitted.length) warnings.push(`${label} research produced no comparable candidates eligible for automatic valuation after source, specification and price-basis checks. Unverified search notes do not establish sales or prices.`);
+    // Listings that did not pass every check still stand in (owner 2026-12-19).
+    const standIns = admission.comparables.filter((candidate) => candidate.basket === basket && !candidate.eligible).length;
+    if (!admitted.length && standIns) warnings.push(`No ${label.toLowerCase()} listing passed every check; the ${standIns === 1 ? "comparable shown is" : `${standIns} comparables shown are`} marked Not verified and the value is Low confidence.`);
+    else if (!admitted.length) warnings.push(`${label} research produced no comparable candidates eligible for automatic valuation after source, specification and price-basis checks. Unverified search notes do not establish sales or prices.`);
     else if (!["sold", "asking"].some((basis) => admitted.filter((candidate) => candidate.priceBasis === basis).length >= 3)) warnings.push(`${label} research produced fewer than three eligible distinct comparables of one price basis; the value rests on those and is marked Low confidence.`);
   }
   const research = { status: stopped ? "partial" : "complete", runId: checkpoint.runId, startedAt: checkpoint.startedAt,
     completedAt: new Date().toISOString(), deadlineAt: checkpoint.deadlineAt, model: salvageModel(), searchModel: salvageModel(true),
     plan: checkpoint.stages.plan || null, preLossSearch: checkpoint.stages["search-pre_loss"] || null,
-    asIsSearch: checkpoint.stages["search-as_is"] || null, repairSearch: checkpoint.stages.repairResearch || null, qualityReview: checkpoint.stages.qualityReview || null,
+    asIsSearch: checkpoint.stages["search-as_is"] || null,
+    ...(checkpoint.stages["search-pre_loss-wide"] ? { preLossWideSearch: checkpoint.stages["search-pre_loss-wide"] } : {}),
+    ...(checkpoint.stages["search-as_is-wide"] ? { asIsWideSearch: checkpoint.stages["search-as_is-wide"] } : {}),
+    repairSearch: checkpoint.stages.repairResearch || null, qualityReview: checkpoint.stages.qualityReview || null,
     provincialGuidance: checkpoint.stages.provinceReference ? { referenceId: (checkpoint.stages.provinceReference as Json).id,
       title: (checkpoint.stages.provinceReference as Json).title,
       note: "Provincial source is provided for qualified appraiser review. This assessment does not assign a legal vehicle brand or certify safety/roadworthiness." } : null,

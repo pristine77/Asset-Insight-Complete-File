@@ -70,6 +70,8 @@ export interface SalvageAdjustment {
   amount: number | null;
   referenceIds: string[];
   appraiserReason: string | null;
+  /** Priced by the research, not the appraiser (owner 2026-12-19: "do auto adjustment"). */
+  estimate?: SalvageLineEstimate;
 }
 export interface SalvageComparableEvidence {
   id: string;
@@ -105,6 +107,17 @@ export interface SalvageComparableEvidence {
   eligible: boolean;
   selected: boolean;
   exclusionReasons: string[];
+  /**
+   * May count toward the value although not fully checked (owner 2026-12-19,
+   * EVERY REPORT HAS COMPARABLES in evaluateCandidate). Absent on older saves.
+   */
+  usable?: boolean;
+  /** The page showed no currency, so the price was taken as the report's (CAD). */
+  currencyAssumed?: boolean;
+  /** What the final research review said about this listing. */
+  reviewConcerns?: string[];
+  /** The research's own adjustments, kept while the appraiser's edit replaces them. */
+  softwareAdjustments?: SalvageAdjustment[];
   adjustedPrice: number | null;
   ageDays: number | null;
 }
@@ -180,6 +193,12 @@ export interface SalvageAssessmentInputs {
   suppliedComparables: SalvageComparableEvidence[];
   suppliedReferences: SalvageReference[];
   overrides: { preLoss: SalvageCostInput | null; asIs: SalvageCostInput | null };
+  /**
+   * The appraiser's own adjustments for a comparable the research found, by its
+   * id (owner 2026-12-19: "Can the adjusted be editable?"). They replace that
+   * listing's software adjustments; deleting the entry restores them.
+   */
+  comparableAdjustments?: Record<string, SalvageAdjustment[]>;
 }
 /*
   A Salvage report always comes out full (owner, 2026-12-12: "when stuff like

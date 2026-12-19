@@ -41,6 +41,14 @@ const text = (value: Value) => value === null || value === undefined ? "" : Stri
 const nullable = (value: string): string | null => value === "" ? null : value;
 const id = () => `appraiser-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 const cost = (description: string): SalvageCostInput => ({ description, amount: null, referenceIds: [], appraiserReason: null });
+const appraiserAdjustment = (item: SalvageAdjustment): SalvageAdjustment =>
+  ({ description: item.description, amount: item.amount, referenceIds: item.referenceIds, appraiserReason: item.appraiserReason });
+/** A listing that did not pass every check can still be used, marked Not verified (owner 2026-12-19). */
+function foundStatus(candidate: SalvageComparableEvidence): string {
+  if (candidate.selected) return candidate.eligible ? "Used · fully checked" : "Used · Not verified";
+  if (candidate.eligible) return "Fully checked, not used";
+  return candidate.usable ? "Not verified, not used" : "Excluded";
+}
 function safeLink(value: unknown): string | null {
   if (typeof value !== "string" || !value) return null;
   try {
@@ -151,6 +159,11 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
   </div>;
   const subjectText = (key: "make" | "model" | "trim" | "powertrain" | "vin" | "market" | "lossType" | "condition" | "damageDescription" | "documentedBrand", label: string, multiline = false) => field(label, draft[key], (value) => update(key, value === null ? null : String(value)), { type: multiline ? "textarea" : undefined,
     mark: SUBJECT_RECOMMENDED.has(key) ? "recommended" : "optional" });
+  // Comparables the research found that can count toward the value (owner 2026-12-19).
+  const comparableEdits = draft.comparableAdjustments || {};
+  // Older saves have no `usable` until the next save recalculates them.
+  const found = assessment.candidates.filter((candidate) => candidate.verification !== "appraiser_supplied"
+    && (candidate.selected || candidate.eligible || candidate.usable === true));
   const changeComparable = (index: number, value: SalvageComparableEvidence) => update("suppliedComparables", draft.suppliedComparables.map((row, rowIndex) => rowIndex === index ? value : row));
   const addComparable = () => {
     const newComparable: SalvageComparableEvidence = { id: id(), basket: "as_is", title: "", url: null, sourceName: null, listingId: null, vin: null,
@@ -313,11 +326,42 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
       })}</div>
     </details></section>
 
+    {/* Owner 2026-12-19: "Can the adjusted be editable?" The software prices each
+        difference; the appraiser's edit replaces it until reset. */}
+    <section className={styles.section}><details><summary className="cursor-pointer font-semibold">Adjustments to comparables found by research ({found.length})</summary>
+      <p className={`${styles.muted} my-3`}>The software priced each difference between a comparable and this vehicle, such as drive type, trim or kilometres. Change an amount or reason, add or remove a line, then save to recalculate the adjusted price. A negative amount means the comparable is worth more than this vehicle.</p>
+      {!found.length ? <p className={styles.muted}>No comparable found by research can carry adjustments.</p> : null}
+      <div className={styles.rows}>{found.map((candidate, index) => {
+        const label = `Found comparable ${index + 1}`;
+        const edited = Object.prototype.hasOwnProperty.call(comparableEdits, candidate.id);
+        const rows = comparableEdits[candidate.id] ?? candidate.softwareAdjustments ?? candidate.adjustments ?? [];
+        const save = (next: SalvageAdjustment[]) => update("comparableAdjustments", { ...comparableEdits, [candidate.id]: next });
+        // An edited line is the appraiser's, no longer the software's.
+        const set = (position: number, patch: Partial<SalvageAdjustment>) => save(rows.map((item, at) => at === position ? { ...appraiserAdjustment(item), ...patch } : item));
+        return <details className={styles.row} key={candidate.id} open={index === 0}>
+          <summary className="cursor-pointer font-semibold">{label} — {candidate.title || "Untitled listing"} · {foundStatus(candidate)}</summary>
+          <p className={`${styles.muted} mt-2`}>Listed {candidate.price !== null && !candidate.currency ? `${candidate.price} (currency unknown)` : formatAssessmentMoney(candidate.price, "en", candidate.currency || "CAD")}{candidate.currencyAssumed ? " (the page showed only \"$\"; taken as CAD)" : ""} · adjusted {formatAssessmentMoney(candidate.adjustedPrice)}{edited ? " · your adjustments" : ""}</p>
+          {rows.map((adjustment, position) => {
+            const adjustLabel = `${label} adjustment ${position + 1}`, mark: SalvageBoxMark = adjustment.estimate === "software" ? "software" : "optional";
+            return <div key={position} className={`${styles.row} mt-2`}><div className={styles.fields}>
+              {field(`${adjustLabel} description`, adjustment.description, (value) => set(position, { description: text(value) }), { mark, placeholder: "For example: Drive: AWD to FWD" })}
+              {field(`${adjustLabel} amount (CAD)`, adjustment.amount, (value) => set(position, { amount: value as number | null }), { type: "number", allowNegative: true, mark })}
+              {rationale(`${adjustLabel} reason`, adjustment.appraiserReason, (value) => set(position, { appraiserReason: value }))}
+            </div>{remove(adjustLabel.toLowerCase(), () => save(rows.filter((_, at) => at !== position)))}</div>;
+          })}
+          <div className="flex flex-wrap gap-2 mt-2">
+            <button className="app-button" type="button" disabled={disabled || rows.length >= 20} onClick={() => save([...rows, { description: "", amount: null, referenceIds: [], appraiserReason: null }])}>Add adjustment for found comparable {index + 1}</button>
+            {edited ? <button className="app-button" type="button" disabled={disabled} onClick={() => update("comparableAdjustments", Object.fromEntries(Object.entries(comparableEdits).filter(([key]) => key !== candidate.id)))}>Reset found comparable {index + 1} to software adjustments</button> : null}
+          </div>
+        </details>;
+      })}</div>
+    </details></section>
+
     <section className={styles.section}><h2>Saved limitations and evidence</h2><p className={`${styles.muted} mb-3`}>Read-only results from the saved revision. They update after a successful save or an explicit research run.</p>
       <ul className="list-disc pl-5 space-y-2">{assessment.limitations.map((limitation) => <li key={limitation.code}><strong>{limitation.severity === "critical" ? "Review required: " : ""}</strong>{salvageSystemText(limitation.message)}{limitation.acknowledgementRequired ? <span className={styles.muted}> (Approval acknowledgement required)</span> : null}</li>)}</ul>
       <details className="mt-4"><summary className="cursor-pointer font-semibold">Investigated comparables ({assessment.candidates.length})</summary>
         <div className={`${styles.rows} mt-3`}>{assessment.candidates.map((candidate) => <details className={styles.row} key={candidate.id}>
-          <summary className="cursor-pointer">{candidate.title} · {candidate.selected ? "Selected" : candidate.eligible ? "Eligible, not selected" : "Excluded"}</summary>
+          <summary className="cursor-pointer">{candidate.title} · {foundStatus(candidate)}</summary>
           <dl className={`${styles.analysis} mt-3`}>
             <dt>Evidence ID / group</dt><dd>{candidate.id} · {candidate.basket.replaceAll("_", " ")}</dd>
             <dt>Source</dt><dd>{sourceLink(candidate.url, candidate.sourceName || candidate.url || "Appraiser-supplied record")}</dd>
@@ -328,7 +372,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
             <dt>Odometer / condition</dt><dd>{candidate.odometer === null ? "Unknown mileage or hours" : `${candidate.odometer} ${candidate.odometerUnit === "hr" ? "hours" : candidate.odometerUnit || "unit unknown"}`} · {candidate.condition || "Unknown condition"}</dd>
             <dt>Evidence references</dt><dd>{candidate.referenceIds.join(", ") || "None"}</dd>
             {candidate.fx ? <><dt>FX observation</dt><dd>1 {candidate.currency} = CAD {candidate.fx.cadPerUnit} · {candidate.fx.date} · {candidate.fx.referenceId}</dd></> : null}
-            {candidate.exclusionReasons.length ? <><dt>Why excluded</dt><dd>{candidate.exclusionReasons.join("; ")}</dd></> : null}
+            {candidate.exclusionReasons.length ? <><dt>{candidate.eligible || candidate.usable ? "Not fully checked because" : "Why excluded"}</dt><dd>{candidate.exclusionReasons.join("; ")}</dd></> : null}
           </dl>
           {Object.keys(candidate.evidence).length ? <details className="mt-2"><summary className="cursor-pointer">Quoted field evidence</summary><dl className={`${styles.analysis} mt-2`}>{Object.entries(candidate.evidence).map(([key, value]) => <div className="contents" key={key}><dt>{key}</dt><dd>“{value.quote}” — {value.referenceId}</dd></div>)}</dl></details> : null}
         </details>)}</div>

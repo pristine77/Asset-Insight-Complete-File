@@ -91,6 +91,19 @@ function validateAssessmentInputs(value: Record<string, any>) {
       for (const money of ["quantity", "unitPrice", "hours", "rate", "amount", "price", "odometer"]) validateMoney(row[money], `${field} ${money}`);
     }
   }
+  // The appraiser's adjustments for found comparables (owner 2026-12-19): a
+  // negative amount is allowed, as in a supplied comparable's adjustments.
+  if (value.comparableAdjustments !== undefined && value.comparableAdjustments !== null) {
+    const edits = value.comparableAdjustments;
+    if (typeof edits !== "object" || Array.isArray(edits) || Object.keys(edits).length > 20) throw new SalvageWorkflowError(400, "Invalid assessment comparableAdjustments.");
+    for (const rows of Object.values(edits) as unknown[]) {
+      if (!Array.isArray(rows) || rows.length > 20) throw new SalvageWorkflowError(400, "Invalid assessment comparableAdjustments; maximum 20 adjustments per comparable.");
+      for (const row of rows as any[]) {
+        if (!row || typeof row !== "object" || Array.isArray(row)) throw new SalvageWorkflowError(400, "Invalid assessment comparableAdjustments entry.");
+        if (row.amount !== undefined && row.amount !== null && row.amount !== "" && salvageNumber(row.amount) === undefined) throw new SalvageWorkflowError(400, "Invalid comparable adjustment amount.");
+      }
+    }
+  }
   for (const field of ["sellerCosts", "overrides"]) {
     if (value[field] === undefined) continue;
     if (!value[field] || typeof value[field] !== "object" || Array.isArray(value[field])) throw new SalvageWorkflowError(400, `Invalid assessment ${field}.`);

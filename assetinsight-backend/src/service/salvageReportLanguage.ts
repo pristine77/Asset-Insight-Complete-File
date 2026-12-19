@@ -34,6 +34,17 @@ const translations: Readonly<Record<string, Translation>> = {
   "Evidence must be dated on/before valuation date and no older than one year": { fr: "Les preuves doivent être datées au plus tard à la date d’évaluation et ne pas remonter à plus d’un an", es: "La evidencia debe tener fecha igual o anterior a la valoración y una antigüedad no superior a un año" },
   "Missing dated Bank of Canada conversion evidence": { fr: "Preuve datée de conversion de la Banque du Canada manquante", es: "Falta evidencia fechada de conversión del Banco de Canadá" },
   "Unsupported adjustment": { fr: "Ajustement non étayé", es: "Ajuste sin sustento" },
+  // Owner 2026-12-19: every report has comparables (salvageAssessment.ts evaluateCandidate).
+  "Adjustment without an amount": { fr: "Ajustement sans montant", es: "Ajuste sin importe" },
+  "Some comparables did not pass every check: their listing page could not be fully checked, or they differ from this vehicle in a way that was not priced. They are marked Not verified and the value is Low confidence.": {
+    fr: "Certains comparables n’ont pas passé toutes les vérifications : la page de l’annonce n’a pas pu être entièrement vérifiée, ou ils diffèrent de ce véhicule d’une manière qui n’a pas été chiffrée. Ils sont marqués Non vérifié et la valeur est de confiance faible.",
+    es: "Algunos comparables no superaron todas las verificaciones: la página del anuncio no pudo verificarse por completo, o difieren de este vehículo de una forma que no se valoró. Están marcados como No verificado y el valor es de confianza baja." },
+  "Some listing pages showed only a dollar sign; those prices were taken as Canadian dollars, the currency of this report.": {
+    fr: "Certaines pages d’annonce n’affichaient qu’un signe de dollar; ces prix ont été considérés en dollars canadiens, la devise de ce rapport.",
+    es: "Algunas páginas de anuncios solo mostraban el signo de dólar; esos precios se tomaron en dólares canadienses, la moneda de este informe." },
+  "Differences between the comparables and this vehicle, such as drive type, trim or kilometres, were priced by the software; confirm or edit each adjustment.": {
+    fr: "Les différences entre les comparables et ce véhicule, comme le type de transmission, la finition ou le kilométrage, ont été chiffrées par le logiciel; confirmez ou modifiez chaque ajustement.",
+    es: "Las diferencias entre los comparables y este vehículo, como la tracción, la versión o el kilometraje, fueron valoradas por el software; confirme o edite cada ajuste." },
   "Adjusted price must be positive": { fr: "Le prix ajusté doit être positif", es: "El precio ajustado debe ser positivo" },
   "Referenced photo is not present in this report": { fr: "La photo citée n’est pas présente dans ce rapport", es: "La foto citada no está presente en este informe" },
   "VIN is absent or unreadable; identity requires appraiser verification.": { fr: "Le NIV est absent ou illisible; l’identité exige une vérification par l’évaluateur.", es: "El VIN está ausente o es ilegible; la identidad requiere verificación del tasador." },
@@ -92,6 +103,9 @@ export function localizedSalvageSystemMessage(message: unknown, language: unknow
   if (Object.prototype.hasOwnProperty.call(translations, message)) return translations[message][language];
   const missing = /^Missing verified (price|priceBasis|currency|year|make|model|condition|eventDate|odometer|location|brand) evidence$/.exec(message);
   if (missing) return language === "fr" ? `Preuve vérifiée manquante : ${fields[missing[1]].fr}` : `Falta evidencia verificada: ${fields[missing[1]].es}`;
+  // The review's own words stay as written; only the system prefix changes.
+  const concern = /^The final research review raised a concern: ([\s\S]+)$/.exec(message);
+  if (concern) return `${language === "fr" ? "La revue finale de la recherche a soulevé une préoccupation" : "La revisión final de la investigación planteó una inquietud"}: ${concern[1]}`;
   const duplicate = /^Duplicate vehicle\/listing: ([A-Za-z][\w-]{0,79})$/.exec(message);
   if (duplicate) return `${language === "fr" ? "Véhicule/annonce en double" : "Vehículo/anuncio duplicado"}: ${duplicate[1]}`;
   const conflict = /^Photo-derived (vin|year|make|model) conflicts with another photo or supplied information\. Supplied information remains authoritative; appraiser verification is required\.$/.exec(message);
@@ -129,6 +143,14 @@ export function localizedSalvageMethod(conclusion: ConclusionMethod, language: u
     return language === "fr"
       ? `Confiance faible : médiane ${sold ? "des prix de vente" : "des prix demandés"} de ${n} comparable${n === "1" ? "" : "s"} admissible${n === "1" ? "" : "s"}; trois ou plus appuient une valeur plus ferme. L’étendue est le minimum–maximum observé, et non un intervalle de confiance.`
       : `Confianza baja: mediana ${sold ? "de precios de venta" : "de precios solicitados"} de ${n} comparable${n === "1" ? "" : "s"} elegible${n === "1" ? "" : "s"}; tres o más respaldan un valor más firme. El rango es el mínimo–máximo observado, no un intervalo de confianza.`;
+  }
+  // Owner 2026-12-19: a value that includes listings not fully checked.
+  const unchecked = /^Low confidence: (sold-price|asking-price) median of (\d+) comparables?, (\d+) of them not fully checked \(marked Not verified\)\. Range is the observed minimum–maximum, not a confidence interval\.$/.exec(method);
+  if (unchecked && conclusion.status === "limited_evidence") {
+    const sold = unchecked[1] === "sold-price", n = unchecked[2], k = unchecked[3];
+    return language === "fr"
+      ? `Confiance faible : médiane ${sold ? "des prix de vente" : "des prix demandés"} de ${n} comparable${n === "1" ? "" : "s"}, dont ${k} non entièrement vérifié${k === "1" ? "" : "s"} (marqué${k === "1" ? "" : "s"} Non vérifié). L’étendue est le minimum–maximum observé, et non un intervalle de confiance.`
+      : `Confianza baja: mediana ${sold ? "de precios de venta" : "de precios solicitados"} de ${n} comparable${n === "1" ? "" : "s"}, ${k} de ellos sin verificar por completo (marcado${k === "1" ? "" : "s"} No verificado). El rango es el mínimo–máximo observado, no un intervalo de confianza.`;
   }
   const median = /^(Verified-sale|Provisional asking-market) median of (\d+) eligible distinct vehicles\. Range is the observed minimum–maximum, not a confidence interval\.$/.exec(method);
   if (median) {

@@ -5,7 +5,7 @@ import { localizedSalvageMethod, localizedSalvageSystemMessage } from "../src/se
 describe("Salvage deterministic report localization", () => {
   it.each(["fr", "es"])("covers every literal assessment exclusion and limitation in %s", language => {
     const source = readFileSync(new URL("../src/service/salvageAssessment.ts", import.meta.url), "utf8");
-    const messages = [...source.matchAll(/exclusions\.push\("([^"\n]+)"\)|exclusionReasons\.push\("([^"\n]+)"\)|add\("[A-Z_]+", "([^"\n]+)"|code: "RESEARCH_STALE", message: "([^"\n]+)"/g)].map(match => match[1] || match[2] || match[3] || match[4]);
+    const messages = [...source.matchAll(/(?:exclusions\.push|block)\("([^"\n]+)"\)|exclusionReasons\.push\("([^"\n]+)"\)|add\("[A-Z_]+", "([^"\n]+)"|code: "RESEARCH_STALE", message: "([^"\n]+)"/g)].map(match => match[1] || match[2] || match[3] || match[4]);
     expect(messages.length).toBeGreaterThan(35);
     for (const message of messages) {
       const result = localizedSalvageSystemMessage(message, language);
