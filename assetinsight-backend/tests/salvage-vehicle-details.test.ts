@@ -3,7 +3,7 @@ import { assetCategorySpecs } from "../src/utils/assetCategorySpecs.js";
 import {
   buildSalvageVehicleDetails, canonicalSalvageVehiclePhotoFactField, getSalvageVehicleCatalogue,
   getSalvageVehicleFieldSchema, getSalvageVehiclePhotoFactFields, isSalvageVehiclePhotoFactField,
-  normalizeSalvageVehicleOverrides, salvageVehiclePhotoFactFields, salvageVehiclePhotoPrompt,
+  normalizeSalvageVehicleOverrides, salvageVehiclePhotoFactFields, salvageVehiclePhotoPrompt, salvageVinCheckDigitValid,
   validateSalvageVehicleOverrides, type SalvageVehicleDetails,
 } from "../src/service/salvageVehicleDetails.js";
 
@@ -82,6 +82,19 @@ describe("Salvage direct photo evidence", () => {
     expect(result.fields.some(item => item.key === "spec:Engine Model")).toBe(false);
     expect(canonicalSalvageVehiclePhotoFactField("spec:Serial Number")).toBe("serialNumber");
     expect(canonicalSalvageVehiclePhotoFactField("spec:Engine")).toBe("spec:Engine");
+  });
+
+  it("accepts a labelled VIN whose check digit matches when the evidence does not repeat it (report 11111, 2026-12-20)", () => {
+    const read = "3FA6P0HD2JR272070", evidence = "The number is printed beside 'VIN' and below the barcode.";
+    expect(salvageVinCheckDigitValid(read)).toBe(true);
+    expect(field(build([photo("photo-002", "vin", read, evidence)]), "vin")).toMatchObject({ value: read, status: "observed" });
+    // One misread character breaks the check digit, so the evidence must then quote the VIN.
+    expect(salvageVinCheckDigitValid("3FA6P0HD2JR272071")).toBe(false);
+    expect(field(build([photo("photo-002", "vin", "3FA6P0HD2JR272071", evidence)]), "vin").value).toBeNull();
+    expect(field(build([photo("photo-002", "vin", "3FA6P0HD2JR272071", "Door label reads VIN 3FA6P0HD2JR272071")]), "vin").value).toBe("3FA6P0HD2JR272071");
+    // Still only a number read beside a VIN label, never an engine or component serial.
+    expect(field(build([photo("photo-002", "vin", read, "The number is printed on the engine plate.")]), "vin").value).toBeNull();
+    expect(field(build([photo("photo-002", "vin", read, "Engine serial beside the VIN sticker")]), "vin").value).toBeNull();
   });
 
   it("accepts the final uploaded photo with readable VIN and never turns a serial number into VIN", () => {

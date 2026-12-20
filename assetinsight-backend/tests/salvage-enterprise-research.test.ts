@@ -532,6 +532,22 @@ describe("Full report when details are missing (owner, 2026-12-12)", () => {
     expect(assessment.limitations.map((item: any) => item.code)).not.toContain("SUBJECT_IDENTITY_INCOMPLETE");
   });
 
+  it("decodes a VIN read beside its label when the note does not repeat it, so comparables are searched (report 11111, 2026-12-20)", async () => {
+    mocks.vin.mockResolvedValue(decoded);
+    const original = mocks.create.getMockImplementation()!;
+    mocks.create.mockImplementation(async (params: any) => {
+      if (params.text.format.name === "salvage_photo_observations") return response({ photos: [{ photoId: "photo-001", caption: "Door label", observations: ["Door jamb label."],
+        facts: [{ field: "vin", value: VIN, evidence: "The number is printed beside 'VIN' and below the barcode." }], uncertainties: [] }], repairSuggestions: [] });
+      return original(params);
+    });
+    const result = await runEnterpriseSalvageAssessment({ snapshot: { assessment_inputs: { ...snapshot.assessment_inputs, vin: null } }, imageUrls: ["a"], onCheckpoint: vi.fn() });
+    expect(mocks.vin).toHaveBeenCalledWith(VIN, expect.any(Number));
+    const assessment = result.assessment as any;
+    expect(assessment.inputs).toMatchObject({ vin: VIN, year: 2009, model: "Avenger" });
+    expect(assessment.limitations.map((item: any) => item.message)).not.toContain("Make and model are needed for market matching; automated comparable searches were not run.");
+    expect(mocks.create.mock.calls.some(([params]) => params.text.format.name === "salvage_market_candidates")).toBe(true);
+  });
+
   it("comes out full at Low confidence when no comparable qualifies", async () => {
     withEstimates();
     const result = await runEnterpriseSalvageAssessment({ snapshot, imageUrls: ["a"], onCheckpoint: vi.fn() });

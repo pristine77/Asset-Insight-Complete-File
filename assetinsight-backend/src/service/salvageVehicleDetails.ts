@@ -197,6 +197,17 @@ function agreesWithDecode(photo: string, decoded: string): boolean {
   return decoded.split("/").map(comparison).some((option) => option === reading
     || option.replace(/\s*\([^)]*\)\s*/g, " ").trim() === reading || (option.match(/\(([^)]+)\)/)?.[1] ?? "") === reading);
 }
+const VIN_VALUES: Record<string, number> = { A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8, J: 1, K: 2, L: 3, M: 4, N: 5, P: 7, R: 9, S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9 };
+const VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+/**
+ * Whether a 17-character VIN's 9th character is the North American check digit
+ * of the other 16 (49 CFR 565.15). A misread character almost always breaks it.
+ */
+export function salvageVinCheckDigitValid(vin: string): boolean {
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) return false;
+  const sum = [...vin].reduce((total, char, index) => total + (/\d/.test(char) ? Number(char) : VIN_VALUES[char]!) * VIN_WEIGHTS[index]!, 0);
+  return vin[8] === (sum % 11 === 10 ? "X" : String(sum % 11));
+}
 function evidenceContainsValue(key: string, value: string, evidence: string): boolean {
   if (key === "vin") return evidence.toUpperCase().replace(/\s/g, "").includes(value);
   if (["year", "odometer", "engineCylinders"].includes(key)) {
@@ -221,7 +232,11 @@ function rejectionReason(key: string, value: string | null, evidence: string, fa
   const schema = standards.find(item => item.key === key) || workbookFields.get(key);
   if (uncertainties.some(item => uncertain.test(item) && [key, schema?.label || key].some(name => normalized(item).includes(normalized(name))))) return "The photo marks this field as uncertain.";
   const coreKey = key.startsWith("spec:") ? standardAliases.get(normalized(key.slice(5))) : key;
-  if (coreKey && labelReadFields.has(coreKey) && !evidenceContainsValue(coreKey, value, evidence)) return "The readable evidence does not contain the reported value.";
+  // A VIN read beside its label whose check digit matches is its own proof, so
+  // the evidence need not repeat it (report 11111, 2026-12-20: the evidence said
+  // only "printed beside 'VIN'", the VIN was dropped and no comparables searched).
+  const selfCheckedVin = coreKey === "vin" && salvageVinCheckDigitValid(value);
+  if (coreKey && labelReadFields.has(coreKey) && !selfCheckedVin && !evidenceContainsValue(coreKey, value, evidence)) return "The readable evidence does not contain the reported value.";
   if (key.startsWith("spec:") && /\b(?:engine|displacement|hp|horsepower|capacity|rating|ratio|wheelbase|weight)\b/i.test(key)
     && !evidenceContainsValue(key, value, evidence)) return "The readable evidence does not contain the reported specification.";
   if (coreKey === "vin" && (!/^[A-HJ-NPR-Z0-9]{17}$/.test(value)
