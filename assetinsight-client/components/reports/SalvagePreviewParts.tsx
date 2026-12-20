@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Calculator, ChevronDown, ChevronUp, Lasso, Plus, Trash2 } from "lucide-react";
+import { ArrowRight, Calculator, Check, ChevronDown, ChevronUp, Lasso, MousePointerClick, Plus, Trash2 } from "lucide-react";
 import { salvageAcvWorksheetTotals, type SalvageAcvComponent, type SalvageAcvWorksheet, type SalvageDamageMark } from "@/services/salvage";
 import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
 import type { SalvageBoxMark } from "@/lib/salvageRecommendedFields";
@@ -146,27 +146,52 @@ export function PreviewLayout({ nav, children }: { nav: ReactNode; children: Rea
 
 export type PreviewTab = { key: string; label: string; count?: number; content: ReactNode };
 /** A unit's parts on tabs; every panel stays on the page so nothing typed is lost when switching. */
+/*
+  Tabs that look like buttons (owner 2026-12-20: "make this tab more obvious so
+  user knows to click at sections"): a "click each one" hint, numbered buttons,
+  a tick on the ones already opened, and a Next button under each tab.
+*/
 export function PreviewTabs({ id, label, tabs }: { id: string; label: string; tabs: PreviewTab[] }) {
   const [active, setActive] = useState(tabs[0]?.key);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(tabs[0] ? [tabs[0].key] : []));
   const current = tabs.some((tab) => tab.key === active) ? active : tabs[0]?.key;
+  const open = (key: string, focus = false) => {
+    setActive(key);
+    setOpened((seen) => (seen.has(key) ? seen : new Set([...seen, key])));
+    if (focus) document.getElementById(`${id}-tab-${key}`)?.focus();
+  };
   const keyboard = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const by = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (!by) return;
     event.preventDefault();
-    const next = tabs[(index + by + tabs.length) % tabs.length];
-    setActive(next.key);
-    document.getElementById(`${id}-tab-${next.key}`)?.focus();
+    open(tabs[(index + by + tabs.length) % tabs.length].key, true);
   };
   return <>
-    <div role="tablist" aria-label={label} className={styles.tabs}>
-      {tabs.map((tab, index) => <button key={tab.key} id={`${id}-tab-${tab.key}`} type="button" role="tab" aria-selected={tab.key === current}
-        aria-controls={`${id}-panel-${tab.key}`} tabIndex={tab.key === current ? 0 : -1} onClick={() => setActive(tab.key)} onKeyDown={(event) => keyboard(event, index)}>
-        {tab.label}{tab.count !== undefined ? <span className={styles.tabCount}>{tab.count}</span> : null}
-      </button>)}
+    <div className={styles.tabBar}>
+      <p id={`${id}-hint`} className={styles.tabHint}>
+        <MousePointerClick className="size-4" aria-hidden="true" />This unit has {tabs.length} tabs. Click each one to check and edit it.
+      </p>
+      <div role="tablist" aria-label={label} aria-describedby={`${id}-hint`} className={styles.tabs}>
+        {tabs.map((tab, index) => {
+          const seen = tab.key !== current && opened.has(tab.key);
+          return <button key={tab.key} id={`${id}-tab-${tab.key}`} type="button" role="tab" aria-selected={tab.key === current}
+            aria-controls={`${id}-panel-${tab.key}`} tabIndex={tab.key === current ? 0 : -1} onClick={() => open(tab.key)} onKeyDown={(event) => keyboard(event, index)}
+            className={seen ? styles.tabOpened : undefined} title={seen ? "Opened" : undefined}>
+            <span className={styles.tabStep} aria-hidden="true">{seen ? <Check className="size-3.5" strokeWidth={3} /> : index + 1}</span>
+            {tab.label}{tab.count !== undefined ? <span className={styles.tabCount}>{tab.count}</span> : null}
+          </button>;
+        })}
+      </div>
     </div>
-    {tabs.map((tab) => <div key={tab.key} id={`${id}-panel-${tab.key}`} role="tabpanel" aria-labelledby={`${id}-tab-${tab.key}`} hidden={tab.key !== current} className={styles.tabPanel}>
-      {tab.content}
-    </div>)}
+    {tabs.map((tab, index) => {
+      const next = tabs[index + 1];
+      return <div key={tab.key} id={`${id}-panel-${tab.key}`} role="tabpanel" aria-labelledby={`${id}-tab-${tab.key}`} hidden={tab.key !== current} className={styles.tabPanel}>
+        {tab.content}
+        {next ? <div className={styles.tabNext}>
+          <button type="button" className="app-button" onClick={() => open(next.key, true)}>Next: {next.label} <ArrowRight className="size-4" aria-hidden="true" /></button>
+        </div> : null}
+      </div>;
+    })}
   </>;
 }
 
