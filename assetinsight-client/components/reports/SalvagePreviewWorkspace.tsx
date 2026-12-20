@@ -11,6 +11,7 @@ import { isSalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import SalvageAssessmentEditor from "./SalvageAssessmentEditor";
 import SalvageReportEnrichment from "./SalvageReportEnrichment";
 import SalvageReportContextEditor from "./SalvageReportContextEditor";
+import SalvageValueSources from "./SalvageValueSources";
 import AppraiserSignaturePad from "./AppraiserSignaturePad";
 import styles from "./SalvagePreviewWorkspace.module.css";
 import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal";
@@ -473,7 +474,10 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
       </div>
     </> },
     { key: "value", label: "Valuation", content: <>
-      {assessment ? <p className={`${styles.muted} mb-3`}>The Actual Cash Value comes from the market research ({formatMoney(figuresOf[0].acv, "CAD")}); change it with an appraiser override in the Research tab.</p> : null}
+      {assessment ? <SalvageValueSources assessment={assessment} typedSalvage={money(draft.salvage_value)} onOpenResearch={() => {
+        const tab = document.getElementById("salvage-unit1-tab-research");
+        tab?.click(); tab?.focus();
+      }} /> : null}
       <div className={styles.fields}>
         {assessment ? null : <>
           {field(["actual_cash_value", "Actual Cash Value", "number"])}

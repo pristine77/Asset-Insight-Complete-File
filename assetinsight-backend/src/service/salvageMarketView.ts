@@ -66,6 +66,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     researchArea: "Market searched", clientComments: "Appraiser comments", comparable: "Comparable 1 details", general: "Limitations",
     preparedFor: "Prepared for", preparedBy: "Prepared by McDougall Auctioneers", inspection: "Inspection",
     compAfter: "Comparable 1 after adjustments", preLossValue: "Pre-loss market value", asIsValue: "As-is salvage value",
+    comparableN: "Comparable {n}", comparableAfter: "Comparable {n} after adjustments", medianOf: "Middle (median) of {n} adjusted prices",
+    range: "Range", notVerified: "Not verified", priceAsking: "Asking price", priceSold: "Sold price",
     netRecovery: "Net recovery", repairShare: "Repair estimate as a share of pre-loss value", ofPreLoss: "of pre-loss value",
     valuation: "Valuation", basisOfValue: "Basis of value",
     estimatedRange: "Estimated range", softwareEstimate: "Software estimate",
@@ -87,6 +89,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     researchArea: "Marché consulté", clientComments: "Commentaires de l'évaluateur", comparable: "Détails du comparable 1", general: "Limites",
     preparedFor: "Préparé pour", preparedBy: "Préparé par McDougall Auctioneers", inspection: "Inspection",
     compAfter: "Comparable 1 après ajustements", preLossValue: "Valeur marchande avant sinistre", asIsValue: "Valeur de récupération en l'état",
+    comparableN: "Comparable {n}", comparableAfter: "Comparable {n} après ajustements", medianOf: "Médiane de {n} prix ajustés",
+    range: "Fourchette", notVerified: "Non vérifié", priceAsking: "Prix demandé", priceSold: "Prix de vente",
     netRecovery: "Récupération nette", repairShare: "Réparations en % de la valeur avant sinistre", ofPreLoss: "de la valeur avant sinistre",
     valuation: "Évaluation", basisOfValue: "Fondement de la valeur",
     estimatedRange: "Fourchette estimée", softwareEstimate: "Estimation du logiciel",
@@ -108,6 +112,8 @@ const LABELS: Record<Lang, Record<string, string>> = {
     researchArea: "Mercado consultado", clientComments: "Comentarios del tasador", comparable: "Detalles del comparable 1", general: "Limitaciones",
     preparedFor: "Preparado para", preparedBy: "Preparado por McDougall Auctioneers", inspection: "Inspección",
     compAfter: "Comparable 1 tras ajustes", preLossValue: "Valor de mercado previo al siniestro", asIsValue: "Valor de salvamento en su estado",
+    comparableN: "Comparable {n}", comparableAfter: "Comparable {n} tras ajustes", medianOf: "Mediana de {n} precios ajustados",
+    range: "Rango", notVerified: "No verificado", priceAsking: "Precio solicitado", priceSold: "Precio de venta",
     netRecovery: "Recuperación neta", repairShare: "Reparación como % del valor previo", ofPreLoss: "del valor previo al siniestro",
     valuation: "Valoración", basisOfValue: "Base del valor",
     estimatedRange: "Rango estimado", softwareEstimate: "Estimación del software",
@@ -217,7 +223,19 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
   // EVERY REPORT HAS COMPARABLES); a fully checked one is preferred.
   const preLoss = pre.status === "software_estimate" ? [] : pool.filter((c: any) =>
     c?.basket === "pre_loss" && (c.selected || (c.eligible !== false && c.verification !== "unverified")));
-  const comp: Json | null = preLoss.find((c: any) => c.selected && c.eligible !== false) || preLoss.find((c: any) => c.selected)
+  // The listings each value was worked out from, numbered as the report lists
+  // them: pre-loss first, then as-is, fully checked ones first. Each one's
+  // adjustments add up to its adjusted price and the middle of those prices is
+  // the value, so the report prints them linked (owner 2026-12-20).
+  const byId = new Map(pool.map((c: any) => [c?.id, c]));
+  const usedBy = (value: Json): Json[] => {
+    if (!canonical || !["supported", "provisional", "limited_evidence"].includes(text(value.status))) return [];
+    const used = [...new Set(list(value.comparableIds))].map((id) => byId.get(id)).filter((c): c is Json => Boolean(c));
+    return [...used.filter((c) => c.eligible !== false), ...used.filter((c) => c.eligible === false)];
+  };
+  const usedPre = usedBy(pre), usedAsIs = usedBy(asIs);
+  const numberOf = new Map<string, number>([...usedPre, ...usedAsIs].map((c, index) => [String(c.id), index + 1]));
+  const comp: Json | null = usedPre[0] || preLoss.find((c: any) => c.selected && c.eligible !== false) || preLoss.find((c: any) => c.selected)
     || preLoss.find((c: any) => c.eligible) || preLoss[0] || null;
 
   const rowAdjust = new Map<string, number>();
@@ -285,8 +303,25 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
   const recovery: LedgerLine[] = [];
   // The figures printed in the summary strip under the masthead.
   const summary: SummaryFigure[] = [];
+  // Each listing's price, its adjustment lines and its adjusted price.
+  const chain = (used: Json[], into: LedgerLine[]) => {
+    for (const c of used) {
+      const n = String(numberOf.get(String(c.id)));
+      const applied = list(c.adjustments).filter((a: any) => num(a?.amount) !== null);
+      const adjusted = num(c.adjustedPrice);
+      const price = adjusted === null ? num(c.price) : Math.round((adjusted - applied.reduce((sum: number, a: any) => sum + a.amount, 0)) * 100) / 100;
+      const basis = c.priceBasis === "sold" ? L.priceSold : c.priceBasis === "asking" ? L.priceAsking : BASIS[c.priceBasis] || "";
+      into.push({ label: `${L.comparableN.replace("{n}", n)} · ${text(c.title)}`, amount: price,
+        detail: [basis, c.eligible === false && c.verification !== "appraiser_supplied" ? L.notVerified : ""].filter(Boolean).join(" · ") || undefined });
+      for (const a of applied) into.push({ label: text(a.description) || L.adjustments, detail: text(a.appraiserReason) || (a.estimate === "software" ? L.softwareEstimate : undefined), amount: a.amount });
+      if (applied.length) into.push({ label: L.comparableAfter.replace("{n}", n), amount: adjusted, kind: "total" });
+    }
+  };
+  const rangeOf = (v: Json) => num(v.low) !== null && num(v.high) !== null ? `${v.low.toLocaleString("en-CA")}–${v.high.toLocaleString("en-CA")}` : "";
+  const medianDetail = (v: Json, used: Json[]) => [L.medianOf.replace("{n}", String(used.length)), rangeOf(v) ? `${L.range} ${rangeOf(v)}` : ""].filter(Boolean).join(" · ");
   if (canonical) {
-    if (comp) {
+    if (usedPre.length) chain(usedPre, ledger);
+    else if (comp) {
       ledger.push({ label: `${BASIS[comp.priceBasis] || "Listed"} price, Comparable 1`, amount: num(comp.price) });
       for (const adjustment of list(comp.adjustments)) {
         ledger.push({ label: text(adjustment.description) || "Adjustment", detail: text(adjustment.appraiserReason) || undefined, amount: num(adjustment.amount) });
@@ -297,12 +332,14 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
       ? `${pre.low.toLocaleString("en-CA")}–${pre.high.toLocaleString("en-CA")}` : "";
     const rangeDetail = pre.status === "software_estimate" ? `${L.softwareEstimate} · ${L.estimatedRange} ${range}`
       : `Range ${range} from ${list(pre.comparableIds).length} comparable(s)`;
-    ledger.push({ label: L.preLossValue, detail: range ? rangeDetail : method(pre) || undefined,
+    ledger.push({ label: L.preLossValue, detail: usedPre.length > 1 ? medianDetail(pre, usedPre) : range ? rangeDetail : method(pre) || undefined,
       amount: num(pre.amount), text: num(pre.amount) === null ? L.notEstablished : undefined, kind: "net" });
 
     const net = object(assessment.netRecovery);
     const deductions = object(net.deductions);
-    recovery.push({ label: L.asIsValue, detail: method(asIs) || undefined, amount: num(asIs.amount), text: num(asIs.amount) === null ? L.notEstablished : undefined });
+    chain(usedAsIs, recovery);
+    recovery.push({ label: L.asIsValue, detail: usedAsIs.length > 1 ? medianDetail(asIs, usedAsIs) : method(asIs) || undefined, amount: num(asIs.amount),
+      text: num(asIs.amount) === null ? L.notEstablished : undefined, ...(usedAsIs.length ? { kind: "total" as const } : {}) });
     for (const [key, label] of [["fees", L.fees], ["transport", L.transportCost], ["storage", L.storage], ["disposal", L.disposal]] as const) {
       const cost = object(deductions[key]);
       if (num(cost.amount) !== null) recovery.push({ label, detail: cost.estimate === "software" ? L.softwareEstimate : text(cost.description) || undefined,
@@ -340,7 +377,9 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
 
   const comparables: MarketComparable[] = canonical
     ? [...new Map(pool.map((c: any) => [c.id, c])).values()].filter((c: any) => c.verification !== "unverified" || c.selected)
-      .sort((a: any, b: any) => Number(b.selected) - Number(a.selected) || String(a.basket).localeCompare(String(b.basket)))
+      // The listings the values use come first, in the numbers the value tables give them.
+      .sort((a: any, b: any) => (numberOf.get(String(a.id)) ?? Infinity) - (numberOf.get(String(b.id)) ?? Infinity)
+        || Number(b.selected) - Number(a.selected) || String(a.basket).localeCompare(String(b.basket)))
       .map((c: any, index) => ({
         number: index + 1, title: text(c.title), basket: c.basket === "pre_loss" ? "Pre-loss" : "As-is salvage",
         location: [c.location, c.province].map(text).filter(Boolean).join(", "), date: text(c.eventDate),

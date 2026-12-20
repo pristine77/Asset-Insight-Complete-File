@@ -251,3 +251,22 @@
 @media (max-width: 380px) { .fourUp { grid-template-columns: minmax(0, 1fr); } }
 /* The drawn e-signature under the contact boxes (owner, 2026-12-05). */
 .signature { margin-top: .9rem; max-width: 42rem; }
+/* "Where the values come from" on the Valuation tab (owner 2026-12-20). */
+.valueSources { display: flex; flex-direction: column; gap: .75rem; }
+.valueBlock { border: 1px solid var(--app-border); border-radius: 8px; padding: .65rem .8rem; }
+.valueBlockHead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem .75rem; margin-bottom: .35rem; }
+.valueBlockHead h3 { font-size: .9rem; font-weight: 650; }
+.valueTable { width: 100%; border-collapse: collapse; font-size: .85rem; }
+.valueTable td { padding: .3rem .25rem; vertical-align: top; }
+.valueTable small { display: block; color: var(--app-text-muted); font-size: .75rem; }
+.valueIndex { width: 1.6rem; color: var(--app-text-muted); }
+.valueAmount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.valueAdj td { padding-top: 0; color: var(--app-text-muted); font-size: .8rem; }
+.valueAdj td:nth-child(2) { padding-left: 1rem; }
+.valueAdj .draftTag, .valueMinus .draftTag { margin-left: .4rem; }
+.valueSubtotal td { border-top: 1px dashed var(--app-border); font-weight: 600; }
+.valueResult td { border-top: 1px solid var(--app-text); font-weight: 700; }
+.valueMinus td { color: var(--app-text-muted); }
+.notVerifiedTag { display: inline-block; padding: 0 .45rem; border: 1px solid var(--app-warning-border); border-radius: 999px; background: var(--app-warning-soft); color: var(--app-warning); font-size: .68rem; font-weight: 700; line-height: 1.35rem; white-space: nowrap; }
+.valueFoot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem .75rem; }
+.valueFoot .muted { flex: 1 1 320px; }
