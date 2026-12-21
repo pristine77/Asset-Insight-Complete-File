@@ -42,7 +42,7 @@ function ValueTable({ id, heading, source, result, children }: { id: string; hea
           </tr>,
           ...line.adjustments.map((adjustment, index) => <tr key={`${line.id}-adj-${index}`} className={styles.valueAdj}>
             <td /><td>{adjustment.description}{adjustment.software ? <span className={styles.draftTag}>Software</span> : null}</td><td />
-            <td className={styles.valueAmount}>{signed(adjustment.amount)}</td>
+            <td className={styles.valueAmount}>{adjustment.amount === null ? "Not priced" : signed(adjustment.amount)}</td>
           </tr>),
           ...(line.adjustments.length ? [<tr key={`${line.id}-adjusted`} className={styles.valueSubtotal}>
             <td /><td>Comparable {line.number} adjusted price</td><td /><td className={styles.valueAmount}>{formatMoney(line.adjustedPrice)}</td>

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { buildSalvageVehicleDetails, normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides, type SalvageVehicleDetails, type SalvageVehicleOverrides } from "./salvageVehicleDetails.js";
 import { normalizeSalvageVinDecode, type SalvageVinDecode } from "./salvageVinDecode.js";
+import { salvageTrimKey } from "./salvageComparableDifferences.js";
 export type { SalvageVinDecode } from "./salvageVinDecode.js";
 
 /** Server-owned, auditable assessment. Legacy snapshots without this object stay legacy. */
@@ -767,7 +768,8 @@ function evaluateCandidate(candidate: SalvageComparableEvidence, input: SalvageA
   // 2018 ... add newer model too": up to four model years older or newer,
   // unless a supported adjustment or the appraiser's rationale covers more.
   if (input.year && candidate.year && Math.abs(input.year - candidate.year) > SALVAGE_COMPARABLE_YEAR_RANGE && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Material year difference requires supported adjustment or appraiser rationale");
-  if (input.trim && candidate.trim && normalizedText(input.trim) !== normalizedText(candidate.trim) && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Trim difference requires supported adjustment or appraiser rationale");
+  // "SE FWD" and "SE" are one trim: the drive is compared on its own (2026-12-20, file 11111).
+  if (salvageTrimKey(input.trim) && salvageTrimKey(candidate.trim) && salvageTrimKey(input.trim) !== salvageTrimKey(candidate.trim) && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Trim difference requires supported adjustment or appraiser rationale");
   if (input.powertrain && candidate.powertrain && normalizedText(input.powertrain) !== normalizedText(candidate.powertrain) && !candidate.adjustments.length && !reasoned(candidate.appraiserReason)) exclusions.push("Powertrain difference requires supported adjustment or appraiser rationale");
   if (input.trim && !candidate.trim && !reasoned(candidate.appraiserReason)) exclusions.push("Unknown comparable trim cannot match a known subject trim without appraiser rationale");
   if (input.powertrain && !candidate.powertrain && !reasoned(candidate.appraiserReason)) exclusions.push("Unknown comparable powertrain cannot match a known subject powertrain without appraiser rationale");

@@ -148,7 +148,9 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     }
     if (unit.researched) {
       body.push(p(L.marketAnalysis, true));
-      for (const group of market.groups) body.push(p(group.heading, true), table([[market.labels.description, market.labels.clientVehicle, market.comparableHeading, market.labels.adjustments], ...group.rows.map((row) => [row.label, row.client, row.comparable, row.adjustment === null ? "—" : money(row.adjustment)])], true));
+      for (const group of market.groups) body.push(p(group.heading, true), table([[market.labels.description, market.labels.clientVehicle, market.comparableHeading, market.labels.adjustments], ...group.rows.map((row) => [row.label, row.client,
+        row.comparableAmount === undefined ? row.comparable : row.comparableAmount === null ? "—" : money(row.comparableAmount),
+        row.adjustment === null ? row.adjustmentText || "—" : money(row.adjustment)])], true));
       body.push(p(market.labels.ledgerHeading, true), table(market.ledger.map((line) => [line.label, line.detail || "", line.amount === null ? line.text || L.notEstablished : money(line.amount)])),
         p(market.labels.recoveryHeading, true), table(market.recovery.map((line) => [line.label, line.detail || "", line.amount === null ? line.text || L.notEstablished : money(line.amount)])));
       if (market.comparables.length) body.push(p(market.labels.comparables, true), table([[market.labels.vehicle, market.labels.price, market.labels.adjusted, market.labels.location, market.labels.status], ...market.comparables.map((comp) => [comp.title, money(comp.price), money(comp.adjustedPrice), comp.location, comp.verification])], true));

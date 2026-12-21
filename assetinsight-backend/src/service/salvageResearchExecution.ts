@@ -103,7 +103,8 @@ export class SalvageResearchExecution {
     if (completed) throw new SalvageResearchLimitError(`The saved ${stage} response could not be validated; it will not be requested again automatically.`);
     this.assertRemaining();
     // Each additional planned photo batch gets one dedicated slot.
-    const optionalStages = ["software-estimates", "report-drafts"];
+    // Optional steps have their own slot each, outside the main call budget.
+    const optionalStages = ["software-estimates", "report-drafts", "difference-prices"];
     const calls = this.checkpoint.calls;
     const usedStages = new Set(calls.map(call => call.stage));
     const includedPhotos = [...usedStages].filter(key => this.plannedPhotoStages.has(key)).length;

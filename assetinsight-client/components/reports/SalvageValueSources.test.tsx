@@ -76,6 +76,17 @@ describe("Where the values come from (owner 2026-12-20)", () => {
     expect(openResearch).toHaveBeenCalledOnce();
   });
 
+  it("shows a difference the software could not price as Not priced, outside the adjusted price", () => {
+    const unpriced = { ...awd, adjustments: [...awd.adjustments, { description: "Engine: 2.0L to 1.5L", amount: null, referenceIds: [],
+      appraiserReason: "Not priced by the software; enter the amount in Research.", estimate: "software" as const }] };
+    const withGap = { ...assessment, candidates: [newer, unpriced, ...sales, unused], comparables: [newer, unpriced, ...sales] };
+    expect(salvageValueSources(withGap).preLoss.lines[1]).toMatchObject({ price: 19499, adjustedPrice: 17999,
+      adjustments: [{ description: "Drive: AWD to FWD", amount: -1500 }, { description: "Engine: 2.0L to 1.5L", amount: null }] });
+    render(<SalvageValueSources assessment={withGap} />);
+    const rows = within(screen.getByRole("table", { name: "Pre-loss value" })).getAllByRole("row").map((row) => row.textContent);
+    expect(rows).toContain("Engine: 2.0L to 1.5LSoftwareNot priced");
+  });
+
   it("says when a typed salvage value replaces the researched one, and when a value is a software estimate", () => {
     const estimate = { ...assessment, valuations: { ...assessment.valuations,
       preLoss: { ...assessment.valuations.preLoss, status: "software_estimate" as const, amount: 17000, comparableIds: [] } } };

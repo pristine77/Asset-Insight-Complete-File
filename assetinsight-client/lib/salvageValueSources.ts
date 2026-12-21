@@ -12,7 +12,8 @@ import type { SalvageAssessmentV2, SalvageComparableEvidence, SalvageValueConclu
   (buildSalvageMarketView on the server keeps the same order).
 */
 
-export interface SalvageValueAdjustmentLine { description: string; amount: number; software: boolean }
+/** amount is null for a difference the software could not price ("Not priced"). */
+export interface SalvageValueAdjustmentLine { description: string; amount: number | null; software: boolean }
 export interface SalvageValueSourceLine {
   number: number;
   id: string;
@@ -55,11 +56,11 @@ function used(value: SalvageValueConclusion, pool: Map<string, SalvageComparable
 }
 
 function line(item: SalvageComparableEvidence, number: number): SalvageValueSourceLine {
-  const adjustments = (item.adjustments || []).flatMap((adjustment) => finite(adjustment.amount) === null ? []
-    : [{ description: adjustment.description || "Adjustment", amount: adjustment.amount as number, software: adjustment.estimate === "software" }]);
+  const adjustments = (item.adjustments || []).map((adjustment) => ({ description: adjustment.description || "Adjustment",
+    amount: finite(adjustment.amount), software: adjustment.estimate === "software" }));
   const adjustedPrice = finite(item.adjustedPrice);
   const price = adjustedPrice === null ? finite(item.price)
-    : Math.round((adjustedPrice - adjustments.reduce((sum, adjustment) => sum + adjustment.amount, 0)) * 100) / 100;
+    : Math.round((adjustedPrice - adjustments.reduce((sum, adjustment) => sum + (adjustment.amount ?? 0), 0)) * 100) / 100;
   const usage = finite(item.odometer) === null ? "" : `${(item.odometer as number).toLocaleString("en-CA")} ${item.odometerUnit === "hr" ? "hours" : item.odometerUnit || ""}`.trim();
   return {
     number, id: item.id, title: item.title || "Comparable",

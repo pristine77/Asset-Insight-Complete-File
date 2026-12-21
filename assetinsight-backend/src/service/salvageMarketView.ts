@@ -24,7 +24,14 @@ import { localizedSalvageMethod } from "./salvageReportLanguage.js";
 type Lang = "en" | "fr" | "es";
 type Json = Record<string, any>;
 
-export interface MarketRow { label: string; client: string; comparable: string; adjustment: number | null }
+export interface MarketRow {
+  label: string; client: string; comparable: string; adjustment: number | null;
+  /** Printed in the Adjustments column when there is no amount ("Not priced", "None"). */
+  adjustmentText?: string;
+  /** A money amount for the comparable column (its price, its adjusted price). */
+  comparableAmount?: number | null;
+  total?: boolean;
+}
 export interface MarketGroup { heading: string; rows: MarketRow[] }
 export interface LedgerLine { label: string; detail?: string; amount: number | null; text?: string; kind?: "total" | "net" | "minus" }
 export interface SummaryFigure { label: string; amount: number | null; note?: string; accent?: boolean }
@@ -60,6 +67,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
   en: {
     title: "Salvage Valuation Report", admin: "Claim and Inspection", vinAnalysis: "VIN Check",
     specialty: "Vehicle Comparison", clientVehicle: "Subject Vehicle", adjustments: "Adjustments",
+    gridPrice: "Price", totalAdjustments: "Total adjustments", gridAdjustedPrice: "Adjusted price", notPriced: "Not priced", noAdjustments: "None",
     ledgerHeading: "Pre-Loss Market Value", recoveryHeading: "Salvage Recovery", damage: "Damage and Repair",
     comparables: "Market Evidence", notes: "Appraiser Notes", about: "About This Report", photos: "Photographs",
     special: "Notable adjustments", providedBy: "Information received", process: "How the value was reached",
@@ -83,6 +91,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
   fr: {
     title: "Rapport d'évaluation de récupération", admin: "Sinistre et inspection", vinAnalysis: "Vérification du NIV",
     specialty: "Comparaison du véhicule", clientVehicle: "Véhicule évalué", adjustments: "Ajustements",
+    gridPrice: "Prix", totalAdjustments: "Total des ajustements", gridAdjustedPrice: "Prix ajusté", notPriced: "Non chiffré", noAdjustments: "Aucun",
     ledgerHeading: "Valeur marchande avant sinistre", recoveryHeading: "Récupération", damage: "Dommages et réparations",
     comparables: "Données du marché", notes: "Notes de l'évaluateur", about: "À propos de ce rapport", photos: "Photographies",
     special: "Ajustements notables", providedBy: "Renseignements reçus", process: "Méthode d'évaluation",
@@ -106,6 +115,7 @@ const LABELS: Record<Lang, Record<string, string>> = {
   es: {
     title: "Informe de valoración de salvamento", admin: "Siniestro e inspección", vinAnalysis: "Verificación del VIN",
     specialty: "Comparación del vehículo", clientVehicle: "Vehículo evaluado", adjustments: "Ajustes",
+    gridPrice: "Precio", totalAdjustments: "Total de ajustes", gridAdjustedPrice: "Precio ajustado", notPriced: "Sin precio", noAdjustments: "Ninguno",
     ledgerHeading: "Valor de mercado previo al siniestro", recoveryHeading: "Recuperación", damage: "Daños y reparación",
     comparables: "Evidencia de mercado", notes: "Notas del tasador", about: "Acerca de este informe", photos: "Fotografías",
     special: "Ajustes destacados", providedBy: "Información recibida", process: "Cómo se obtuvo el valor",
@@ -162,7 +172,8 @@ function adjustmentRow(description: string): string | null {
   if (/brand|title|salvage|rebuilt|branding/.test(d)) return "brand";
   if (/condition|damage|wear|tire|tyre/.test(d)) return "condition";
   if (/\byear\b|model year|\bage\b/.test(d)) return "year";
-  if (/location|region|freight|transport|province|market/.test(d)) return "location";
+  // Whole words: "Aftermarket wheels" is not the location (2026-12-20).
+  if (/\b(?:location|region|freight|transport|province|market)\b/.test(d)) return "location";
   if (/trim|equipment|option|accessor|sleeper|cab|body|package|feature/.test(d)) return "trim";
   return null;
 }
@@ -238,17 +249,27 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
   const comp: Json | null = usedPre[0] || preLoss.find((c: any) => c.selected && c.eligible !== false) || preLoss.find((c: any) => c.selected)
     || preLoss.find((c: any) => c.eligible) || preLoss[0] || null;
 
-  const rowAdjust = new Map<string, number>();
+  // Every adjustment of Comparable 1 is printed in the Adjustments column (owner
+  // 2026-12-20, file 11111): on the row of what it adjusts, or on a row of its
+  // own; a difference the software could not price says so.
+  const rowAdjust = new Map<string, number>(), rowUnpriced = new Set<string>();
   const unmatched: { description: string; amount: number | null }[] = [];
   for (const adjustment of list(comp?.adjustments)) {
     const description = text(adjustment?.description);
     const amount = num(adjustment?.amount);
     const row = adjustmentRow(description);
-    if (row && amount !== null) rowAdjust.set(row, (rowAdjust.get(row) || 0) + amount);
-    else unmatched.push({ description, amount });
+    if (!row) unmatched.push({ description, amount });
+    else if (amount === null) rowUnpriced.add(row);
+    else rowAdjust.set(row, (rowAdjust.get(row) || 0) + amount);
   }
-  const row = (key: string, label: string, client: string, comparable = ""): MarketRow =>
-    ({ label, client, comparable, adjustment: rowAdjust.get(key) ?? null });
+  const row = (key: string, label: string, client: string, comparable = ""): MarketRow => {
+    const adjustment = rowAdjust.get(key) ?? null;
+    return { label, client, comparable, adjustment, ...(adjustment === null && rowUnpriced.has(key) ? { adjustmentText: L.notPriced } : {}) };
+  };
+  const applied = list(comp?.adjustments).filter((adjustment: any) => num(adjustment?.amount) !== null);
+  const adjustmentSum = applied.reduce((sum: number, adjustment: any) => sum + adjustment.amount, 0);
+  const compAdjusted = num(comp?.adjustedPrice);
+  const compPrice = compAdjusted === null ? num(comp?.price) : Math.round((compAdjusted - adjustmentSum) * 100) / 100;
 
   let groups: MarketGroup[];
   if (canonical) {
@@ -285,10 +306,19 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
       { heading: L.priceHeading, rows: [
         row("basis", "Price Basis", "", comp ? BASIS[comp.priceBasis] || "Unknown" : ""),
         row("eventDate", "Sale / Listing Date", "", text(comp?.eventDate)),
+        ...(comp ? [
+          { label: L.gridPrice, client: "", comparable: "", comparableAmount: compPrice, adjustment: null },
+          ...unmatched.map((item) => ({ label: item.description, client: "", comparable: "", adjustment: item.amount,
+            ...(item.amount === null ? { adjustmentText: L.notPriced } : {}) })),
+          { label: L.totalAdjustments, client: "", comparable: "", adjustment: applied.length ? adjustmentSum : null,
+            ...(applied.length ? {} : { adjustmentText: L.noAdjustments }) },
+          { label: L.gridAdjustedPrice, client: "", comparable: "", comparableAmount: compAdjusted ?? compPrice, adjustment: null, total: true },
+        ] : []),
       ] },
     ];
     // Rows with nothing on either side are left out, as the reference does.
-    groups = groups.map((group) => ({ ...group, rows: group.rows.filter((r) => r.client || r.comparable || r.adjustment !== null) }))
+    groups = groups.map((group) => ({ ...group, rows: group.rows.filter((r) => r.client || r.comparable || r.adjustment !== null
+      || r.adjustmentText || (r.comparableAmount !== undefined && r.comparableAmount !== null)) }))
       .filter((group) => group.rows.length);
   } else {
     const sd = object(report.specialty_data || object(report.aiExtractedDetails).specialty_data);
@@ -308,12 +338,14 @@ export function buildSalvageMarketView(report: Json, lang: Lang = "en"): Salvage
     for (const c of used) {
       const n = String(numberOf.get(String(c.id)));
       const applied = list(c.adjustments).filter((a: any) => num(a?.amount) !== null);
+      const unpriced = list(c.adjustments).filter((a: any) => num(a?.amount) === null);
       const adjusted = num(c.adjustedPrice);
       const price = adjusted === null ? num(c.price) : Math.round((adjusted - applied.reduce((sum: number, a: any) => sum + a.amount, 0)) * 100) / 100;
       const basis = c.priceBasis === "sold" ? L.priceSold : c.priceBasis === "asking" ? L.priceAsking : BASIS[c.priceBasis] || "";
       into.push({ label: `${L.comparableN.replace("{n}", n)} · ${text(c.title)}`, amount: price,
         detail: [basis, c.eligible === false && c.verification !== "appraiser_supplied" ? L.notVerified : ""].filter(Boolean).join(" · ") || undefined });
       for (const a of applied) into.push({ label: text(a.description) || L.adjustments, detail: text(a.appraiserReason) || (a.estimate === "software" ? L.softwareEstimate : undefined), amount: a.amount });
+      for (const a of unpriced) into.push({ label: text(a.description) || L.adjustments, detail: text(a.appraiserReason) || undefined, amount: null, text: L.notPriced });
       if (applied.length) into.push({ label: L.comparableAfter.replace("{n}", n), amount: adjusted, kind: "total" });
     }
   };

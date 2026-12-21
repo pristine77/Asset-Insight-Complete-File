@@ -124,6 +124,7 @@
       .cmp tbody td { padding: 2.5px 6px; vertical-align: top; }
       .cmp tbody tr { border-bottom: 1px solid var(--rule); break-inside: avoid; }
       .cmp tr.group td { padding: 4px 6px 3px; background: var(--tint); font-weight: 700; }
+      .cmp tr.total th, .cmp tr.total td { border-top: 1.5px solid var(--ink); color: var(--ink); font-weight: 700; }
 
       ul.notes { margin: 2px 0 4px; padding-left: 16px; }
       ul.notes li { margin: 0 0 2px; }
@@ -389,7 +390,7 @@
           <tbody>
             {{#each market.groups}}
               <tr class="group"><td colspan="4">{{heading}}</td></tr>
-              {{#each rows}}<tr><th>{{label}}</th><td>{{client}}</td><td>{{comparable}}</td><td class="adj">{{#if adjustment}}{{numberFormat adjustment}}{{/if}}</td></tr>{{/each}}
+              {{#each rows}}<tr{{#if total}} class="total"{{/if}}><th>{{label}}</th><td>{{client}}</td><td>{{#if (eq comparableAmount undefined)}}{{comparable}}{{else}}{{currencyFormat comparableAmount}}{{/if}}</td><td class="adj">{{#if (eq adjustment null)}}{{adjustmentText}}{{else}}{{numberFormat adjustment}}{{/if}}</td></tr>{{/each}}
             {{/each}}
           </tbody>
         </table>
