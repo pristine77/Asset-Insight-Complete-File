@@ -121,6 +121,8 @@ async function deliverLateVideo(receipt: any, signal?: AbortSignal): Promise<Out
     const lot = frozenLots[index];
     const checkpoint = checkpoints[index];
     if (!checkpoint || checkpoint.status !== "sent" || checkpoint.videoUploadedAt || checkpoint.step === "returned") continue;
+    // The office finished this lot itself; it is left as it is (auctioneerOnlineLotService.ts).
+    if (checkpoint.finishedInAuctioneer) continue;
     // A lot only accepts one link. Competing receipts must not replace each other.
     if (lotVideoSources(lot)[0] !== receipt.sourceUrl) continue;
     let frozen: string | null;

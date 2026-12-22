@@ -2467,3 +2467,144 @@ describe.sequential("A send tries again by itself while Auctioneer is unavailabl
     expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery.status).toBe("failed");
   });
 });
+
+/*
+   Owner 2026-12-22 (826110, Erik Parker): the send failed at its last step
+   after the photos arrived, the office finished the lot by hand and posted it
+   online, and the contract stayed in Incoming with only Retry on offer. Retry
+   would have put a lot with bids on it back on the Lotting Board.
+*/
+describe.sequential("A lot already online in Auctioneer when its send is retried", () => {
+  const photo = "https://images.sellsnap.store/online.jpg";
+  // Auctioneer keeps the pushed To-Do job, so a lot the office finished by
+  // hand still says it awaits Asset Insight.
+  const remote = (status: string) => ({
+    id: "upstream-1", status, lotNumber: "82", conditionReportDone: false, photos: [], awaitingAssetInsightReinspection: true,
+  });
+  const refused = () => new Auctioneer2ClientError("Auctioneer 2.0 rejected the request with status 400: Estimated value is invalid.", {
+    statusCode: 400, code: "auctioneer2_upstream_error", upstreamStatus: 400,
+  });
+  const wrote = () => [upstream.patchLot, upstream.uploadLotPhotos, upstream.setLotVideo, upstream.completeConditionReport,
+    upstream.uploadConditionReportPdf, upstream.submitLot, upstream.markArrived, upstream.pushToAssetInsight]
+    .reduce((calls, mock) => calls + mock.mock.calls.length, 0);
+
+  async function readyWork(reportType: "asset" | "lotListing" = "asset") {
+    const user = await createUser();
+    const lots = [{ lot_id: "truck", auctioneer_source_key: "source-1", lot_number: "82", title: "Silverado", image_urls: [photo] }];
+    const report = reportType === "asset" ? await createReport(user._id, lots) : await createLotListingReport(user._id, lots);
+    const work = await createLinkedScheduleAWorkItem({ userId: user._id, reportId: report._id, reportType, lots,
+      cycleKey: "already-online", contractId: "contract-online", assignmentUserId: user._id, deliveryStatus: "ready" });
+    return { userId: String(user._id), workItemId: String(work._id) };
+  }
+
+  /** The first send fails, at `complete-cr` unless `fail` says otherwise. */
+  async function failedSend(options: { completeContract?: boolean; reportType?: "asset" | "lotListing"; fail?: () => void } = {}) {
+    crPdf.buildLotConditionReportPdf.mockResolvedValue({ bytes: Buffer.from("%PDF-1.7"), filename: "lot.pdf" });
+    const work = await readyWork(options.reportType);
+    if (options.fail) options.fail(); else upstream.completeConditionReport.mockRejectedValueOnce(refused());
+    const send = () => queueAuctioneerDelivery(work.workItemId, work.userId, { destination: "LottingBoard", completeContract: options.completeContract === true });
+    await send();
+    await expect(runAuctioneerDeliveryJob(work.workItemId)).rejects.toThrow();
+    for (const mock of Object.values(upstream)) mock.mockClear();
+    return { ...work, retry: async () => { await send(); await runAuctioneerDeliveryJob(work.workItemId); } };
+  }
+
+  it.each([
+    ["asset", "Live", "Lot 82 is already online in Auctioneer, so this send was marked finished and nothing there was changed."],
+    ["lotListing", "Live", "Lot 82 is already online in Auctioneer, so this send was marked finished and nothing there was changed."],
+    ["asset", "Sold", "Lot 82 has already been through its sale in Auctioneer, so this send was marked finished and nothing there was changed."],
+    ["asset", "Invoiced", "Lot 82 has already been through its sale in Auctioneer, so this send was marked finished and nothing there was changed."],
+  ] as const)("finishes a retried %s send without writing anything when the lot is %s", async (reportType, status, note) => {
+    const { workItemId, userId, retry } = await failedSend({ reportType });
+    upstream.getLot.mockResolvedValue(remote(status));
+    await retry();
+
+    expect(wrote()).toBe(0);
+    const saved = await AuctioneerWorkItem.findById(workItemId).lean();
+    expect(saved).toMatchObject({ status: "sent", delivery: { status: "sent",
+      lots: [{ status: "sent", finishedInAuctioneer: { status, at: expect.any(Date) } }] } });
+    expect(saved?.activeContractKey).toBeUndefined();
+    expect(saved?.delivery.lots[0].conditionReportCompletedAt).toBeUndefined();
+    expect(await getAuctioneerDeliverySummary(workItemId, userId)).toMatchObject({ state: "sent", canSend: false, error: null, notes: [note] });
+  });
+
+  it("says so when the report's photos never reached the online lot", async () => {
+    const { workItemId, userId, retry } = await failedSend({ fail: () => upstream.uploadLotPhotos.mockRejectedValueOnce(refused()) });
+    upstream.getLot.mockResolvedValue(remote("Live"));
+    await retry();
+    expect(wrote()).toBe(0);
+    expect((await getAuctioneerDeliverySummary(workItemId, userId)).notes).toEqual([
+      "Lot 82 is already online in Auctioneer, so this send was marked finished and nothing there was changed. " +
+        "Not all of this report's photos reached Auctioneer. Tell the office if they need them.",
+    ]);
+  });
+
+  it("still closes the user's part when the send asked for it", async () => {
+    const { workItemId, userId, retry } = await failedSend({ completeContract: true });
+    upstream.getLot.mockResolvedValue(remote("Live"));
+    await retry();
+    expect(wrote()).toBe(0);
+    expect(upstream.closeContractPartForUser).toHaveBeenCalledTimes(1);
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery).toMatchObject({ status: "sent", contractClose: { userId } });
+  });
+
+  it.each(["OpToDo", "Withdrawn"])("sends the rest as before when the lot is %s", async (status) => {
+    const { workItemId, retry } = await failedSend();
+    upstream.getLot.mockResolvedValue(remote(status));
+    await retry();
+    expect(upstream.completeConditionReport).toHaveBeenCalledTimes(1);
+    const saved = await AuctioneerWorkItem.findById(workItemId).lean();
+    expect(saved?.delivery.status).toBe("sent");
+    expect(saved?.delivery.lots[0].finishedInAuctioneer).toBeUndefined();
+  });
+
+  it("leaves a first send as it was", async () => {
+    const { workItemId, userId } = await readyWork();
+    upstream.getLot.mockResolvedValue(remote("Live"));
+    await queueAuctioneerDelivery(workItemId, userId, { destination: "LottingBoard", completeContract: false });
+    await runAuctioneerDeliveryJob(workItemId);
+    expect(upstream.uploadLotPhotos).toHaveBeenCalledTimes(1);
+    expect(upstream.completeConditionReport).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores only the missing PDF when the condition report had already gone in", async () => {
+    const { workItemId, retry } = await failedSend({ fail: () => upstream.uploadConditionReportPdf.mockRejectedValueOnce(refused()) });
+    upstream.getLot.mockResolvedValue(remote("Live"));
+    await retry();
+    expect(upstream.uploadConditionReportPdf).toHaveBeenCalledTimes(1);
+    expect(wrote()).toBe(1);
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery.status).toBe("sent");
+  });
+
+  describe("created by the send itself (an Unknown Lot)", () => {
+    async function failedUnknown(fail: () => void) {
+      crPdf.buildLotConditionReportPdf.mockResolvedValue({ bytes: Buffer.from("%PDF-1.7"), filename: "lot.pdf" });
+      const work = await readyWork();
+      await AuctioneerWorkItem.collection.updateOne({ _id: new mongoose.Types.ObjectId(work.workItemId) },
+        { $set: { kind: "unknown", "snapshot.lots": [], "delivery.lots": [] } });
+      const send = () => queueAuctioneerDelivery(work.workItemId, work.userId, { destination: "LottingBoard", completeContract: false });
+      upstream.getLot.mockResolvedValue({ id: "created-lot", status: "AwaitingArrival", photos: [] });
+      fail();
+      await send();
+      await expect(runAuctioneerDeliveryJob(work.workItemId)).rejects.toThrow();
+      for (const mock of Object.values(upstream)) mock.mockClear();
+      upstream.getLot.mockResolvedValue({ ...remote("Live"), id: "created-lot" });
+      await send();
+      await runAuctioneerDeliveryJob(work.workItemId);
+      return (await AuctioneerWorkItem.findById(work.workItemId).lean())!;
+    }
+
+    it("is left alone on Retry", async () => {
+      const saved = await failedUnknown(() => upstream.completeConditionReport.mockRejectedValueOnce(refused()));
+      expect(wrote()).toBe(0);
+      expect(saved.delivery).toMatchObject({ status: "sent", lots: [{ createdLotId: "created-lot", finishedInAuctioneer: { status: "Live" } }] });
+    });
+
+    it("still gets its missing PDF on Retry", async () => {
+      const saved = await failedUnknown(() => upstream.uploadConditionReportPdf.mockRejectedValueOnce(refused()));
+      expect(upstream.uploadConditionReportPdf).toHaveBeenCalledTimes(1);
+      expect(wrote()).toBe(1);
+      expect(saved.delivery).toMatchObject({ status: "sent", lots: [{ conditionReportPdfStoredAt: expect.any(Date) }] });
+    });
+  });
+});

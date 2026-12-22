@@ -1961,3 +1961,126 @@ describe.sequential("Incoming when Auctioneer 2.0 is slow", () => {
     });
   });
 });
+
+/*
+   Owner 2026-12-22: "Contract 826110 is still in my Incoming queue despite
+   being online for the 28th" (Erik Parker). Its send had failed, and Incoming
+   kept it for good without asking Auctioneer where the lot was.
+*/
+describe.sequential("A failed send whose lot is already online leaves Incoming", () => {
+  const online = (status: string) => ({ id: "lot-1", status, lotNumber: "82", conditionReportDone: false, awaitingAssetInsightReinspection: true });
+
+  async function failedSend(suffix: string, changes: Record<string, unknown> = {}) {
+    const owner = String((await createUser(suffix))._id);
+    upstream.listIncomingContracts.mockResolvedValue([]);
+    upstream.listIncomingTasks.mockResolvedValue([assignedTask(owner)]);
+    const [row] = await integration.listAuctioneerIncoming(true, owner);
+    const claim = await integration.claimAuctioneerIncoming(row.cycleKey, owner, "asset");
+    await AuctioneerWorkItem.updateOne({ _id: claim.workItemId }, { $set: {
+      status: "report_created", linkedReportModel: "AssetReport", linkedReportId: new mongoose.Types.ObjectId(),
+      "delivery.status": "failed", "delivery.lastError": "Auctioneer 2.0 rejected the request with status 409.", "delivery.failedAt": new Date(),
+      "delivery.attempts": 2, "delivery.manifest": { previewData: { lots: [{ lot_number: "82" }] } },
+      "delivery.lots.0.status": "failed", "delivery.lots.0.step": "completing_condition_report",
+      "delivery.lots.0.lastError": "Auctioneer 2.0 rejected the request with status 409.", "delivery.lots.0.photosUploadedAt": new Date(),
+      ...changes,
+    } });
+    // The lot has left To-Do, so Auctioneer no longer lists it as assigned.
+    upstream.listIncomingTasks.mockResolvedValue([]);
+    upstream.getLot.mockReset();
+    return { owner, workItemId: String(claim.workItemId) };
+  }
+  const contracts = async (owner: string, force = true) =>
+    (await integration.listAuctioneerIncoming(force, owner)).map((row) => row.contractId);
+
+  it.each(["Live", "Sold"])("when the lot is %s", async (status) => {
+    const { owner, workItemId } = await failedSend(`online-${status}`);
+    upstream.getLot.mockResolvedValue(online(status));
+    expect(await contracts(owner)).toEqual([]);
+
+    expect(upstream.getLot.mock.calls).toEqual([["lot-1"]]);
+    const saved = await AuctioneerWorkItem.findById(workItemId).lean();
+    expect(saved).toMatchObject({ status: "sent", delivery: { status: "sent", completedAt: expect.any(Date),
+      lots: [{ status: "sent", finishedInAuctioneer: { status, at: expect.any(Date) } }] } });
+    expect(saved?.activeContractKey).toBeUndefined();
+    expect(saved?.delivery.lastError).toBeUndefined();
+    expect(saved?.delivery.closeLeftOpen).toBeUndefined();
+    expect(integration.deliveryNotes(saved)).toEqual([expect.stringMatching(/^Lot 82 (is already online|has already been through its sale) in Auctioneer/)]);
+    // Finished for good: not asked about again.
+    expect(await contracts(owner)).toEqual([]);
+    expect(upstream.getLot).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the part is still open when the failed send was to close it", async () => {
+    const { owner, workItemId } = await failedSend("online-close", { "delivery.completeContract": true });
+    upstream.getLot.mockResolvedValue(online("Live"));
+    expect(await contracts(owner)).toEqual([]);
+    expect(integration.deliveryNotes(await AuctioneerWorkItem.findById(workItemId).lean())).toContain(
+      "Your part of the contract is still open. This lot was finished in Auctioneer, not by this send. Use Close my part when you're ready.");
+  });
+
+  it.each(["OpToDo", "Lotting", "Withdrawn", ""])("but not when Auctioneer has it as '%s'", async (status) => {
+    const { owner, workItemId } = await failedSend(`not-online-${status || "blank"}`);
+    upstream.getLot.mockResolvedValue(online(status));
+    expect(await contracts(owner)).toEqual(["contract-1"]);
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery.status).toBe("failed");
+  });
+
+  it("asks at most every two minutes unless Incoming is refreshed, and never fails the list", async () => {
+    const { owner } = await failedSend("online-later");
+    upstream.getLot.mockRejectedValue(new Auctioneer2ClientError("Auctioneer 2.0 did not respond before the timeout.", { statusCode: 504, code: "auctioneer2_timeout" }));
+    expect(await contracts(owner)).toEqual(["contract-1"]);
+    upstream.getLot.mockResolvedValue(online("Live"));
+    expect(await contracts(owner, false)).toEqual(["contract-1"]);
+    expect(upstream.getLot).toHaveBeenCalledTimes(1);
+    expect(await contracts(owner)).toEqual([]);
+  });
+
+  it("does not ask about a lot Auctioneer still lists as assigned", async () => {
+    const { owner } = await failedSend("still-assigned");
+    upstream.listIncomingTasks.mockResolvedValue([assignedTask(owner)]);
+    expect(await contracts(owner)).toEqual(["contract-1"]);
+    expect(upstream.getLot).not.toHaveBeenCalled();
+  });
+
+  it("keeps the contract while another of its lots is not online", async () => {
+    const { owner, workItemId } = await failedSend("one-of-two", {
+      "delivery.lots.1": { sourceKey: "second", sourceLotId: "lot-2", status: "pending" },
+      "delivery.manifest": { previewData: { lots: [{ lot_number: "82" }, { lot_number: "83" }] } },
+    });
+    upstream.getLot.mockImplementation(async (lotId: string) => online(lotId === "lot-1" ? "Live" : "OpToDo"));
+    expect(await contracts(owner)).toEqual(["contract-1"]);
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery.lots.map((lot) => lot.status)).toEqual(["failed", "pending"]);
+  });
+
+  it("keeps the contract while a lot split out of the online one was never created", async () => {
+    // Until the send creates it, a split lot's checkpoint names its parent.
+    const { owner, workItemId } = await failedSend("split-lot", {
+      "delivery.lots.1": { sourceKey: "split", sourceLotId: "lot-1", status: "pending" },
+      "delivery.manifest": { previewData: { lots: [{ lot_number: "82" }, { lot_number: "83", auctioneer_source_parent_key: "parent" }] } },
+    });
+    upstream.getLot.mockResolvedValue(online("Live"));
+    expect(await contracts(owner)).toEqual(["contract-1"]);
+    expect((await AuctioneerWorkItem.findById(workItemId).lean())?.delivery.lots.map((lot) => lot.status)).toEqual(["failed", "pending"]);
+  });
+
+  it("leaves a send alone that was retried while Auctioneer was being asked", async () => {
+    const { owner, workItemId } = await failedSend("retried-meanwhile");
+    upstream.getLot.mockImplementation(async () => {
+      await AuctioneerWorkItem.updateOne({ _id: workItemId }, { $set: { "delivery.status": "queued" } });
+      return online("Live");
+    });
+    await contracts(owner);
+    expect(await AuctioneerWorkItem.findById(workItemId).lean()).toMatchObject({ status: "report_created", delivery: { status: "queued", lots: [{ status: "failed" }] } });
+  });
+
+  it.each([
+    ["a draft not sent yet", { "delivery.status": "ready" }],
+    ["a send still going", { "delivery.status": "sending" }],
+    ["a reconnected report", { reportRecovery: { reportId: new mongoose.Types.ObjectId(), sourceKey: "k", serial: "s", lotNumber: "1", reconnectedBy: "a", reconnectedAt: new Date() } }],
+  ])("never touches %s", async (name, changes) => {
+    const { owner } = await failedSend(`untouched-${name.replace(/\W/g, "-")}`, changes);
+    upstream.getLot.mockResolvedValue(online("Live"));
+    expect(await contracts(owner)).toEqual(["contract-1"]);
+    expect(upstream.getLot).not.toHaveBeenCalled();
+  });
+});

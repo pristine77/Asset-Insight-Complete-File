@@ -144,6 +144,12 @@ export interface IAuctioneerDeliveryLotCheckpoint {
   lotNumberKept?: { requested: string; at: Date };
   /** Auctioneer would not take the lot's video, so the lot went without it (owner 2026-12-19). */
   videoSkipped?: { reason: string; at: Date };
+  /**
+   * The send had failed and the office finished the lot itself: it was already
+   * online (or sold, `status` says which), so the rest was not sent and nothing
+   * there was changed (owner 2026-12-22, auctioneerOnlineLotService.ts).
+   */
+  finishedInAuctioneer?: { status: string; at: Date };
 }
 
 /**
@@ -520,6 +526,10 @@ const DeliveryLotCheckpointSchema = new Schema<IAuctioneerDeliveryLotCheckpoint>
     },
     videoSkipped: {
       type: new Schema({ reason: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
+      default: undefined,
+    },
+    finishedInAuctioneer: {
+      type: new Schema({ status: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
       default: undefined,
     },
   },

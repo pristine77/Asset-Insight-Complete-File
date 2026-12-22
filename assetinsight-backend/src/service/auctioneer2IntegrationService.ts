@@ -84,6 +84,11 @@ import {
   returnProposalReviewItems,
 } from "./auctioneer2Client.js";
 import {
+  clearOnlineLotChecksForTests,
+  finishFailedSendsAlreadyOnline,
+  finishedInAuctioneerNote,
+} from "./auctioneerOnlineLotService.js";
+import {
   AUCTIONEER_LOT_REASSIGNED,
   type AuctioneerHandOverCandidate,
   auctioneerLotReassignedMessage,
@@ -1285,6 +1290,7 @@ export function clearAuctioneer2IncomingCacheForTests() {
   incomingListReads.clear();
   lastGoodIncomingSources.clear();
   reassignedAwayUnavailableUntil = 0;
+  clearOnlineLotChecksForTests();
   clearScheduleADescriptionCacheForTests();
   clearSalvageAppraisalCacheForTests();
 }
@@ -2054,6 +2060,9 @@ async function buildAuctioneerIncoming(
     }
     // A Proposal the office moved to this user from someone else (owner 2026-12-08).
     await settleMovedProposalsWithin(userId, source);
+    // A failed send whose lot the office has since put online (owner 2026-12-22, 826110).
+    await finishFailedSendsAlreadyOnline(
+      userId, new Set(source.tasks.map((raw) => String(normalizeTask(raw).lotId || "")).filter(Boolean)), force);
   }
   const contracts = source.contracts.map(normalizeAuctioneer2Contract).filter((c): c is NormalizedContract => Boolean(c));
   const captureStates = await AuctioneerContractClose.find({ user: userId, contractId: { $in: contracts.map(c => c.id) } }).lean();
@@ -4001,6 +4010,12 @@ export function deliveryNotes(workItem: IAuctioneerWorkItem | any): string[] {
     }
     if (checkpoint?.videoSkipped?.reason) {
       notes.push(`${name} went without its video. ${String(checkpoint.videoSkipped.reason).trim()}`);
+    }
+    const finishedThere = String(checkpoint?.finishedInAuctioneer?.status ?? "").trim();
+    if (finishedThere) {
+      const photos = workItem.delivery.manifest?.photoUrlsByLot?.[index];
+      const hadPhotos = !Array.isArray(photos) || photos.length > 0;
+      notes.push(finishedInAuctioneerNote(name, finishedThere, hadPhotos && !checkpoint.photosUploadedAt));
     }
   });
   const leftOpen = workItem.delivery?.closeLeftOpen;

@@ -139,6 +139,22 @@ describe.sequential("late lot videos for Auctioneer 2.0", () => {
     expect(mocks.setLotVideo).toHaveBeenCalledExactlyOnceWith("a2-schedule-a-lot", link);
   });
 
+  it("leaves a lot the office finished itself as it is (owner 2026-12-22, 826110)", async () => {
+    const reportId = await report();
+    const video = await publicVideo(reportId);
+    await delivery(reportId, {
+      kind: "scheduleA",
+      checkpoints: [
+        { sourceKey: "line-1", sourceLotId: "a2-online-lot", status: "sent", step: "sent", finishedInAuctioneer: { status: "Live", at: new Date() } },
+        { sourceKey: "line-2", sourceLotId: "a2-other", status: "sent", step: "sent" },
+        { sourceKey: "line-3", sourceLotId: "a2-third", status: "sent", step: "sent", videoUploadedAt: new Date() },
+      ],
+    });
+    expect(await sendLateAuctioneerVideos()).toBe(0);
+    expect(mocks.setLotVideo).not.toHaveBeenCalled();
+    expect((await receipt(video)).auctioneerVideoCheckedAt).toBeInstanceOf(Date);
+  });
+
   it("waits while the delivery is being sent, and sends once it has finished", async () => {
     const reportId = await report();
     const video = await publicVideo(reportId);

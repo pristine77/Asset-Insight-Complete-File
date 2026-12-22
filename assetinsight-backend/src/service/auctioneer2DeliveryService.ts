@@ -68,6 +68,7 @@ import { resolveScheduleAMapping } from "./auctioneerScheduleAMapping.js";
 import { requiresScheduleAItem, scheduleAParentLotId } from "./auctioneerScheduleAItemLink.js";
 import { assertAuctioneerVideoReceipt } from "./auctioneer2VideoManifest.js";
 import { isSaleEventPendingWorkItem } from "./auctioneerSaleEventPending.js";
+import { onlineOrSoldStatus } from "./auctioneerOnlineLotService.js";
 import {
   assertAuctioneerRecoveryLot,
   normalizeRecoverySerial,
@@ -751,6 +752,27 @@ async function storeLotConditionReportPdf(input: {
   await persistDelivery(workItem);
 }
 
+/**
+ * A retried send whose lot the office has already put online, or sold, is
+ * finished without writing to the lot (A LOT ALREADY ONLINE IS LEFT ALONE,
+ * auctioneerOnlineLotService.ts). A first send is not covered: its photos are
+ * the work itself.
+ */
+async function finishIfAlreadyOnline(
+  workItem: IAuctioneerWorkItem,
+  checkpoint: IAuctioneerDeliveryLotCheckpoint,
+  remote: Auctioneer2Record
+): Promise<boolean> {
+  const status = onlineOrSoldStatus(remote);
+  if (!status) return false;
+  checkpoint.finishedInAuctioneer = { status, at: new Date() };
+  checkpoint.status = "sent";
+  checkpoint.step = "sent";
+  checkpoint.lastError = undefined;
+  await persistDelivery(workItem);
+  return true;
+}
+
 async function deliverScheduleALot(input: {
   workItem: IAuctioneerWorkItem;
   checkpoint: IAuctioneerDeliveryLotCheckpoint;
@@ -762,6 +784,7 @@ async function deliverScheduleALot(input: {
   destination: AuctioneerDeliveryDestination;
   opTaskDescription?: string;
   completedBy: string;
+  retrying: boolean;
 }): Promise<void> {
   const {
     workItem,
@@ -774,6 +797,7 @@ async function deliverScheduleALot(input: {
     destination,
     opTaskDescription,
     completedBy,
+    retrying,
   } = input;
   const lotId = clean(checkpoint.sourceLotId || source.lotId);
   if (!lotId) {
@@ -788,6 +812,7 @@ async function deliverScheduleALot(input: {
     // The provider may have committed a previous completion whose response was lost.
     // Remote final state is stronger evidence than the missing local timestamp.
     const remote = await getLot(lotId);
+    if (retrying && !recovered && await finishIfAlreadyOnline(workItem, checkpoint, remote)) return;
     const final = isFinalRemoteState(remote, destination);
     if (recovered) {
       if (final) {
@@ -935,6 +960,7 @@ async function deliverUnknownLot(input: {
   destination: AuctioneerDeliveryDestination;
   opTaskDescription?: string;
   completedBy: string;
+  retrying: boolean;
 }): Promise<void> {
   const {
     workItem,
@@ -947,9 +973,23 @@ async function deliverUnknownLot(input: {
     destination,
     opTaskDescription,
     completedBy,
+    retrying,
   } = input;
 
   let lotId = clean(checkpoint.createdLotId);
+  if (lotId && retrying) {
+    const created = await getLot(lotId);
+    if (checkpoint.conditionReportCompletedAt && onlineOrSoldStatus(created)) {
+      // Its condition report went in before the office posted it: only the PDF is left.
+      await storeLotConditionReportPdf({ workItem, checkpoint, report, manifest, lotIndex, lotId, completedBy });
+      checkpoint.status = "sent";
+      checkpoint.step = "sent";
+      checkpoint.lastError = undefined;
+      await persistDelivery(workItem);
+      return;
+    }
+    if (await finishIfAlreadyOnline(workItem, checkpoint, created)) return;
+  }
   if (!lotId) {
     if (checkpoint.step === "submitting") {
       await requireUnknownLotReconciliation(
@@ -1669,6 +1709,8 @@ export async function runAuctioneerDeliveryJob(
     }
     await persistDelivery(workItem);
     const completedBy = await completedByFor(workItem);
+    // The user pressed Retry, or this job is trying again by itself.
+    const retrying = Number(workItem.delivery.attempts) > 1 || Number(run?.attempt) > 1;
 
     // A Proposal returns its items for review and creates no lot (owner
     // 2026-10-28, list; 2026-10-29, the older flow). A list Proposal never
@@ -1714,6 +1756,7 @@ export async function runAuctioneerDeliveryJob(
           destination,
           opTaskDescription: opTaskDescription || undefined,
           completedBy,
+          retrying,
         });
       } else {
         try {
@@ -1728,6 +1771,7 @@ export async function runAuctioneerDeliveryJob(
             destination,
             opTaskDescription: opTaskDescription || undefined,
             completedBy,
+            retrying,
           });
         } catch (error) {
           if (!(error instanceof ProposalHeldForReview)) throw error;
