@@ -9,7 +9,7 @@ export { auctioneerSaleCurrency, savedContractCurrency } from "../utils/auctione
  */
 import { createHash } from "crypto";
 import { buildAuctioneerVideoManifest } from "./auctioneer2VideoManifest.js";
-import { assertAuctioneerContractSendOpen, assertAuctioneerContractCaptureRevision, getAuctioneerContractCaptureState, assertNoQueuedContinuationUpload, beginAuctioneerContractClose, confirmAuctioneerContractClose, withAuctioneerContractOperation, auctioneerContractStateId, carryUnsentCaptureIntoCurrentOpening, getAuctioneerContractCaptureStates, reportedCaptureRevision } from "./auctioneerContractCloseService.js";
+import { assertAuctioneerContractSendOpen, assertAuctioneerContractCaptureRevision, getAuctioneerContractCaptureState, assertNoQueuedContinuationUpload, beginAuctioneerContractClose, confirmAuctioneerContractClose, withAuctioneerContractOperation, auctioneerContractStateId, carryUnsentCaptureIntoCurrentOpening, getAuctioneerContractCaptureStates, reportedCaptureRevision, isAssignedLotCapture, openingForAssignedLot, recordOpeningByOffice } from "./auctioneerContractCloseService.js";
 import AuctioneerContractClose from "../models/auctioneerContractClose.model.js";
 import {
   assertSharedProposalSendAllowed,
@@ -2996,7 +2996,10 @@ export async function claimAuctioneerIncoming(
     return claimSalvageAppraisal(cycleKey, userId, reportType);
   }
   if (existing && String(existing.claimedBy) === userId) {
-    if (existing.contractAccessRevision !== undefined) await assertAuctioneerContractSendOpen(existing.contract.id, userId, existing.contractAccessRevision);
+    // An assigned lot's own claim always opens again, as before it named an opening; its send still checks.
+    if (existing.contractAccessRevision !== undefined && !isAssignedLotCapture(existing)) {
+      await assertAuctioneerContractSendOpen(existing.contract.id, userId, existing.contractAccessRevision);
+    }
     if (
       !["claimed", "report_created"].includes(existing.status) ||
       existing.delivery?.status === "sent" ||
@@ -3091,7 +3094,12 @@ export async function claimAuctioneerIncoming(
   return withAuctioneerContractOperation(cycle.contract.id, userId, async lease => {
   // An old cycle cannot hydrate the original lots after its report was deleted
   // or its user's part was closed/reopened. Serialize this admission with close.
-  await assertAuctioneerContractSendOpen(cycle.contract.id, userId);
+  // A lot assigned on its own starts in the current opening (A LOT ASSIGNED
+  // AFTER A CLOSE OR RE-OPEN, auctioneerContractCloseService.ts).
+  const opening = cycle.source === "task" && cycle.tasks.length > 0 && cycle.tasks.every((task) => task.lotId)
+    ? await openingForAssignedLot(cycle.contract.id, userId)
+    : undefined;
+  if (!opening) await assertAuctioneerContractSendOpen(cycle.contract.id, userId);
   const blockingWorkItem = await findBlockingAuctioneerWorkItem(
     cycle.contract.id,
     cycleKey,
@@ -3135,11 +3143,13 @@ export async function claimAuctioneerIncoming(
   );
   try {
     await lease.assertOwned();
+    if (opening?.openedByOffice) await recordOpeningByOffice(cycle.contract.id, userId, opening.accessRevision!);
     const created = await AuctioneerWorkItem.create({
       source: "auctioneer2",
       cycleKey,
       activeContractKey,
       assignmentUserId: new Types.ObjectId(userId),
+      ...(opening?.accessRevision !== undefined ? { contractAccessRevision: opening.accessRevision } : {}),
       contract: {
         id: cycle.contract.id,
         contractNo: cycle.contract.contractNo,

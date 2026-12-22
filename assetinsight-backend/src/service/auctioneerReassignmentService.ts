@@ -59,6 +59,7 @@ import AuctioneerWorkItem from "../models/auctioneerWorkItem.model.js";
 import ReportDraft from "../models/reportDraft.model.js";
 import User from "../models/user.model.js";
 import { auctioneer2ActiveContractKey } from "../utils/auctioneer2WorkItemKeys.js";
+import { isAssignedLotCapture } from "./auctioneerContractCloseService.js";
 import { notifyUser } from "./notificationService.js";
 
 /** One lot (or Proposal) Auctioneer 2.0 says has changed hands, as an Incoming read saw it. */
@@ -119,6 +120,8 @@ export function auctioneerClaimHandOverRefusal(workItem: {
   linkedReportId?: unknown;
   queuedContinuation?: unknown;
   contractAccessRevision?: unknown;
+  snapshot?: { tasks?: unknown[] } | null;
+  sharedProposal?: unknown;
   proposalList?: unknown;
   activeContractKey?: unknown;
   delivery?: { status?: string } | null;
@@ -126,7 +129,8 @@ export function auctioneerClaimHandOverRefusal(workItem: {
   if (workItem.status !== "claimed" || workItem.linkedReportId) return "its report was already sent from their phone";
   if (workItem.delivery?.status && workItem.delivery.status !== "not_ready") return "its report is on its way to Auctioneer";
   if (workItem.queuedContinuation) return "a Create Lot & Continue is still uploading from their phone";
-  if (workItem.contractAccessRevision !== undefined && workItem.contractAccessRevision !== null) return "it is a Re-Open capture";
+  // A lot the office assigned names its opening too since 2026-12-22, and still moves.
+  if (workItem.contractAccessRevision !== undefined && workItem.contractAccessRevision !== null && !isAssignedLotCapture(workItem)) return "it is a Re-Open capture";
   if (workItem.proposalList) return "it is a Proposal list";
   if (typeof workItem.activeContractKey !== "string" || !workItem.activeContractKey) return "it is already closed";
   return null;
@@ -542,7 +546,7 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
         status: "claimed",
         linkedReportId: null,
         queuedContinuation: null,
-        contractAccessRevision: null,
+        contractAccessRevision: workItem.contractAccessRevision ?? null,
         proposalList: null,
         activeContractKey: workItem.activeContractKey,
         "delivery.status": { $in: ["not_ready", null] },
@@ -555,6 +559,8 @@ async function handOverOne(candidate: AuctioneerHandOverCandidate): Promise<Auct
           claimedAt: new Date(),
           auctioneerReassignedAt: reassignedAt,
         },
+        // An opening belongs to one person; the new holder's is found when they send.
+        $unset: { contractAccessRevision: 1 },
       },
       { overwriteImmutable: true }
     );

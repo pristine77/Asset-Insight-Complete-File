@@ -809,6 +809,8 @@ export type AuctioneerAccessRevision = string | number;
 export type AuctioneerCapturePermission = {
   reopen: { allowed: boolean; reason: string | null; reopenUntil: string | null };
   accessRevision?: AuctioneerAccessRevision;
+  /** Auctioneer says this user's part of the contract is open for work now. */
+  canCreateReports?: boolean;
 };
 
 export function validAuctioneerAccessRevision(value: unknown): value is AuctioneerAccessRevision {
@@ -843,7 +845,8 @@ export async function getContractCapturePermission(contractId: string, userId: s
   const reason = typeof reopen.reason === "string" && Object.prototype.hasOwnProperty.call(AUCTIONEER_REOPEN_ERRORS, reopen.reason)
     ? reopen.reason : null;
   return { reopen: { allowed: reopen.allowed, reason, reopenUntil: (reopen.reopenUntil as string) || null },
-    ...(validAuctioneerAccessRevision(data.accessRevision) ? { accessRevision: data.accessRevision } : {}) };
+    ...(validAuctioneerAccessRevision(data.accessRevision) ? { accessRevision: data.accessRevision } : {}),
+    ...(typeof data.canCreateReports === "boolean" ? { canCreateReports: data.canCreateReports } : {}) };
 }
 
 export async function reopenContractForUser(contractId: string, input: { userId: string; reopenedBy: string }) {

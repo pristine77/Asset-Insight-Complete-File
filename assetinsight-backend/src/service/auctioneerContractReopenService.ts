@@ -4,7 +4,7 @@ import User from "../models/user.model.js";
 import AuctioneerWorkItem from "../models/auctioneerWorkItem.model.js";
 import AuctioneerContractClose from "../models/auctioneerContractClose.model.js";
 import { Auctioneer2ClientError, getContractCapturePermission, listIncomingContracts, reopenContractForUser } from "./auctioneer2Client.js";
-import { assertNoQueuedContinuationUpload, auctioneerContractStateId, getAuctioneerContractCaptureState, withAuctioneerContractOperation } from "./auctioneerContractCloseService.js";
+import { assertNoQueuedContinuationUpload, auctioneerContractStateId, getAuctioneerContractCaptureState, reopenedCycleKey, withAuctioneerContractOperation } from "./auctioneerContractCloseService.js";
 
 function identity(contractId: unknown, userId: string): string {
   if (!Types.ObjectId.isValid(userId)) throw new Auctioneer2ClientError("Sign in again to view your assigned contracts.", { statusCode: 401, code: "invalid_user" });
@@ -37,8 +37,8 @@ export async function getAuctioneerCapturePermission(contractId: unknown, userId
   await requireAssignment(id, userId);
   const state = await getAuctioneerContractCaptureState(id, userId);
   try {
-    const permission = await getContractCapturePermission(id, userId);
-    return { ...permission, ...(state?.status === "reopen_pending" ? { confirmationPending: true } : {}) };
+    const { reopen, accessRevision } = await getContractCapturePermission(id, userId);
+    return { reopen, ...(accessRevision !== undefined ? { accessRevision } : {}), ...(state?.status === "reopen_pending" ? { confirmationPending: true } : {}) };
   } catch (error) {
     if (error instanceof Auctioneer2ClientError && [404, 405, 501].includes(error.upstreamStatus || 0)) return {
       reopen: { allowed: false, reason: null, reopenUntil: null }, ...(state?.status === "reopen_pending" ? { confirmationPending: true } : {}) };
@@ -85,7 +85,7 @@ export async function reopenAuctioneerContractPart(contractId: unknown, userId: 
       throw error;
     }
     await lease.assertOwned();
-    const confirmedCycleKey = createHash("sha256").update(JSON.stringify(["reopen", id, userId, outcome.accessRevision])).digest("hex");
+    const confirmedCycleKey = reopenedCycleKey(id, userId, outcome.accessRevision);
     const updated = await AuctioneerContractClose.updateOne({ _id: auctioneerContractStateId(id, userId), reopenAttemptId: attemptId, status: "reopen_pending" }, {
       $set: { status: "open", accessRevision: outcome.accessRevision, reopenCycleKey: confirmedCycleKey, reopenedAt: new Date() },
     });

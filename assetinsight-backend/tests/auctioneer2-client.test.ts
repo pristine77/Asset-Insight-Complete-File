@@ -89,6 +89,13 @@ describe("Auctioneer 2.0 client", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("https://auctioneer.example/api/external/contracts/contract%2F1/capture-permission?userId=owner");
   });
 
+  it.each([true, false])("reads whether the user's part is open for work (%s)", async canCreateReports => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ canCreateReports, accessRevision: "44",
+      reopen: { allowed: false, reason: "NOT_CLOSED", reopenUntil: null } }), { status: 200 })));
+    expect(await getContractCapturePermission("contract", "owner")).toEqual({ accessRevision: "44", canCreateReports,
+      reopen: { allowed: false, reason: null, reopenUntil: null } });
+  });
+
   it("keeps Re-Open hidden on a permission response from an older provider", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ captureAllowed: true }), { status: 200 })));
     expect(await getContractCapturePermission("contract", "owner")).toEqual({ reopen: { allowed: false, reason: null, reopenUntil: null } });

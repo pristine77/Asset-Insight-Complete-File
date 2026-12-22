@@ -7,7 +7,7 @@ import AssetReport from "../models/asset.model.js";
 import LotListing from "../models/lotListing.model.js";
 import { ReportActivityDeletion } from "../models/reportActivity.model.js";
 import { withReportSubmissionAdmission, type ReportSubmissionAdmissionLease } from "./reportSubmissionAdmissionService.js";
-import { Auctioneer2ClientError } from "./auctioneer2Client.js";
+import { Auctioneer2ClientError, getContractCapturePermission, type AuctioneerCapturePermission } from "./auctioneer2Client.js";
 
 export const auctioneerContractStateId = (contractId: string, userId: string) => createHash("sha256")
   .update(JSON.stringify([contractId, userId])).digest("hex");
@@ -63,8 +63,22 @@ export async function assertAuctioneerContractCaptureRevision(contractId: string
  * Such a capture now moves into the current opening when its user sends it.
  * Anything that was sent, or started sending, stays fenced; Auctioneer still
  * checks each lot (contract, Schedule A item) when the delivery lands.
+ *
+ * Claiming an assigned lot saves a "pending" entry for it in delivery.lots
+ * before anything is sent. Those entries used to read as a started send, so an
+ * assigned lot never carried (2026-12-22, contract 826224). An entry counts as
+ * started once it has any mark a send leaves on it.
  */
 const NEVER_SENT_DELIVERY_STATES = ["not_ready", "ready"];
+const STARTED_LOT_MARKS = [
+  "step", "createdLotId", "createdSubmissionId", "patchedAt", "photosUploadedAt", "videoUploadedAt",
+  "conditionReportCompletedAt", "conditionReportPdfStoredAt", "arrivedAt", "pushedAt",
+];
+
+function lotSendStarted(lot: unknown): boolean {
+  const entry = (lot ?? {}) as Record<string, unknown>;
+  return entry.status !== "pending" || STARTED_LOT_MARKS.some((mark) => entry[mark] !== undefined && entry[mark] !== null);
+}
 
 type CarryCandidate = {
   claimedBy?: unknown;
@@ -95,7 +109,7 @@ export function captureCarriesIntoCurrentOpening(workItem: CarryCandidate | null
   const delivery = workItem.delivery;
   return NEVER_SENT_DELIVERY_STATES.includes(String(delivery?.status ?? "not_ready")) &&
     Number(delivery?.attempts ?? 0) === 0 &&
-    !delivery?.lots?.length &&
+    !delivery?.lots?.some(lotSendStarted) &&
     !delivery?.queuedAt &&
     !delivery?.contractCompletedAt;
 }
@@ -137,7 +151,10 @@ export async function carryUnsentCaptureIntoCurrentOpening(
     contractAccessRevision: from,
     status: { $in: ["claimed", "report_created"] },
     "delivery.status": { $in: NEVER_SENT_DELIVERY_STATES },
-    "delivery.lots.0": { $exists: false },
+    "delivery.lots": { $not: { $elemMatch: { $or: [
+      { status: { $ne: "pending" } },
+      ...STARTED_LOT_MARKS.map((mark) => ({ [mark]: { $ne: null } })),
+    ] } } },
     "delivery.queuedAt": null,
     "delivery.contractCompletedAt": null,
     $or: [{ "delivery.attempts": { $exists: false } }, { "delivery.attempts": 0 }],
@@ -155,6 +172,77 @@ export async function assertAuctioneerContractSendOpen(contractId: string, userI
       ? "Your part of this contract is already closed or its assignment was removed. Ask the auction team to review it before sending more lots."
       : "Closing your part of this contract is awaiting confirmation. Retry Close my part before sending more lots; the existing reports and photos are unchanged.",
     { statusCode: 409, code: "auctioneer_contract_close_pending_or_confirmed" });
+}
+
+/*
+ * ── A LOT ASSIGNED AFTER A CLOSE OR RE-OPEN (owner 2026-12-22, contract 826224) ──
+ *
+ * Erik sent a lot, the contract was re-opened, and the office gave him another
+ * lot on it. Incoming offered it, but every claim was refused as "an earlier
+ * opening": a claim named no opening, so on a re-opened contract none could
+ * ever pass. The claim now takes the contract's current opening.
+ *
+ * Assigning a lot in Auctioneer 2.0 also opens the person's part again there,
+ * which Asset Insight is not told. So when the part is closed here, Auctioneer
+ * is asked; only its own "yes, open" starts a new opening. A part the person
+ * closed and nobody opened again stays closed, and this never re-opens one.
+ *
+ * Only for a lot Auctioneer already has and lists as this user's: its delivery
+ * updates that lot, so it cannot arrive twice. One already claimed or sent is
+ * refused by the caller (findBlockingAuctioneerWorkItem).
+ */
+export type AssignedLotOpening = {
+  accessRevision?: string | number;
+  /** Auctioneer has the part open while it reads closed here: record it before claiming. */
+  openedByOffice: boolean;
+};
+
+/** Inside the contract-operation lease. Throws, as a send would, when the part is not open. */
+export async function openingForAssignedLot(contractId: string, userId: string): Promise<AssignedLotOpening> {
+  const state = await getAuctioneerContractCaptureState(contractId, userId);
+  if (state?.status === "confirmed") {
+    let permission: AuctioneerCapturePermission | undefined;
+    try {
+      permission = await getContractCapturePermission(contractId, userId);
+    } catch (error) {
+      // An Auctioneer without this answer cannot say the part is open again.
+      if (!(error instanceof Auctioneer2ClientError) || ![404, 405, 501].includes(error.upstreamStatus || 0)) throw error;
+    }
+    if (permission?.canCreateReports === true && permission.accessRevision !== undefined) {
+      return { accessRevision: permission.accessRevision, openedByOffice: true };
+    }
+  }
+  await assertAuctioneerContractSendOpen(contractId, userId, state?.accessRevision);
+  return { accessRevision: state?.accessRevision, openedByOffice: false };
+}
+
+/** Records the opening Auctioneer reported, as a confirmed Re-Open does. Inside the same lease. */
+export async function recordOpeningByOffice(contractId: string, userId: string, accessRevision: string | number): Promise<void> {
+  const state = await getAuctioneerContractCaptureState(contractId, userId);
+  // The send that closed the part may still be saving its result; it belongs to the old opening.
+  const finishing = await AuctioneerWorkItem.exists({ "contract.id": contractId, claimedBy: userId,
+    ...(state?.accessRevision !== undefined ? { contractAccessRevision: state.accessRevision } : {}),
+    "delivery.status": { $in: ["queued", "sending"] } });
+  const updated = finishing ? null : await AuctioneerContractClose.updateOne({ _id: identity(contractId, userId), status: "confirmed" }, {
+    $set: { status: "open", accessRevision, reopenCycleKey: reopenedCycleKey(contractId, userId, accessRevision), reopenedAt: new Date() },
+  });
+  if (updated?.matchedCount !== 1) throw new Auctioneer2ClientError(
+    "Another delivery or close is in progress for this contract. Wait and retry the same action.",
+    { statusCode: 409, code: "auctioneer_contract_operation_busy" });
+}
+
+/** The Incoming row of one opening of a contract, for one user. */
+export const reopenedCycleKey = (contractId: string, userId: string, accessRevision: string | number) =>
+  createHash("sha256").update(JSON.stringify(["reopen", contractId, userId, accessRevision])).digest("hex");
+
+/**
+ * The capture of a lot the office assigned, whatever opening it is in; a
+ * Re-Open capture starts without one, and a Proposal is claimed as a whole.
+ */
+export function isAssignedLotCapture(workItem: {
+  snapshot?: { tasks?: unknown[] } | null; sharedProposal?: unknown; proposalList?: unknown;
+}): boolean {
+  return Boolean(workItem.snapshot?.tasks?.length) && !workItem.sharedProposal && !workItem.proposalList;
 }
 
 /**

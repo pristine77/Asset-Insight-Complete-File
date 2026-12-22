@@ -479,6 +479,14 @@ describe.sequential("Auctioneer per-user contract Re-Open", () => {
     // Sent, or ever attempted: Auctioneer may hold a copy, so it stays fenced.
     expect(captureCarriesIntoCurrentOpening({ ...unsent, delivery: { status: "failed", attempts: 1, lots: [] } }, open)).toBe(false);
     expect(captureCarriesIntoCurrentOpening({ ...unsent, delivery: { status: "ready", attempts: 0, lots: [{}] } }, open)).toBe(false);
+    // Claiming an assigned lot saves its entry before anything is sent; any mark of a send counts as started.
+    const entry = { sourceKey: "a", sourceLotId: "lot-a", status: "pending" };
+    const withLot = (lot: Record<string, unknown>) => ({ ...unsent, delivery: { status: "ready", attempts: 0, lots: [entry, lot] } });
+    expect(captureCarriesIntoCurrentOpening(withLot(entry), open)).toBe(true);
+    for (const started of [{ status: "sent" }, { status: "sending" }, { step: "photos" }, { createdLotId: "made" }, { patchedAt: new Date() },
+      { photosUploadedAt: new Date() }, { conditionReportCompletedAt: new Date() }]) {
+      expect(captureCarriesIntoCurrentOpening(withLot({ ...entry, ...started }), open), JSON.stringify(started)).toBe(false);
+    }
     expect(captureCarriesIntoCurrentOpening({ ...unsent, status: "sent" }, open)).toBe(false);
     // The contract closed again, or its Re-Open not yet confirmed.
     expect(captureCarriesIntoCurrentOpening(unsent, { status: "confirmed", accessRevision: 42 })).toBe(false);
@@ -486,5 +494,177 @@ describe.sequential("Auctioneer per-user contract Re-Open", () => {
     expect(captureCarriesIntoCurrentOpening(unsent, null)).toBe(false);
     // Somebody else's assigned work.
     expect(captureCarriesIntoCurrentOpening({ ...unsent, assignmentUserId: new mongoose.Types.ObjectId() }, open)).toBe(false);
+  });
+});
+
+/*
+ * Owner, 2026-12-22 (contract 826224, "Fix it"): Erik sent a lot, the contract
+ * was re-opened, and the office gave him another lot on it. Incoming showed it
+ * as Available, but every tap answered "This capture belongs to an earlier
+ * opening of the contract". The lot is on an ordinary contract, so it reaches
+ * Incoming only through the assigned-lots feed.
+ */
+describe.sequential("a lot assigned on a contract that was closed or re-opened", () => {
+  const lot = { id: "lot-1480", contractId, lotNumber: "1480", title: "2007 Vanguard Trailer", description: "2007 Vanguard Trailer" };
+
+  /** The office gives this user lot 1480; the contract itself is not in their contracts feed. */
+  function assign(owner: mongoose.Types.ObjectId) {
+    integration.clearAuctioneer2IncomingCacheForTests();
+    upstream.listIncomingContracts.mockResolvedValue([]);
+    upstream.listIncomingTasks.mockResolvedValue([{ id: "task-1480", contractId, contractNumber: "94677", lotId: lot.id,
+      assignedUserId: String(owner), lot, contract: { id: contractId, contractNumber: "94677", eventId: "event-regina-1" } }]);
+    upstream.getContractLots.mockResolvedValue([lot]);
+    upstream.getLot.mockResolvedValue(lot);
+  }
+  async function offered(owner: mongoose.Types.ObjectId) {
+    const row = (await integration.listAuctioneerIncoming(true, String(owner))).find(item => item.contractId === contractId && item.status === "available");
+    expect(row).toMatchObject({ kind: "scheduleA", lotCount: 1 });
+    return row!;
+  }
+  async function reportFor(workItemId: string, owner: mongoose.Types.ObjectId) {
+    const report = await readyReport(owner);
+    await Work.updateOne({ _id: workItemId }, { $set: { status: "report_created", linkedReportId: report._id,
+      linkedReportModel: "AssetReport", "delivery.status": "ready" } });
+  }
+
+  it.each(["asset", "lotListing"] as const)("opens as %s in the re-opened contract's current opening", async reportType => {
+    const owner = await user(`new-lot-${reportType}`); const old = await closed(owner._id);
+    const before = await Work.findById(old._id).lean();
+    expect((await post(owner._id)).status).toBe(200);
+    assign(owner._id);
+    const row = await offered(owner._id);
+    const claim = await integration.claimAuctioneerIncoming(row.cycleKey, String(owner._id), reportType);
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ contractAccessRevision: 42, status: "claimed",
+      selectedReportType: reportType, snapshot: { lots: [expect.objectContaining({ lotId: "lot-1480" })] } });
+    // Tapping it again opens the same capture, and what was sent before is untouched.
+    expect((await integration.claimAuctioneerIncoming(row.cycleKey, String(owner._id), reportType)).workItemId).toBe(claim.workItemId);
+    expect(await Work.findById(old._id).lean()).toEqual(before);
+    expect(upstream.getContractCapturePermission).not.toHaveBeenCalled();
+  });
+
+  it("sends, and then closes the part, in that opening", async () => {
+    const owner = await user("new-lot-send"); await closed(owner._id);
+    expect((await post(owner._id)).status).toBe(200);
+    assign(owner._id);
+    const claim = await integration.claimAuctioneerIncoming((await offered(owner._id)).cycleKey, String(owner._id), "asset");
+    await reportFor(claim.workItemId, owner._id);
+    expect(await integration.queueAuctioneerDelivery(claim.workItemId, String(owner._id), { destination: "LottingBoard" }))
+      .toMatchObject({ accessRevision: 42, state: "queued" });
+    await Work.updateOne({ _id: claim.workItemId }, { $set: { status: "sent", "delivery.status": "sent", "delivery.lots.$[].status": "sent" }, $unset: { activeContractKey: 1 } });
+    const close = await post(owner._id, "close-my-part", { accessRevision: 42 });
+    expect(close.status, JSON.stringify(close.body)).toBe(200);
+    expect((await State.findOne({ user: owner._id, contractId }).lean())?.status).toBe("confirmed");
+  });
+
+  it("stays refused once that lot was sent, whichever capture sent it", async () => {
+    const owner = await user("new-lot-sent"); await closed(owner._id);
+    expect((await post(owner._id)).status).toBe(200);
+    assign(owner._id);
+    const { cycleKey } = await offered(owner._id);
+    await work(owner._id, { delivery: { status: "sent", completeContract: false, attempts: 1, reconciliation: { required: false },
+      lots: [{ sourceKey: "batch", sourceLotId: "lot-1480", status: "sent" }] } });
+    const count = await Work.countDocuments();
+    await expect(integration.claimAuctioneerIncoming(cycleKey, String(owner._id), "asset")).rejects.toMatchObject({ code: "auctioneer_work_item_closed" });
+    expect(await Work.countDocuments()).toBe(count);
+  });
+
+  it.each([false, true])("stays refused, saying the part is closed, while Auctioneer has it closed (re-opened before: %s)", async reopenedBefore => {
+    const owner = await user(`still-closed-${reopenedBefore}`); await closed(owner._id);
+    if (reopenedBefore) {
+      expect((await post(owner._id)).status).toBe(200);
+      await State.updateOne({ user: owner._id, contractId }, { $set: { status: "confirmed" } });
+    }
+    assign(owner._id);
+    const { cycleKey } = await offered(owner._id);
+    const reopens = upstream.reopenContractForUser.mock.calls.length;
+    const { Auctioneer2ClientError } = client;
+    for (const answer of [
+      () => upstream.getContractCapturePermission.mockResolvedValue({ canCreateReports: false, accessRevision: "43", reopen: { allowed: true, reason: null, reopenUntil: null } }),
+      () => upstream.getContractCapturePermission.mockResolvedValue({ reopen: { allowed: true, reason: null, reopenUntil: null } }),
+      () => upstream.getContractCapturePermission.mockRejectedValue(new Auctioneer2ClientError("Not found.", { statusCode: 502, code: "auctioneer2_upstream_error", upstreamStatus: 404 })),
+    ]) {
+      answer();
+      await expect(integration.claimAuctioneerIncoming(cycleKey, String(owner._id), "asset"))
+        .rejects.toMatchObject({ code: "auctioneer_contract_close_pending_or_confirmed", message: expect.stringContaining("already closed") });
+    }
+    expect((await State.findOne({ user: owner._id, contractId }).lean())?.status).toBe("confirmed");
+    expect(upstream.reopenContractForUser).toHaveBeenCalledTimes(reopens);
+    expect(await Work.countDocuments({ claimedBy: owner._id })).toBe(1);
+  });
+
+  it("opens when the office's assignment opened the closed part again in Auctioneer", async () => {
+    const owner = await user("office-opened"); const old = await closed(owner._id);
+    const before = await Work.findById(old._id).lean();
+    assign(owner._id);
+    const { cycleKey } = await offered(owner._id);
+    upstream.getContractCapturePermission.mockResolvedValue({ canCreateReports: true, accessRevision: "44", reopen: { allowed: false, reason: null, reopenUntil: null } });
+    const claim = await integration.claimAuctioneerIncoming(cycleKey, String(owner._id), "asset");
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ contractAccessRevision: "44" });
+    expect(await State.findOne({ user: owner._id, contractId }).lean()).toMatchObject({ status: "open", accessRevision: "44", reopenCycleKey: expect.any(String) });
+    // Only read: nothing was re-opened from here, and the lot sent before is untouched.
+    expect(upstream.reopenContractForUser).not.toHaveBeenCalled();
+    expect(await Work.findById(old._id).lean()).toEqual(before);
+    await reportFor(claim.workItemId, owner._id);
+    expect(await integration.queueAuctioneerDelivery(claim.workItemId, String(owner._id), { destination: "LottingBoard" })).toMatchObject({ state: "queued" });
+  });
+
+  it("waits while the send that closed the part is still finishing, and while a close is unconfirmed", async () => {
+    const owner = await user("still-finishing"); const old = await closed(owner._id);
+    assign(owner._id);
+    const { cycleKey } = await offered(owner._id);
+    upstream.getContractCapturePermission.mockResolvedValue({ canCreateReports: true, accessRevision: "44", reopen: { allowed: false, reason: null, reopenUntil: null } });
+    await Work.updateOne({ _id: old._id }, { $set: { "delivery.status": "sending" } });
+    await expect(integration.claimAuctioneerIncoming(cycleKey, String(owner._id), "asset")).rejects.toMatchObject({ code: "auctioneer_contract_operation_busy" });
+    await State.updateOne({ user: owner._id, contractId }, { $set: { status: "pending" } });
+    await expect(integration.claimAuctioneerIncoming(cycleKey, String(owner._id), "asset")).rejects.toMatchObject({ code: "auctioneer_contract_close_pending_or_confirmed" });
+    expect((await State.findOne({ user: owner._id, contractId }).lean())?.status).toBe("pending");
+    expect(await Work.countDocuments({ claimedBy: owner._id })).toBe(1);
+  });
+
+  it("carries an assigned lot started before the Re-Open and never sent", async () => {
+    const owner = await user("started-before");
+    assign(owner._id);
+    const claim = await integration.claimAuctioneerIncoming((await offered(owner._id)).cycleKey, String(owner._id), "asset");
+    await reportFor(claim.workItemId, owner._id);
+    expect((await Work.findById(claim.workItemId).lean())?.delivery.lots).toMatchObject([{ sourceLotId: "lot-1480", status: "pending" }]);
+    await closed(owner._id);
+    expect((await post(owner._id)).status).toBe(200);
+    expect(await integration.queueAuctioneerDelivery(claim.workItemId, String(owner._id), { destination: "LottingBoard" }))
+      .toMatchObject({ accessRevision: 42, state: "queued" });
+    expect(await Work.findById(claim.workItemId).lean()).toMatchObject({ contractAccessRevision: 42, carriedIntoOpeningAt: expect.any(Date) });
+  });
+
+  it("does not carry one whose send had started", async () => {
+    const owner = await user("send-started");
+    assign(owner._id);
+    const claim = await integration.claimAuctioneerIncoming((await offered(owner._id)).cycleKey, String(owner._id), "asset");
+    await reportFor(claim.workItemId, owner._id);
+    await Work.updateOne({ _id: claim.workItemId }, { $set: { "delivery.lots.0.patchedAt": new Date() } });
+    await closed(owner._id);
+    expect((await post(owner._id)).status).toBe(200);
+    const { carryUnsentCaptureIntoCurrentOpening } = await import("../src/service/auctioneerContractCloseService.js");
+    const saved = (await Work.findById(claim.workItemId).lean())!;
+    // Even from a stale copy that still looks unsent, the saved record decides.
+    const stale = { ...saved, delivery: { ...saved.delivery, lots: [] } };
+    expect(await carryUnsentCaptureIntoCurrentOpening(stale as any, String(owner._id))).toBe(false);
+    await expect(integration.queueAuctioneerDelivery(claim.workItemId, String(owner._id), { destination: "LottingBoard" }))
+      .rejects.toMatchObject({ code: "auctioneer_contract_capture_changed" });
+  });
+
+  it("still moves to someone else when the office reassigns it, without the first person's opening", async () => {
+    const owner = await user("hand-from"); const next = await user("hand-to"); await closed(owner._id);
+    expect((await post(owner._id)).status).toBe(200);
+    assign(owner._id);
+    const { cycleKey } = await offered(owner._id);
+    const claim = await integration.claimAuctioneerIncoming(cycleKey, String(owner._id), "asset");
+    const { handOverReassignedAuctioneerLots } = await import("../src/service/auctioneerReassignmentService.js");
+    const { outcomes } = await handOverReassignedAuctioneerLots([{ cycleKey, contractId, contractNo: "94677", lotId: "lot-1480", lotNumber: "1480",
+      toUserId: String(next._id), reassignedAt: new Date(), trigger: "new_holder" }]);
+    expect(outcomes).toMatchObject([{ outcome: "handed_over", fromUserId: String(owner._id) }]);
+    const moved = await Work.findById(claim.workItemId).lean();
+    expect(String(moved?.claimedBy)).toBe(String(next._id));
+    expect(moved?.contractAccessRevision).toBeUndefined();
+    await reportFor(claim.workItemId, next._id);
+    expect(await integration.queueAuctioneerDelivery(claim.workItemId, String(next._id), { destination: "LottingBoard" })).toMatchObject({ state: "queued" });
   });
 });
