@@ -89,6 +89,15 @@ import {
   finishedInAuctioneerNote,
 } from "./auctioneerOnlineLotService.js";
 import {
+  clearPushedBackLotAnswersForTests,
+  findPushedBackLots,
+  inCurrentRound,
+  isLotPushedBack,
+  nextRoundCycleKey,
+  PUSHED_BACK_NOTE,
+  type SentLot,
+} from "./auctioneerPushedBackLotService.js";
+import {
   AUCTIONEER_LOT_REASSIGNED,
   type AuctioneerHandOverCandidate,
   auctioneerLotReassignedMessage,
@@ -1295,6 +1304,7 @@ export function clearAuctioneer2IncomingCacheForTests() {
   lastGoodIncomingSources.clear();
   reassignedAwayUnavailableUntil = 0;
   clearOnlineLotChecksForTests();
+  clearPushedBackLotAnswersForTests();
   clearScheduleADescriptionCacheForTests();
   clearSalvageAppraisalCacheForTests();
 }
@@ -1472,6 +1482,8 @@ type IncomingCycle = {
   assignedUserName?: string;
   assignedUserEmail?: string;
   accessRevision?: string | number;
+  /** A lot sent before and pushed back by the office: cycleKey is its next round's. */
+  pushedBack?: boolean;
 };
 
 /**
@@ -1787,18 +1799,18 @@ async function settleAuctioneerReassignments(
   force: boolean,
   reassignedAway: Promise<AuctioneerHandOverCandidate[]>
 ) {
-  let candidates = newHolderHandOverCandidates(source.tasks, userId);
+  let candidates = await inCurrentRound(newHolderHandOverCandidates(source.tasks, userId));
   // Cached tasks can render Incoming, but cannot authorize a hand-over: read
   // them afresh, but only when a hand-over could still change something.
   if (!force && candidates.length) {
     if (await handOverMayBePending(candidates, userId)) {
       source.tasks = await loadTasksForUser(userId, true);
-      candidates = newHolderHandOverCandidates(source.tasks, userId);
+      candidates = await inCurrentRound(newHolderHandOverCandidates(source.tasks, userId));
     } else {
       candidates = [];
     }
   }
-  candidates.push(...await reassignedAway);
+  candidates.push(...await inCurrentRound(await reassignedAway));
   if (!candidates.length) return;
   const { affectedUserIds } = await handOverReassignedAuctioneerLots(candidates);
   for (const affected of affectedUserIds) {
@@ -2039,6 +2051,39 @@ export function listAuctioneerIncoming(
   return read;
 }
 
+/**
+ * The assigned lots among these rows whose report was already sent, each with
+ * the key of its next round and whether that round is open already. One that
+ * other unfinished work was claimed for is left out: that work will send it.
+ */
+function sentLotRows(rows: readonly IncomingCycle[], workItems: readonly any[]): Array<SentLot & { row: IncomingCycle; open: boolean }> {
+  const sentAt = new Map<string, number>();
+  const unfinished = new Set<string>();
+  const unfinishedLots = new Set<string>();
+  for (const workItem of workItems) {
+    if (isSentWorkItem(workItem)) {
+      const at = new Date(workItem.delivery?.completedAt ?? 0).getTime() || 0;
+      for (const key of [String(workItem.cycleKey), ...snapshotTaskCycleKeys(workItem)]) {
+        sentAt.set(key, Math.max(at, sentAt.get(key) ?? 0));
+      }
+    } else {
+      unfinished.add(String(workItem.cycleKey));
+      snapshotTaskCycleKeys({ contract: workItem.contract, snapshot: { tasks: workItem.snapshot?.tasks } })
+        .forEach((key) => unfinishedLots.add(key));
+    }
+  }
+  const sentCycleKeys = new Set(sentAt.keys());
+  return rows.flatMap((row) => {
+    const [task] = row.tasks;
+    if (row.source !== "task" || !task?.lotId || !sentCycleKeys.has(row.cycleKey)) return [];
+    const cycleKey = nextRoundCycleKey(row.contract.id, task.lotId, sentCycleKeys);
+    const open = unfinished.has(cycleKey);
+    if (!open && unfinishedLots.has(row.cycleKey)) return [];
+    const assignedAt = Date.parse(textValue(task.raw, ["assetInsightAssignedAt"]) || "");
+    return [{ row, cycleKey, lotId: task.lotId, open, assignedSinceSent: assignedAt > sentAt.get(row.cycleKey)! }];
+  });
+}
+
 async function buildAuctioneerIncoming(
   force: boolean,
   userId: string,
@@ -2144,6 +2189,17 @@ async function buildAuctioneerIncoming(
         }
       });
     });
+  // A lot the office pushed back after its report was sent is offered again,
+  // as new work (auctioneerPushedBackLotService.ts).
+  if (rows.some((row) => row.source === "task" && sentCoverageCycleKeys.has(row.cycleKey))) {
+    const sentLots = sentLotRows(rows, workItems);
+    const pushedBack = await findPushedBackLots(sentLots.filter((lot) => !lot.open), { force, ask: staleSince === undefined });
+    for (const { row, cycleKey, open } of sentLots) {
+      if (!open && !pushedBack.has(cycleKey)) continue;
+      row.cycleKey = cycleKey;
+      row.pushedBack = true;
+    }
+  }
   // A whole-contract Proposal row shows this user's own claim only. It used to
   // show whoever claimed it first, which locked everyone else out ("<name> is
   // working on this contract"); each person now claims their own (owner
@@ -2192,6 +2248,7 @@ async function buildAuctioneerIncoming(
       assignedUserId,
       assignedUserName,
       assignedUserEmail,
+      pushedBack,
     }) => {
       const workItem: any =
         byCycle.get(cycleKey) ||
@@ -2218,13 +2275,16 @@ async function buildAuctioneerIncoming(
       const publicContract = ownedWorkItem?.contract || contract;
       const publicKind = ownedWorkItem?.kind || kind;
       // THE ASSIGNED ITEM COMES FIRST (withAssignedItem).
-      const description = options.describeScheduleA !== false && cycleSource === "task"
-        ? withAssignedItem(
-          savedAssignedLotDescription(ownedWorkItem, contractTasks[0]?.lotId) ||
-            assignedLotDescription(contractTasks, contract.id),
+      const assignedItem = options.describeScheduleA !== false && cycleSource === "task"
+        ? savedAssignedLotDescription(ownedWorkItem, contractTasks[0]?.lotId) ||
+          assignedLotDescription(contractTasks, contract.id)
+        : undefined;
+      const description = assignedItem === undefined
+        ? publicContract.description
+        : withAssignedItem(
+          assignedItem && pushedBack ? `${assignedItem} · ${PUSHED_BACK_NOTE}` : assignedItem,
           publicContract.description
-        )
-        : publicContract.description;
+        );
       const frozenLotCount = ownedWorkItem
         ? ownedWorkItem.snapshot?.lots?.length ||
           ownedWorkItem.snapshot?.tasks?.length ||
@@ -2804,16 +2864,39 @@ async function findIncomingCycle(
   kind: "scheduleA" | "unknown";
   source: "proposalContract" | "task";
 } | null> {
-  for (const cycle of await buildIncomingCycles(source, userId)) {
-    if (cycle.cycleKey !== requestedCycleKey) continue;
-    return {
-      contract: cycle.contract,
-      tasks: cycle.tasks,
-      kind: cycle.kind,
-      source: cycle.source,
-    };
+  const cycles = await buildIncomingCycles(source, userId);
+  const cycle = cycles.find((candidate) => candidate.cycleKey === requestedCycleKey) ??
+    await findPushedBackCycle(cycles, requestedCycleKey);
+  return cycle
+    ? { contract: cycle.contract, tasks: cycle.tasks, kind: cycle.kind, source: cycle.source }
+    : null;
+}
+
+/**
+ * The assigned lot whose next round this key is (auctioneerPushedBackLotService.ts).
+ * Auctioneer is asked afresh, so a row still on screen after the office has
+ * finished the lot cannot start a second report on it.
+ */
+async function findPushedBackCycle(cycles: IncomingCycle[], requestedCycleKey: string): Promise<IncomingCycle | undefined> {
+  const contractIds = [...new Set(cycles.filter((cycle) => cycle.source === "task").map((cycle) => cycle.contract.id))];
+  if (!contractIds.length) return undefined;
+  const workItems = await AuctioneerWorkItem.find({
+    "contract.id": { $in: contractIds },
+    kind: { $ne: SALVAGE_APPRAISAL_KIND },
+    $or: [{ status: { $in: ["claimed", "report_created", "sent"] } }, { "delivery.status": "sent" }],
+  })
+    .select("cycleKey status contract.id snapshot.tasks snapshot.lots.lotId snapshot.lots.submissionId delivery.status delivery.completedAt delivery.lots")
+    .lean();
+  const lot = sentLotRows(cycles, workItems).find((candidate) => candidate.cycleKey === requestedCycleKey);
+  if (!lot) return undefined;
+  if (!await isLotPushedBack(lot.lotId)) {
+    throw new Auctioneer2ServiceError(
+      "This lot is no longer waiting for a new report. The office has finished it or moved it on. Refresh Incoming.",
+      409,
+      "auctioneer_lot_not_pushed_back"
+    );
   }
-  return null;
+  return lot.row;
 }
 
 // Capture the provider data used to create the report. Delivery later re-reads remote
