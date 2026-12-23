@@ -94,6 +94,8 @@ export interface AssetCreateDetails {
     cover_index: number;
     mode: MixedLotMode;
     source_key?: string;
+    // The assigned lot an added lot belongs beside (owner 2026-12-23).
+    source_parent_key?: string;
     source_lot_id?: string;
     source_submission_id?: string;
     // owner 2026-10-28: the chosen Schedule A item (its Auctioneer parent lot).

@@ -371,7 +371,11 @@ export interface IAuctioneerWorkItem extends Document {
    * after the work item was created.
    */
   scheduleAChoices?: IAuctioneerScheduleAChoice[];
-  /** Positive lookup for a continuation whose immutable contract omitted hasScheduleA. */
+  /**
+   * Whether the contract has a Schedule A, as Auctioneer answered when asked.
+   * It wins over contract.hasScheduleA, which is immutable and may be missing
+   * or, on a next form created before 2026-12-23, wrong.
+   */
   scheduleAConfirmed?: boolean;
   /**
    * Present only on a Proposal worked item by item (owner 2026-10-28): the

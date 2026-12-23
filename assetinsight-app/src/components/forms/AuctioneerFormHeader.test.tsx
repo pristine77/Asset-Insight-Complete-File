@@ -79,6 +79,11 @@ it('places the green Continue and red Close actions in one equal-width row', asy
   expect(screen.queryByText(/Submit this report, then open a new form/)).toBeNull();
 });
 
+it('does not call the lots of a contract with an unknown number of them locked', async () => {
+  await mount({ setup: { ...setup, unknownNumberOfLots: true } });
+  expect(screen.getByText('Contract 03434 · Unknown number of lots')).toBeTruthy();
+});
+
 it('keeps Continue and Close connected to their separate existing actions', async () => {
   const { onPress, onSubmit } = await mount();
   await fireEvent.press(screen.getByRole('button', { name: 'Create Lot & Continue' }));

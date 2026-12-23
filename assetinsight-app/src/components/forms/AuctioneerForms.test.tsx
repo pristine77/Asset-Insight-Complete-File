@@ -73,13 +73,16 @@ jest.mock('../camera/NativeAuctionCameraScreen', () => {
 jest.mock('./LotManager', () => {
   const React = require('react');
   const { View, Text, TouchableOpacity } = require('react-native');
-  return { __esModule: true, default: ({ lots, setLots, lockedStructure, onOpenCamera }: any) => {
+  return { __esModule: true, default: ({ lots, setLots, lockedStructure, canAddToLocked, addedLots, sourceLabels, onCreateLot, onOpenCamera }: any) => {
     mockOpenLotCamera = onOpenCamera;
     return <View>
     <Text testID="mock-lot-count">{lots.length}</Text>
     <Text testID="mock-photo-count">{lots.reduce((sum: number, lot: any) => sum + lot.files.length, 0)}</Text>
     <Text testID="mock-restored-lots">{JSON.stringify(lots)}</Text>
     <Text testID="mock-locked">{String(Boolean(lockedStructure))}</Text>
+    <Text testID="mock-added-lots">{JSON.stringify({ canAddToLocked, addedLots, sourceLabels })}</Text>
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel="Add mock lot" onPress={() => onCreateLot()}><Text>Add</Text></TouchableOpacity>
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel="Photograph last mock lot" onPress={() => setLots(lots.map((lot: any, index: number) => index === lots.length - 1 ? { ...lot, files: [{ uri: 'file:///last-lot.jpg', name: 'last.jpg', type: 'image/jpeg' }] } : lot))}><Text>Photograph</Text></TouchableOpacity>
     <TouchableOpacity accessibilityRole="button" accessibilityLabel="Open mock lot camera" onPress={() => onOpenCamera(0)}><Text>Camera</Text></TouchableOpacity>
     <TouchableOpacity accessibilityRole="button" accessibilityLabel="Add fresh test photo" onPress={() => setLots([{ id: 'fresh-capture-lot', mode: 'single_lot', files: [{ uri: 'file:///fresh-photo.jpg', name: 'fresh.jpg', type: 'image/jpeg' }], extraFiles: [], coverIndex: 0 }])}><Text>Add fresh test photo</Text></TouchableOpacity>
   </View>;
@@ -1939,6 +1942,77 @@ describe.each(['asset', 'lotListing'] as const)('%s Incoming lot without photos'
     await fireEvent.press(screen.getByRole('button', { name: 'Add fresh test photo' }));
     expect(Alert.alert).toHaveBeenCalledWith('Upload already started', expect.any(String));
     expect(lotIds()).toEqual(['lot-own']);
+  });
+});
+
+// owner 2026-12-23, contract 826131: an assigned lot whose contract has an
+// "Unknown Number of Lots" takes as many lots as the field worker finds.
+describe.each(['asset', 'lotListing'] as const)('%s assigned lot on an unknown number of lots', type => {
+  const Form = type === 'asset' ? AssetFormSheet : LotListingFormSheet;
+  const upload = type === 'asset' ? assetService.createAssetReport : lotListingService.createLotListing;
+  const added = /^auctioneer-work-parent-added-/;
+  const lots = () => JSON.parse(screen.getByTestId('mock-restored-lots').props.children);
+  const shown = () => JSON.parse(screen.getByTestId('mock-added-lots').props.children);
+  async function mount(unknownNumberOfLots?: true, extraLots: any[] = []) {
+    const current = { ...setup(type), ...(unknownNumberOfLots ? { unknownNumberOfLots } : {}) };
+    const saved = draft(type);
+    jest.mocked(auctioneerService.getSetup).mockResolvedValue(current);
+    jest.mocked(AutoSaveService.getDraft).mockResolvedValue({ ...saved, lots: [...saved.lots, ...extraLots] } as any);
+    jest.mocked(upload).mockReturnValue(new Promise(() => {}));
+    await render(<Form visible auctioneer={current} draftIdToLoad="local-parent" onClose={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('mock-lot-count').props.children).toBe(1 + extraLots.length));
+  }
+  const press = (name: string) => fireEvent.press(screen.getByRole('button', { name }));
+
+  it('adds a lot, photographs it and sends it as a new lot beside the assigned one', async () => {
+    await mount(true);
+    expect(shown()).toEqual({ canAddToLocked: true, addedLots: [false], sourceLabels: ['Lot 157'] });
+    await press('Add mock lot');
+    await waitFor(() => expect(lots()).toHaveLength(2));
+    expect(lots()[1]).toMatchObject({ id: expect.stringMatching(added), mode: 'single_lot' });
+    expect(shown()).toMatchObject({ addedLots: [false, true], sourceLabels: ['Lot 157', 'Added lot 1'] });
+    await press('Photograph last mock lot');
+    await press('Create Lot & Close');
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    const [assigned, extra] = jest.mocked(upload).mock.calls[0][0].mixed_lots!;
+    expect(assigned).toMatchObject({ source_key: 'upstream-key', source_lot_id: 'upstream-lot', count: 1, mode: 'single_lot' });
+    expect(assigned).not.toHaveProperty('source_parent_key');
+    expect(extra).toMatchObject({ source_key: `upstream-key:split:${lots()[1].id}`, source_parent_key: 'upstream-key', count: 1, mode: 'single_lot' });
+    expect(extra).not.toHaveProperty('source_lot_id');
+  });
+
+  it('offers to remove an added lot left without photos, and never the assigned one', async () => {
+    await mount(true);
+    await press('Add mock lot');
+    await waitFor(() => expect(lots()).toHaveLength(2));
+    await press('Create Lot & Close');
+    expect(Alert.alert).toHaveBeenCalledWith('Lots without photos', expect.stringContaining('Added lot 1'), expect.any(Array));
+    expect(upload).not.toHaveBeenCalled();
+    const prompt = jest.mocked(Alert.alert).mock.calls.find(([title]) => title === 'Lots without photos')!;
+    await act(async () => { prompt[2]!.find(choice => choice.text === 'Remove it')!.onPress?.(); });
+    expect(lots().map((lot: any) => lot.id)).toEqual(['auctioneer-work-parent-1']);
+  });
+
+  it('opens the camera on every lot of the form', async () => {
+    await mount(true);
+    await press('Add mock lot');
+    await waitFor(() => expect(lots()).toHaveLength(2));
+    await press('Open mock lot camera');
+    await waitFor(() => expect(mockLatestCamera?.lots).toHaveLength(2));
+    expect(mockLatestCamera).toMatchObject({ lockedStructure: true, sourceLabels: ['Lot 157', 'Added lot 1'] });
+  });
+
+  it('restores added lots from the saved draft even when the contract no longer says so', async () => {
+    await mount(undefined, [{ ...draft(type).lots[0], id: 'auctioneer-work-parent-added-1-abc' }]);
+    expect(screen.getByTestId('mock-photo-count').props.children).toBe(2);
+    expect(shown().canAddToLocked).toBe(false);
+  });
+
+  it('keeps a real Schedule A form at its assigned lots', async () => {
+    await mount();
+    expect(shown()).toMatchObject({ canAddToLocked: false, addedLots: [false] });
+    await press('Add mock lot');
+    expect(lots()).toHaveLength(1);
   });
 });
 

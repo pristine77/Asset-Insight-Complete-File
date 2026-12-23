@@ -3094,6 +3094,7 @@ const AssetForm = forwardRef<AssetFormHandle, Props>(function AssetForm(
                   maxTotalImages={MAX_ASSET_LOT_PHOTOS}
                   analysisImageLimit={50}
                   sourceMappedLots={auctioneer?.kind === "scheduleA"}
+                  unknownNumberOfLots={auctioneer?.unknownNumberOfLots === true}
                   downloadPrefix={(contractNo || "asset").replace(/[^a-zA-Z0-9_-]/g, "-")}
                 />
               </div>

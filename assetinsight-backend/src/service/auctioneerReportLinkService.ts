@@ -396,17 +396,17 @@ export async function resolveAuctioneerReportContext(input: {
      Before the lots get their source keys, so what is left is numbered as if
      the empty lot had never been sent. A Schedule A lot is the line it came
      from, and a listed Proposal item is the appraiser's to capture or remove:
-     neither is ever left out for them.
+     neither is ever left out for them. A lot the user added beside a Schedule A
+     lot is only theirs, and goes when it is empty.
   */
-  if (item.kind !== "scheduleA") {
-    const leftOut = leaveOutEmptyLots(input.details, input.files, (lot) =>
-      !(isProposalListWorkItem(item) && proposalLineIdFromSourceKey(String(lot?.source_key || "").trim())));
-    if (leftOut) {
-      console.log("[AuctioneerReport] left out lots without photos", {
-        workItemId: String(item._id), contractNo: item.contract?.contractNo, leftOut,
-        lots: input.details.mixed_lots.length,
-      });
-    }
+  const leftOut = leaveOutEmptyLots(input.details, input.files, (lot) => item.kind === "scheduleA"
+    ? Boolean(String(lot?.source_parent_key || "").trim())
+    : !(isProposalListWorkItem(item) && proposalLineIdFromSourceKey(String(lot?.source_key || "").trim())));
+  if (leftOut) {
+    console.log("[AuctioneerReport] left out lots without photos", {
+      workItemId: String(item._id), contractNo: item.contract?.contractNo, leftOut,
+      lots: input.details.mixed_lots.length,
+    });
   }
 
   applyCanonicalAuctioneerDetails(input.details, item);

@@ -86,6 +86,13 @@ describe('matching the current Schedule A layout', () => {
     expect(() => pickSavedIncomingDraft([stale], schedule, 'asset')).toThrow(/Schedule A/);
   });
 
+  it('reopens a capture with lots added beside the assigned one, whatever the contract says now', () => {
+    const capture = draft('added', 3, '2026-12-16T12:00:00Z');
+    capture.lots = [{ ...valid.lots[0], mainImages: [] }, { ...capture.lots[0], id: 'auctioneer-work-1-added-1-a', mode: 'single_lot' }];
+    expect(pickSavedIncomingDraft([capture, valid], schedule, 'asset')).toBe('added');
+    expect(pickSavedIncomingDraft([capture, valid], { ...schedule, unknownNumberOfLots: true }, 'asset')).toBe('added');
+  });
+
   it('does not hide an incompatible capture behind an empty matching form', () => {
     const empty = { ...valid, lots: [{ ...valid.lots[0], mainImages: [] }] };
     const stale = draft('stale', 12, '2026-12-16T12:00:00Z');

@@ -101,6 +101,12 @@ type Props = {
    */
   sourceMappedLots?: boolean;
   /**
+   * The assigned lot's contract has an "Unknown Number of Lots" (owner
+   * 2026-12-23): lots are added to the contract, not beneath a Schedule A line,
+   * so the button and tags say so. The lots themselves are kept the same way.
+   */
+  unknownNumberOfLots?: boolean;
+  /**
    * The photos are copied, never analysed: Lot Listing's Arrival Photos
    * (owner, 2026-11-03: "Its just file copy only"). Every lot takes a fixed
    * mode on its own, and the analysis choices and notes are hidden.
@@ -147,6 +153,7 @@ export default function MixedSection({
   allowVideo = true,
   analysisImageLimit,
   sourceMappedLots = false,
+  unknownNumberOfLots = false,
   photosOnly = false,
 }: Props) {
   const [lots, setLots] = useState<MixedLot[]>(value || []);
@@ -450,7 +457,8 @@ export default function MixedSection({
           parentKey,
           lotId: parent?.lotId,
           submissionId: parent?.submissionId,
-          label: parent?.label ? `${parent.label} — added lot` : "Added lot",
+          // lotLabel numbers it on a contract with any number of lots.
+          ...(unknownNumberOfLots ? {} : { label: parent?.label ? `${parent.label} — added lot` : "Added lot" }),
           locked: false,
           severalLots: true,
         }
@@ -1850,6 +1858,9 @@ export default function MixedSection({
   const activeLotHasMode = Boolean(activeLot?.mode);
   const lotLabel = (lot: MixedLot, index: number) =>
     lot.source?.label ||
+    (unknownNumberOfLots && lot.source?.parentKey
+      ? `Added lot ${lots.slice(0, index + 1).filter((item) => item.source?.parentKey).length}`
+      : undefined) ||
     (lot.source?.lotNumber ? `Lot ${lot.source.lotNumber}` : `Lot ${index + 1}`);
   /*
      Owner 2026-10-28: on a Schedule A form only a line ticked "Several lots"
@@ -1859,7 +1870,7 @@ export default function MixedSection({
   */
   const canAddLot = !sourceMappedLots || activeLot?.source?.severalLots === true;
   const isSeveralLotsLine = (lot: MixedLot) =>
-    sourceMappedLots && lot.source?.severalLots === true && !lot.source.parentKey;
+    sourceMappedLots && !unknownNumberOfLots && lot.source?.severalLots === true && !lot.source.parentKey;
   const severalLotsTag = (
     <span
       className="inline-flex shrink-0 items-center rounded-full border border-[var(--app-border)] bg-[var(--app-panel)] px-2 py-0.5 text-[11px] font-semibold leading-4 text-[var(--app-text)]"
@@ -2042,21 +2053,22 @@ export default function MixedSection({
           "Source lot mapping locked", which described the mapping accurately
           and told the reader nothing about what they could do instead.
           On a Schedule A form it shows only for a "Several lots" line
-          (canAddLot, owner 2026-10-28).
+          (canAddLot, owner 2026-10-28). An assigned lot of a contract with an
+          unknown number of lots reads like the Unknown one (2026-12-23).
         */}
         {canAddLot ? (
           <button
             type="button"
             onClick={createLot}
             title={
-              sourceMappedLots
+              sourceMappedLots && !unknownNumberOfLots
                 ? "Add another lot beneath this Schedule A line. It is sent back against the same line."
                 : "Add another lot to this contract."
             }
             className="inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--app-text)] px-4 py-2.5 text-sm font-semibold text-[var(--app-panel)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-2 @min-[560px]:w-auto"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
-            {sourceMappedLots ? "Add lot to this line" : "New lot"}
+            {sourceMappedLots && !unknownNumberOfLots ? "Add lot to this line" : "New lot"}
           </button>
         ) : null}
       </div>

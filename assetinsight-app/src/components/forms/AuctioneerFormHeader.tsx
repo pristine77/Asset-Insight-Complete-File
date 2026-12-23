@@ -18,7 +18,7 @@ export default function AuctioneerFormHeader({ setup, disabled, closeDisabled, s
   // refuses for it.
   const appraisal = setup.kind === 'salvageAppraisal';
   return <View style={[styles.container, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-    <Text style={[styles.title, { color: colors.text }]}>Contract {setup.contract.contractNo}{setup.kind === 'scheduleA' ? ' · Schedule A lots are locked' : setup.proposalList ? ' · Proposal list' : appraisal ? ' · Appraisal' : ''}</Text>
+    <Text style={[styles.title, { color: colors.text }]}>Contract {setup.contract.contractNo}{setup.kind === 'scheduleA' ? setup.unknownNumberOfLots ? ' · Unknown number of lots' : ' · Schedule A lots are locked' : setup.proposalList ? ' · Proposal list' : appraisal ? ' · Appraisal' : ''}</Text>
     <View testID="auctioneer-create-actions" style={styles.actions}>
       {appraisal ? null : <TouchableOpacity accessibilityRole="button" accessibilityLabel="Create Lot & Continue"
         accessibilityHint="Submit this report and open a new form for the same contract."

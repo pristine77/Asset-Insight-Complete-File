@@ -290,6 +290,12 @@ export type AuctioneerWorkItemSetup = {
   requiresScheduleAItem?: boolean;
   scheduleAChoices?: AuctioneerScheduleAChoice[];
   /**
+   * An assigned lot (kind "scheduleA") whose contract has an "Unknown Number
+   * of Lots" in Auctioneer 2.0: the appraiser adds as many lots as there are
+   * (owner 2026-12-23, contract 826131). Its lots then read severalLots true.
+   */
+  unknownNumberOfLots?: true;
+  /**
    * Present only on a Proposal worked from its list (owner 2026-10-28): the
    * items the office pushed to this user, each with the source key a lot
    * carries to capture it. The form starts with one lot per "outstanding"
@@ -1048,6 +1054,7 @@ function normalizeSetup(value: unknown): AuctioneerWorkItemSetup {
     lots: lotValues.map(normalizeLot),
     requiresScheduleAItem: raw.requiresScheduleAItem === true,
     scheduleAChoices: normalizeScheduleAChoices(raw.scheduleAChoices),
+    ...(raw.unknownNumberOfLots === true ? { unknownNumberOfLots: true as const } : {}),
     ...(raw.proposalList !== undefined && normalizeProposalList(raw.proposalList)
       ? { proposalList: normalizeProposalList(raw.proposalList) }
       : {}),

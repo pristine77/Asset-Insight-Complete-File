@@ -9,9 +9,12 @@ import {
   restoreScheduleAItemLinks,
 } from "../src/service/auctioneerReportLinkService.js";
 import {
+  acceptsUncountedLots,
   inheritScheduleAItemLinks,
   lotsMissingScheduleAItem,
   requiresScheduleAItem,
+  savedContractHasScheduleA,
+  tasksHaveScheduleA,
   scheduleAChoicesFromItems,
 } from "../src/service/auctioneerScheduleAItemLink.js";
 import { normalizeAuctioneer2Lot } from "../src/service/auctioneer2IntegrationService.js";
@@ -45,6 +48,46 @@ describe("Schedule A item link (owner 2026-10-28)", () => {
     expect(requiresScheduleAItem(work("unknown", false))).toBe(false);
     expect(requiresScheduleAItem(work("unknown", undefined))).toBe(false);
     expect(requiresScheduleAItem(work("scheduleA", true))).toBe(false);
+  });
+
+  it("lets Auctioneer's own answer win over the contract saved with the work", () => {
+    expect(requiresScheduleAItem(work("unknown", true, { scheduleAConfirmed: false }))).toBe(false);
+    expect(requiresScheduleAItem(work("unknown", false, { scheduleAConfirmed: true }))).toBe(true);
+    expect(requiresScheduleAItem(work("unknown", undefined, { scheduleAConfirmed: true }))).toBe(true);
+    expect(requiresScheduleAItem(work("scheduleA", true, { scheduleAConfirmed: true }))).toBe(false);
+  });
+
+  describe("an unknown number of lots (owner 2026-12-23, contract 826131)", () => {
+    const assigned = (tasks: unknown[], extra: Record<string, unknown> = {}) => {
+      const item = work("scheduleA", undefined, extra);
+      return { ...item, snapshot: { ...item.snapshot, tasks } };
+    };
+
+    it("believes the tasks only when they all give the same answer", () => {
+      expect(tasksHaveScheduleA([{ hasScheduleA: false }, { hasScheduleA: false }])).toBe(false);
+      expect(tasksHaveScheduleA([{ hasScheduleA: true }])).toBe(true);
+      for (const tasks of [[], undefined, [{}], [null], [{ hasScheduleA: "false" }], [{ hasScheduleA: false }, {}],
+        [{ hasScheduleA: false }, { hasScheduleA: true }]]) expect(tasksHaveScheduleA(tasks)).toBeUndefined();
+    });
+
+    it("prefers what the saved contract says over its tasks", () => {
+      expect(savedContractHasScheduleA({ contract: { hasScheduleA: true }, snapshot: { tasks: [{ hasScheduleA: false }] } })).toBe(true);
+      expect(savedContractHasScheduleA({ contract: {}, snapshot: { tasks: [{ hasScheduleA: false }] } })).toBe(false);
+      expect(savedContractHasScheduleA({ contract: {} })).toBeUndefined();
+    });
+
+    it("adds lots only to an assigned lot whose contract certainly has no Schedule A", () => {
+      const none = [{ hasScheduleA: false }];
+      expect(acceptsUncountedLots(assigned(none))).toBe(true);
+      expect(acceptsUncountedLots(work("scheduleA", false))).toBe(true);
+      expect(acceptsUncountedLots(assigned([{ hasScheduleA: true }]))).toBe(false);
+      expect(acceptsUncountedLots(assigned([{}]))).toBe(false);
+      expect(acceptsUncountedLots(work("scheduleA", true))).toBe(false);
+      expect(acceptsUncountedLots(work("unknown", false))).toBe(false);
+      expect(acceptsUncountedLots(assigned(none, { proposalList: { items: [] } }))).toBe(false);
+      expect(acceptsUncountedLots(assigned(none, { reportRecovery: { at: new Date() } }))).toBe(false);
+      expect(acceptsUncountedLots(undefined)).toBe(false);
+    });
   });
 
   it("offers only items ticked Several lots that already have an Auctioneer lot", () => {

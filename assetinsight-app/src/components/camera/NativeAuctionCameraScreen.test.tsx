@@ -341,6 +341,48 @@ it.each(['native', 'sqlite'])('preserves a mismatched fixed %s recovery journal 
   expect(openAuctionCamera).not.toHaveBeenCalled();
 });
 
+// owner 2026-12-23: a contract with an unknown number of lots lets the form add
+// and delete lots beside the assigned one after a camera session was interrupted.
+describe.each(['native', 'sqlite'])('a fixed %s recovery journal beside added lots', (source) => {
+  const context = { ownerId: 'owner', draftId: 'draft', sessionId: 'session' };
+  const added = (id: string, name: string): MixedLot => ({ ...lot, id: `auctioneer-source-added-${id}`, files: [{ ...photo, uri: `file:///${name}.jpg` }] });
+  async function mount(saved: MixedLot[], current: MixedLot[]) {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const journal = { ...context, revision: 7, lots: saved };
+    jest.mocked(OfflineCaptureStore.getPendingCapture).mockResolvedValueOnce(source === 'sqlite' ? journal : null);
+    jest.mocked(loadNativeAuctionCamera).mockResolvedValue({ openAuctionCamera, acknowledgeCapture: jest.fn(async () => true),
+      getPendingCapture: jest.fn().mockResolvedValue(JSON.stringify(journal)) });
+    const input = { ...props(true), lots: current, visible: false, captureContext: context };
+    await render(<NativeAuctionCameraScreen {...input} />);
+    await waitFor(() => expect(alert).toHaveBeenCalled());
+    return { alert, input };
+  }
+
+  it.each([
+    ['added since', [added('a', 'a')], [added('a', 'a'), added('b', 'b')], ['a', 'b']],
+    ['deleted since', [added('a', 'a'), added('b', 'b')], [added('b', 'b')], ['a', 'b']],
+    ['first added since', [], [added('a', 'a')], ['a']],
+  ])('recovers with a lot %s and keeps every photo', async (_label, saved, current, expected) => {
+    const { alert, input } = await mount([{ ...lot, files: [photo] }, ...saved], [lot, ...current]);
+    expect(alert).toHaveBeenCalledWith('Recover camera photos?', expect.any(String), expect.any(Array));
+    await act(async () => { alert.mock.calls[0][2]?.find((button) => button.text === 'Recover photos')?.onPress?.(); });
+    const recovered = input.setLots.mock.calls[0][0] as MixedLot[];
+    expect(recovered.map((item) => item.id)).toEqual([lot.id, ...expected.map((id) => `auctioneer-source-added-${id}`)]);
+    expect(recovered.map((item) => item.files[0].uri)).toEqual([photo.uri, ...expected.map((id) => `file:///${id}.jpg`)]);
+  });
+
+  it.each([
+    ['its assigned lot differs', [{ ...lot, id: 'wrong-assignment' }, added('a', 'a')]],
+    ['it holds a lot that was never added', [lot, { ...lot, id: 'auctioneer-source-2' }]],
+    ['it holds an added lot twice', [lot, added('a', 'a'), added('a', 'b')]],
+    ['an added lot is not one Bundle lot', [lot, { ...added('a', 'a'), mode: 'per_photo' as const }]],
+  ])('still refuses it when %s', async (_label, saved) => {
+    const { alert, input } = await mount(saved, [lot, added('a', 'a')]);
+    expect(alert).toHaveBeenCalledWith('Camera recovery needs review', expect.any(String));
+    expect(input.setLots).not.toHaveBeenCalled();
+  });
+});
+
 it.each(['id', 'title', 'lotNumber', 'sourceLabel'])('fences a changed fixed %s while the native capability response is pending', async (changed) => {
   let finish!: (capabilities: { lockedStructure: boolean }) => void;
   getCameraCapabilities.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));

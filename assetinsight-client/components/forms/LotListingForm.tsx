@@ -2793,6 +2793,7 @@ export default function LotListingForm({
                 allowVideo={!arrivalPhotos}
                 analysisImageLimit={50}
                 sourceMappedLots={auctioneer?.kind === "scheduleA"}
+                unknownNumberOfLots={auctioneer?.unknownNumberOfLots === true}
                 photosOnly={arrivalPhotos}
               />
             </div>

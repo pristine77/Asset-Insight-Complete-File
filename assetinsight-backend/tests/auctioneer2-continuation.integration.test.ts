@@ -497,6 +497,43 @@ describe.sequential("Auctioneer report continuation", () => {
     expect(result.body.data).toMatchObject({ requiresScheduleAItem: true, scheduleAChoices: [] });
   });
 
+  // Owner 2026-12-23, contract 826131: "Unknown Number of Lots" in Auctioneer 2.0.
+  // Its lots can name a Schedule A line, which used to make the next form ask
+  // for an item the contract does not have.
+  it.each(["the parent's tasks", "the current tasks", "Auctioneer when asked"])("asks no Schedule A item on an unknown number of lots, going by %s", async (source) => {
+    const { work, report } = await seed("lotListing");
+    await WorkItem.collection.updateOne({ _id: work._id }, { $set: { "snapshot.lots.0.scheduleALineId": "parts-line",
+      ...(source === "the parent's tasks" ? { "snapshot.tasks": [{ lotId: "old-lot", hasScheduleA: false }] } : {}) } });
+    if (source === "the current tasks") {
+      upstream.contracts.mockResolvedValue([]);
+      upstream.tasks.mockResolvedValue([{ id: "task-1", assignedTo: ownerId, hasScheduleA: false, hasUnknownLots: true,
+        lot: { id: "lot-1", contractId: "contract-1", eventId: "event-1" } }]);
+    }
+    upstream.scheduleAItems.mockResolvedValue({ contractId: "contract-1", hasScheduleA: false, items: [] });
+    const result = await continueRequest(work._id, report._id);
+    expect(result.status).toBe(201);
+    expect(result.body.data).toMatchObject({ kind: "unknown", requiresScheduleAItem: false, scheduleAChoices: [], lots: [] });
+    const { resolveAuctioneerReportContext } = await import("../src/service/auctioneerReportLinkService.js");
+    const details = { auctioneer_work_item_id: result.body.data.workItemId, mixed_lots: [{ mode: "single_lot", count: 1 }, { mode: "single_lot", count: 2 }] };
+    await expect(resolveAuctioneerReportContext({ details, userId: ownerId, reportType: "lotListing" })).resolves.not.toBeNull();
+    // The parent's own contract is never rewritten.
+    expect((await WorkItem.findById(work._id).lean())?.contract).not.toHaveProperty("hasScheduleA");
+  });
+
+  it("still asks for an item when the current tasks say the contract has a Schedule A", async () => {
+    const { work, report } = await seed("lotListing");
+    await WorkItem.collection.updateOne({ _id: work._id }, { $set: { "snapshot.tasks": [{ lotId: "old-lot", hasScheduleA: false }] } });
+    upstream.contracts.mockResolvedValue([]);
+    upstream.tasks.mockResolvedValue([{ id: "task-1", assignedTo: ownerId, hasScheduleA: true,
+      lot: { id: "lot-1", contractId: "contract-1", eventId: "event-1" } }]);
+    upstream.scheduleAItems.mockResolvedValue({ contractId: "contract-1", hasScheduleA: true, items: [
+      { lineId: "tools", title: "Tools", severalLots: true, parentLotId: "tools-lot", lotCount: 1 },
+    ] });
+    const result = await continueRequest(work._id, report._id);
+    expect(result.body.data).toMatchObject({ requiresScheduleAItem: true,
+      scheduleAChoices: [{ lineId: "tools", title: "Tools", parentLotId: "tools-lot" }] });
+  });
+
   it.each(["asset", "lotListing"] as const)("keeps a Schedule A contract's Several lots items on the %s successor and requires one per lot", async (type) => {
     // Owner 2026-10-28: "Create Lot & Continue" on a Schedule A contract must
     // not produce orphan lots; the successor offers the items ticked Several lots.

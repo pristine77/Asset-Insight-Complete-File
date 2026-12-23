@@ -184,6 +184,95 @@ describe.sequential("Schedule A item on a Schedule A contract's extra lots", () 
     expect(upstream.getContractScheduleAItems).not.toHaveBeenCalled();
   });
 
+  /*
+     Owner 2026-12-23, contract 826131: "Unknown Number of Lots" in Auctioneer
+     2.0. A lot assigned on its own is still sent back to that lot; the field
+     worker adds the other lots they find beside it.
+  */
+  describe("an unknown number of lots", () => {
+    const parts = { sourceKey: "parts", lotId: "lot-parts", submissionId: "submission-parts", scheduleALineId: "parts-line" };
+    const contract = (n: number) => ({ id: `contract-u${n}`, contractNo: `U-${n}`, eventId: "event-u" });
+    const snapshot = (hasScheduleA?: boolean) => ({ capturedAt: new Date(), lots: [parts],
+      tasks: [{ id: "task", hasUnknownLots: !hasScheduleA, ...(hasScheduleA === undefined ? {} : { hasScheduleA }) }] });
+
+    it("opens the assigned lot for more lots, and only on a contract without a Schedule A", async () => {
+      const open = async (extra: Record<string, any>) =>
+        integration.getAuctioneerWorkItemSetup(String((await workItem({ kind: "scheduleA", ...extra }))._id), String(ownerId));
+      const uncounted = await open({ contract: contract(1), snapshot: snapshot(false) });
+      expect(uncounted).toMatchObject({ kind: "scheduleA", unknownNumberOfLots: true, requiresScheduleAItem: false });
+      expect(uncounted.lots).toEqual([expect.objectContaining({ sourceKey: "parts", severalLots: true })]);
+      for (const extra of [
+        { contract: contract(2), snapshot: snapshot(true) },
+        { contract: contract(3), snapshot: snapshot() },
+        { contract: { ...contract(4), hasScheduleA: true }, snapshot: snapshot(false) },
+      ]) {
+        const fixed = await open(extra);
+        expect(fixed).not.toHaveProperty("unknownNumberOfLots");
+        expect(fixed.lots[0].severalLots).toBe(false);
+      }
+      // The saved lot keeps what Auctioneer said about its own item.
+      expect((await Work.findById(uncounted.workItemId).lean())?.snapshot.lots[0]).not.toHaveProperty("severalLots");
+    });
+
+    it("sends the assigned lot where it lives and creates the added ones, leaving out an added lot without photos", async () => {
+      const { resolveAuctioneerReportContext } = await import("../src/service/auctioneerReportLinkService.js");
+      const extra = { kind: "scheduleA", contract: contract(5), snapshot: snapshot(false), scheduleAChoices: undefined };
+      const claimed = await workItem(extra);
+      // As the phone sends it: an added lot names its own key and the assigned lot's.
+      const details: any = { auctioneer_work_item_id: String(claimed._id), mixed_lots: [
+        { mode: "single_lot", count: 1, extra_count: 0, video_count: 0, source_key: "parts", source_lot_id: "lot-parts" },
+        { mode: "single_lot", count: 0, extra_count: 0, video_count: 0, source_key: "parts:split:empty", source_parent_key: "parts" },
+        { mode: "single_lot", count: 2, extra_count: 0, video_count: 0, source_key: "parts:split:axle", source_parent_key: "parts" },
+      ] };
+      await resolveAuctioneerReportContext({ details, userId: String(ownerId), reportType: "asset" });
+      expect(details.mixed_lots).toEqual([
+        expect.objectContaining({ count: 1, source_key: "parts", source_lot_id: "lot-parts" }),
+        expect.objectContaining({ count: 2, source_key: "parts:split:axle", source_parent_key: "parts" }),
+      ]);
+      // The assigned lot is never left out, photographed or not.
+      const empty: any = { ...details, mixed_lots: [{ mode: "single_lot", count: 0, extra_count: 0, video_count: 0, source_key: "parts" }] };
+      await resolveAuctioneerReportContext({ details: empty, userId: String(ownerId), reportType: "asset" }).catch(() => undefined);
+      expect(empty.mixed_lots).toHaveLength(1);
+      await Work.deleteOne({ _id: claimed._id });
+
+      const lots = details.mixed_lots.map((lot: any, index: number) => ({ lot_id: `lot-00${index + 1}`, title: index ? "Axle" : "Truck parts",
+        image_indexes: [], auctioneer_source_key: lot.source_key, ...(lot.source_parent_key ? { auctioneer_source_parent_key: lot.source_parent_key } : {}) }));
+      upstream.patchLot.mockResolvedValue({ success: true });
+      const { work } = await linkedAsset(lots, extra);
+      await integration.queueAuctioneerDelivery(String(work._id), String(ownerId), { destination: "LottingBoard" });
+      await delivery.runAuctioneerDeliveryJob(String(work._id));
+      expect(upstream.patchLot.mock.calls.map(([lotId]) => lotId)).toEqual(expect.arrayContaining(["lot-parts"]));
+      expect(upstream.submitLot).toHaveBeenCalledTimes(1);
+      expect(upstream.submitLot.mock.calls[0][0]).toMatchObject({ contractId: "contract-u5", scheduleAParentRef: "lot-parts" });
+      expect((await Work.findById(work._id).lean())?.delivery.status).toBe("sent");
+    });
+
+    it("frees a next form saved asking for an item the contract does not have, and asks again if the office adds one", async () => {
+      upstream.getContractScheduleAItems.mockImplementation(async (contractId: string) => ({ contractId, hasScheduleA: false, items: [] }));
+      const lots = [{ lot_id: "lot-001", auctioneer_source_key: "k1", title: "Axle", image_indexes: [] }];
+      const { work } = await linkedAsset(lots, { contract: { ...contract(6), hasScheduleA: true }, scheduleAChoices: [] });
+      const setup = () => integration.getAuctioneerWorkItemSetup(String(work._id), String(ownerId));
+      expect(await setup()).toMatchObject({ requiresScheduleAItem: false, scheduleAChoices: [] });
+      expect(await Work.findById(work._id).lean()).toMatchObject({ scheduleAConfirmed: false, contract: { hasScheduleA: true } });
+
+      upstream.getContractScheduleAItems.mockImplementation(async (contractId: string) => ({ contractId, hasScheduleA: true, items: ITEMS }));
+      integration.clearAuctioneer2IncomingCacheForTests();
+      expect(await setup()).toMatchObject({ requiresScheduleAItem: true, scheduleAChoices: [TOOLS] });
+
+      // An outage changes nothing.
+      upstream.getContractScheduleAItems.mockRejectedValue(new Error("offline"));
+      integration.clearAuctioneer2IncomingCacheForTests();
+      expect(await setup()).toMatchObject({ requiresScheduleAItem: true, scheduleAChoices: [TOOLS] });
+
+      upstream.getContractScheduleAItems.mockImplementation(async (contractId: string) => ({ contractId, hasScheduleA: false, items: [] }));
+      integration.clearAuctioneer2IncomingCacheForTests();
+      await integration.queueAuctioneerDelivery(String(work._id), String(ownerId), { destination: "LottingBoard" });
+      await delivery.runAuctioneerDeliveryJob(String(work._id));
+      expect(upstream.submitLot).toHaveBeenCalledTimes(1);
+      expect(upstream.submitLot.mock.calls[0][0]).not.toHaveProperty("scheduleAParentRef");
+    });
+  });
+
   it("refuses Send at once for a lot without its Schedule A item, then sends it under the chosen item", async () => {
     const lots = [
       { lot_id: "lot-001", auctioneer_source_key: "k1", title: "Air compressor", image_indexes: [], schedule_a_parent_lot_id: "lot-tools" },

@@ -350,6 +350,12 @@ export interface AuctioneerWorkItemSetup {
   requiresScheduleAItem?: boolean;
   scheduleAChoices?: AuctioneerScheduleAChoice[];
   /**
+   * owner 2026-12-23 (contract 826131): an assigned lot (kind "scheduleA")
+   * whose contract has an "Unknown Number of Lots" in Auctioneer 2.0. The form
+   * may add as many lots as there are. Absent on every other work item.
+   */
+  unknownNumberOfLots?: true;
+  /**
    * owner 2026-10-28: present only for a Proposal worked from its uploaded
    * Schedule A list (kind "unknown", no lots of its own). The form seeds one
    * lot per outstanding item and may add items that were not listed. Absent on
@@ -432,6 +438,7 @@ export function parseAuctioneerSetup(value: unknown): AuctioneerWorkItemSetup {
     salvageAppraisal: rawAppraisal,
     salvageReturn: _salvageReturn,
     alsoWith: _alsoWith,
+    unknownNumberOfLots,
     ...fields
   } = value;
   const proposalList = parseProposalList(rawProposalList);
@@ -450,6 +457,7 @@ export function parseAuctioneerSetup(value: unknown): AuctioneerWorkItemSetup {
     // Older servers send neither field: nothing is required and nothing is offered.
     requiresScheduleAItem: value.requiresScheduleAItem === true,
     scheduleAChoices: parseScheduleAChoices(value.scheduleAChoices),
+    ...(value.kind === 'scheduleA' && unknownNumberOfLots === true ? { unknownNumberOfLots: true } : {}),
     ...(proposalList ? { proposalList } : {}),
     ...(salvageAppraisal ? { salvageAppraisal } : {}),
   } as unknown as AuctioneerWorkItemSetup;

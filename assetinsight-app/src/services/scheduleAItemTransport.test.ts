@@ -59,6 +59,36 @@ describe.each(['asset', 'lotListing'] as const)('%s Schedule A item transport', 
   });
 });
 
+// owner 2026-12-23, contract 826131: a lot added beside an assigned one names both.
+describe.each(['asset', 'lotListing'] as const)('%s lots added beside an assigned one', kind => {
+  const input = { ...details(false), mixed_lots: details(false).mixed_lots.map((lot, index) => ({ ...lot,
+    ...(index ? { source_key: 'line-1:split:added', source_parent_key: 'line-1' } : { source_key: 'line-1', source_lot_id: 'upstream-1' }) })) };
+  const create = () => kind === 'asset'
+    ? assetService.createAssetReport(input as AssetCreateDetails, lots)
+    : lotListingService.createLotListing(input as LotListingDetails, lots);
+  const expectBoth = (sent: any) => {
+    expect(sent.mixed_lots[0]).toMatchObject({ source_key: 'line-1', source_lot_id: 'upstream-1' });
+    expect(sent.mixed_lots[0]).not.toHaveProperty('source_parent_key');
+    expect(sent.mixed_lots[1]).toMatchObject({ source_key: 'line-1:split:added', source_parent_key: 'line-1' });
+  };
+
+  it('keeps both keys in the direct upload', async () => {
+    jest.mocked(uploadReportFilesDirectToR2).mockResolvedValue({ reportId: 'report', jobId: 'job', message: 'Accepted' });
+    await create();
+    expectBoth(jest.mocked(uploadReportFilesDirectToR2).mock.calls[0][0].details);
+  });
+
+  it('keeps both keys in the older multipart upload', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      jest.mocked(uploadReportFilesDirectToR2).mockRejectedValue({ response: { status: 404 } });
+      await create();
+      const form = jest.mocked(api.post).mock.calls[0][1] as unknown as TestFormData;
+      expectBoth(JSON.parse(form.parts.find(([name]) => name === 'details')![1] as string));
+    } finally { warning.mockRestore(); }
+  });
+});
+
 it('sends a Schedule A item from a Lot Listing only for Incoming work, like the other Auctioneer lot fields', async () => {
   jest.mocked(uploadReportFilesDirectToR2).mockResolvedValue({ reportId: 'report', jobId: 'job', message: 'Accepted' });
   await lotListingService.createLotListing(details(true, false) as LotListingDetails, lots);

@@ -45,6 +45,13 @@ interface LotManagerProps {
   hideSummary?: boolean; // Hide the internal summary bar (when parent has its own)
   embedded?: boolean; // The listing form already owns the vertical scroll/keyboard viewport.
   lockedStructure?: boolean; // Schedule A preserves its upstream lot order and grouping.
+  /**
+   * An assigned lot on a contract with an "Unknown Number of Lots" (owner
+   * 2026-12-23): Add Lot stays although the assigned lot is locked, and only
+   * the added lots can be deleted. Every lot is still one Bundle lot.
+   */
+  canAddToLocked?: boolean;
+  addedLots?: boolean[];
   sourceLabels?: string[];
   // A short tag beside each source lot's label, e.g. "Several lots" for a
   // Schedule A item that may get more lots (owner 2026-10-28).
@@ -130,6 +137,8 @@ const LotManager = ({
   hideSummary = false,
   embedded = false,
   lockedStructure = false,
+  canAddToLocked = false,
+  addedLots,
   sourceLabels,
   sourceTags,
   sourceDetails,
@@ -324,7 +333,7 @@ const LotManager = ({
     const listedLabel = listedItemLots?.[idx] ? sourceLabels?.[idx] || `Lot ${idx + 1}` : undefined;
     Alert.alert('Delete Lot', listedLabel
       ? `Remove ${listedLabel} from this form? It stays to capture in Auctioneer, and you can add it back from Proposal items.`
-      : `Are you sure you want to delete Lot ${idx + 1}?`, [
+      : `Are you sure you want to delete ${addedLots?.[idx] && sourceLabels?.[idx] || `Lot ${idx + 1}`}?`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -669,7 +678,7 @@ const LotManager = ({
             </View>
           </View>
           <View style={styles.lotHeaderRight}>
-            {!lockedStructure && !photosOnly ? <TouchableOpacity onPress={() => removeLot(idx)} style={styles.deleteBtn}>
+            {(!lockedStructure || addedLots?.[idx]) && !photosOnly ? <TouchableOpacity accessibilityLabel={addedLots?.[idx] ? `Delete ${lotLabel}` : undefined} onPress={() => removeLot(idx)} style={styles.deleteBtn}>
               <Feather name="trash-2" size={18} color="#EF4444" />
             </TouchableOpacity> : null}
             <Feather name={isExpanded ? 'chevron-up' : 'chevron-down'} size={24} color="#6B7280" />
@@ -680,7 +689,7 @@ const LotManager = ({
         {isExpanded && (
           <View style={styles.lotContent}>
             {/* Mode Selection */}
-            <Text style={styles.modeLabel}>{lockedStructure ? 'Schedule A · Bundle grouping is locked' : modeLocked ? 'Listed item · one lot, Bundle grouping is locked' : 'Select Mode:'}</Text>
+            <Text style={styles.modeLabel}>{lockedStructure ? canAddToLocked || addedLots?.[idx] ? 'One lot · Bundle grouping is locked' : 'Schedule A · Bundle grouping is locked' : modeLocked ? 'Listed item · one lot, Bundle grouping is locked' : 'Select Mode:'}</Text>
             {renderModeButtons(lot, idx, modeLocked)}
 
             {lot.mode === 'single_lot' && (
@@ -918,7 +927,7 @@ const LotManager = ({
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Image Lots</Text>
-        {!lockedStructure && !photosOnly ? <TouchableOpacity
+        {(!lockedStructure || canAddToLocked) && !photosOnly ? <TouchableOpacity
           style={styles.addLotBtn}
           onPress={() => {
             const newIdx = onCreateLot();

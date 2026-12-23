@@ -680,6 +680,21 @@ describe.sequential("Auctioneer 2.0 incoming claims", () => {
     ).resolves.toEqual([]);
   });
 
+  // Owner 2026-12-23, contract 826131: Auctioneer says on every task whether the
+  // contract has a Schedule A; without one the claimed lot's form may add lots.
+  it.each([[false, true], [true, undefined], [undefined, undefined]])(
+    "keeps a task's hasScheduleA=%s through the claim into setup", async (hasScheduleA, unknownNumberOfLots) => {
+      const user = await createUser(`unknown-lots-${hasScheduleA}`); const owner = String(user._id);
+      upstream.listIncomingContracts.mockResolvedValue([]);
+      upstream.listIncomingTasks.mockResolvedValue([{ ...assignedTask(owner), ...(hasScheduleA === undefined ? {} : { hasScheduleA, hasUnknownLots: !hasScheduleA }) }]);
+      const [incoming] = await integration.listAuctioneerIncoming(true, owner);
+      const claim = await integration.claimAuctioneerIncoming(incoming.cycleKey, owner, "lotListing");
+      const setup = await integration.getAuctioneerWorkItemSetup(claim.workItemId, owner);
+      expect(setup.kind).toBe("scheduleA");
+      expect(setup.unknownNumberOfLots).toBe(unknownNumberOfLots);
+      expect(setup.lots.map((lot) => lot.severalLots)).toEqual([unknownNumberOfLots === true]);
+    });
+
   it("uses embedded empLots.rowGuid as the canonical known-lot target", async () => {
     const user = await createUser("row-guid");
     upstream.listIncomingTasks.mockResolvedValue([

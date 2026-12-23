@@ -1,4 +1,5 @@
 import type { MixedLot } from '../camera/types';
+import { isAddedLotId } from '../../services/scheduleAItemLotField';
 import type {
   AuctioneerProposalItem,
   AuctioneerProposalItemState,
@@ -166,12 +167,13 @@ export function proposalLotPresentation(
  * Lots of an Incoming form that hold no photos or video at all. Every lot sent
  * needs a main photo, so these are left out (removed) before sending; a listed
  * Proposal item simply stays outstanding. An Appraisal starts with a lot per
- * Auctioneer item and may be captured in other lots (2026-12-23). None on a
- * Schedule A contract, whose lots are fixed, or on an ordinary report.
+ * Auctioneer item and may be captured in other lots (2026-12-23). An assigned
+ * lot is fixed and never listed, only the lots added after it; none on an
+ * ordinary report.
  */
 export function incomingLotsWithoutMedia(setup: AuctioneerWorkItemSetup | undefined, lots: MixedLot[]): MixedLot[] {
-  if (!setup || setup.kind === 'scheduleA') return [];
-  return lots.filter((lot) => !lot.files.length && !lot.extraFiles?.length && !lot.videoFile);
+  if (!setup) return [];
+  return lots.filter((lot) => (setup.kind !== 'scheduleA' || isAddedLotId(lot.id)) && !lot.files.length && !lot.extraFiles?.length && !lot.videoFile);
 }
 
 /** Why Submit stopped for lots without photos, naming each one as the form shows it. */

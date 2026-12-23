@@ -47,11 +47,14 @@ import {
 import {
   SCHEDULE_A_ITEM_REQUIRED_CODE,
   SCHEDULE_A_ITEM_REQUIRED_MESSAGE,
+  acceptsUncountedLots,
   lotsMissingScheduleAItem,
   requiresScheduleAItem,
   sameScheduleAChoices,
+  savedContractHasScheduleA,
   scheduleAParentLotId,
   scheduleAChoicesFromItems,
+  tasksHaveScheduleA,
 } from "./auctioneerScheduleAItemLink.js";
 import LotListing from "../models/lotListing.model.js";
 import ReportJob from "../models/reportJob.model.js";
@@ -975,7 +978,7 @@ function validateAssignedContracts(
    older Proposal (claiming re-reads strictly) and any other is left out
    rather than guessed at — it reappears on the next successful read.
 */
-type ProposalListRead = { items: Auctioneer2ScheduleAItem[] } | undefined;
+type ProposalListRead = { hasScheduleA: boolean; items: Auctioneer2ScheduleAItem[] } | undefined;
 const PROPOSAL_LIST_CACHE_MS = 15_000;
 const proposalListCaches = new Map<string, { value: ProposalListRead; expiresAt: number }>();
 const proposalListPromises = new Map<string, Promise<ProposalListRead>>();
@@ -1002,7 +1005,7 @@ async function readProposalList(
   if (reuse && inFlight) return inFlight;
   const read = Promise.resolve()
     .then(() => (userId ? getContractScheduleAItems(contractId, { userId }) : getContractScheduleAItems(contractId)))
-    .then(({ items }) => ({ items: userId ? proposalItemsPushedTo(items, userId) : items }));
+    .then(({ hasScheduleA, items }) => ({ hasScheduleA, items: userId ? proposalItemsPushedTo(items, userId) : items }));
   if (options.strict) {
     const value = await read;
     proposalListCaches.set(key, { value, expiresAt: Date.now() + PROPOSAL_LIST_CACHE_MS });
@@ -1326,34 +1329,35 @@ export function clearAuctioneer2IncomingCacheForTests() {
    not make every setup open wait for its own timeout.
 */
 const SCHEDULE_A_CHOICES_CACHE_MS = 15_000;
-const scheduleAChoiceCaches = new Map<string, { choices: IAuctioneerScheduleAChoice[] | undefined; expiresAt: number }>();
-const scheduleAChoicePromises = new Map<string, Promise<IAuctioneerScheduleAChoice[] | undefined>>();
+type ContractScheduleA = { hasScheduleA: boolean; choices: IAuctioneerScheduleAChoice[] };
+const scheduleAChoiceCaches = new Map<string, { schedule: ContractScheduleA | undefined; expiresAt: number }>();
+const scheduleAChoicePromises = new Map<string, Promise<ContractScheduleA | undefined>>();
 
-async function readScheduleAChoices(contractId: string): Promise<IAuctioneerScheduleAChoice[] | undefined> {
+async function readContractScheduleA(contractId: string): Promise<ContractScheduleA | undefined> {
   const now = Date.now();
   for (const [key, value] of scheduleAChoiceCaches) {
     if (value.expiresAt <= now && !scheduleAChoicePromises.has(key)) scheduleAChoiceCaches.delete(key);
   }
   const cached = scheduleAChoiceCaches.get(contractId);
-  if (cached && cached.expiresAt > now) return cached.choices;
+  if (cached && cached.expiresAt > now) return cached.schedule;
   const inFlight = scheduleAChoicePromises.get(contractId);
   if (inFlight) return inFlight;
   // The same unfiltered read, made moments ago to check for a Proposal list
   // (see PROPOSAL LISTS), answers this too without asking Auctioneer again.
   const shared = proposalListCaches.get(`${contractId}\u0000`);
   if (shared?.value && shared.expiresAt > now) {
-    const choices = scheduleAChoicesFromItems(shared.value.items);
-    scheduleAChoiceCaches.set(contractId, { choices, expiresAt: shared.expiresAt });
-    return choices;
+    const schedule = { hasScheduleA: shared.value.hasScheduleA, choices: scheduleAChoicesFromItems(shared.value.items) };
+    scheduleAChoiceCaches.set(contractId, { schedule, expiresAt: shared.expiresAt });
+    return schedule;
   }
   const promise = getContractScheduleAItems(contractId)
-    .then(({ items }) => {
-      const choices = scheduleAChoicesFromItems(items);
-      scheduleAChoiceCaches.set(contractId, { choices, expiresAt: Date.now() + SCHEDULE_A_CHOICES_CACHE_MS });
-      return choices;
+    .then(({ hasScheduleA, items }) => {
+      const schedule = { hasScheduleA, choices: scheduleAChoicesFromItems(items) };
+      scheduleAChoiceCaches.set(contractId, { schedule, expiresAt: Date.now() + SCHEDULE_A_CHOICES_CACHE_MS });
+      return schedule;
     })
     .catch((error) => {
-      scheduleAChoiceCaches.set(contractId, { choices: undefined, expiresAt: Date.now() + SCHEDULE_A_CHOICES_CACHE_MS });
+      scheduleAChoiceCaches.set(contractId, { schedule: undefined, expiresAt: Date.now() + SCHEDULE_A_CHOICES_CACHE_MS });
       console.warn("[Auctioneer2] Schedule A items could not be read; keeping the saved choices", {
         contractId,
         code: error instanceof Auctioneer2ClientError ? error.code : "unexpected",
@@ -1371,8 +1375,12 @@ async function readScheduleAChoices(contractId: string): Promise<IAuctioneerSche
 /** The fields a new successor/Re-Open work item is created with. */
 async function initialScheduleAChoices(contract: { id: string; hasScheduleA?: boolean }) {
   if (!requiresScheduleAItem({ kind: "unknown", contract })) return {};
-  const choices = await readScheduleAChoices(contract.id);
-  return choices ? { scheduleAChoices: choices } : {};
+  const schedule = await readContractScheduleA(contract.id);
+  if (!schedule) return {};
+  // Auctioneer answers about the contract itself, so its "no" ends the matter.
+  return schedule.hasScheduleA
+    ? { scheduleAChoices: schedule.choices }
+    : { scheduleAConfirmed: false, scheduleAChoices: [] };
 }
 
 /** Recover the missing Schedule A flag on an existing task-based continuation.
@@ -1403,6 +1411,11 @@ async function recoverContinuationScheduleA(work: Pick<IAuctioneerWorkItem,
  * Brings a saved work item's choices up to date and returns the current list.
  * Only an actual change is written, so opening a setup repeatedly costs one
  * cached read and no write. Sent work never changes again and is left alone.
+ *
+ * A contract Auctioneer says has no Schedule A needs no item (owner
+ * 2026-12-23, contract 826131): next forms saved before then asked for one on
+ * an "Unknown Number of Lots" contract and could never be sent. It keeps being
+ * asked, because the office can still give the contract a Schedule A.
  */
 async function refreshScheduleAChoices(workItem: {
   _id: Types.ObjectId;
@@ -1411,17 +1424,25 @@ async function refreshScheduleAChoices(workItem: {
   delivery?: { status?: string };
   contract: { id: string; hasScheduleA?: boolean };
   scheduleAChoices?: IAuctioneerScheduleAChoice[];
+  scheduleAConfirmed?: boolean;
 }): Promise<IAuctioneerScheduleAChoice[]> {
   const saved = Array.isArray(workItem.scheduleAChoices) ? workItem.scheduleAChoices : [];
-  if (!requiresScheduleAItem(workItem) || workItem.status === "sent" || workItem.delivery?.status === "sent") {
+  const foundWithout = workItem.scheduleAConfirmed === false;
+  if ((!requiresScheduleAItem(workItem) && !foundWithout) ||
+      workItem.status === "sent" || workItem.delivery?.status === "sent") {
     return saved;
   }
-  const current = await readScheduleAChoices(workItem.contract.id);
+  const current = await readContractScheduleA(workItem.contract.id);
   if (!current) return saved;
-  if (!sameScheduleAChoices(saved, current)) {
-    await AuctioneerWorkItem.updateOne({ _id: workItem._id }, { $set: { scheduleAChoices: current } });
+  const changed = {
+    ...(sameScheduleAChoices(saved, current.choices) ? {} : { scheduleAChoices: current.choices }),
+    ...(current.hasScheduleA === foundWithout ? { scheduleAConfirmed: current.hasScheduleA } : {}),
+  };
+  if (Object.keys(changed).length) {
+    await AuctioneerWorkItem.updateOne({ _id: workItem._id }, { $set: changed });
+    Object.assign(workItem, changed);
   }
-  return current;
+  return current.choices;
 }
 
 export function clearAuctioneer2IncomingCacheForUser(userId: string) {
@@ -3520,6 +3541,7 @@ async function freshContinuationContract(parent: any, userId: string) {
     (contract) => contract && isIncomingProposalContract(contract) && contract.id === parent.contract.id &&
       userIdsMatch(String(contract.assignedUserId || ""), userId)
   );
+  let tasksSay: boolean | undefined;
   if (!live) {
     // Incoming also admits assigned Operations tasks, not only Proposals.
     // Check that same live authority using an independent, contract-scoped read.
@@ -3531,6 +3553,7 @@ async function freshContinuationContract(parent: any, userId: string) {
     if (tasks.length) {
       const eventId = reconcileEventIdentity(tasks.map((task) => task.raw));
       live = { ...parent.contract, assignedUserId: userId, eventId, raw: { id: parent.contract.id } };
+      tasksSay = tasksHaveScheduleA(tasks.map((task) => task.raw));
     }
   }
   if (!live) {
@@ -3562,7 +3585,9 @@ async function freshContinuationContract(parent: any, userId: string) {
     );
   }
   const contract = { ...parent.contract, ...savedContractContactNames(parent) };
-  if (contract.hasScheduleA === undefined && live.hasScheduleA === true) contract.hasScheduleA = true;
+  // What the tasks say about their contract now wins over what the parent saved.
+  if (tasksSay !== undefined) contract.hasScheduleA = tasksSay;
+  else if (contract.hasScheduleA === undefined && live.hasScheduleA === true) contract.hasScheduleA = true;
   if (canonicalParentEventId === undefined && (parentEventId ?? live.eventId) !== undefined) {
     contract.eventId = parentEventId ?? live.eventId;
   }
@@ -3580,11 +3605,13 @@ async function createContinuationChild(parent: any, contract: any, cycleKey: str
   const proposalListFields = parent.proposalList
     ? { proposalList: { items: parent.proposalList.items || [], refreshedAt: new Date() } }
     : undefined;
-  // Task-based claims can omit hasScheduleA even when their assigned lot
-  // identifies a Schedule A line. Carry that evidence into the new contract.
-  if (!proposalListFields && contract.hasScheduleA === undefined &&
-      (requiresScheduleAItem(parent) || parent.snapshot?.lots?.some((lot: IAuctioneerSourceLot) => lot.scheduleALineId))) {
-    contract = { ...contract, hasScheduleA: true };
+  // Task-based claims can omit hasScheduleA. Their tasks say it; only when they
+  // do not does an assigned lot that names a Schedule A line decide, because
+  // lots of an "Unknown Number of Lots" contract can name a line too.
+  if (!proposalListFields && contract.hasScheduleA === undefined) {
+    const hasScheduleA = savedContractHasScheduleA(parent) ??
+      (requiresScheduleAItem(parent) || parent.snapshot?.lots?.some((lot: IAuctioneerSourceLot) => lot.scheduleALineId) || undefined);
+    if (hasScheduleA !== undefined) contract = { ...contract, hasScheduleA };
   }
   const scheduleAChoiceFields = proposalListFields || await initialScheduleAChoices(contract);
   try {
@@ -3766,6 +3793,7 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
   // ticked "Several lots" since the work item was created.
   await recoverContinuationScheduleA(workItem);
   const scheduleAChoices = await refreshScheduleAChoices(workItem);
+  const uncountedLots = acceptsUncountedLots(workItem);
   return {
     workItemId: String(workItem._id),
     cycleKey: workItem.cycleKey,
@@ -3785,6 +3813,9 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
     scheduleAChoices: requiresScheduleAItem(workItem)
       ? scheduleAChoices.map(({ lineId, title, parentLotId }) => ({ lineId, title, parentLotId }))
       : [],
+    // An assigned lot on an "Unknown Number of Lots" contract: its form may
+    // add lots (acceptsUncountedLots). Only ever true.
+    ...(uncountedLots ? { unknownNumberOfLots: true } : {}),
     /*
        Owner 2026-10-28: present only for a Proposal worked from its list. The
        user's listed items, each with the source key its lot carries and its
@@ -3838,8 +3869,9 @@ export async function getAuctioneerWorkItemSetup(workItemId: string, userId: str
       ...(lot.conditionReport ? { conditionReport: lot.conditionReport } : {}),
       ...(lot.scheduleALineId ? { scheduleALineId: lot.scheduleALineId } : {}),
       // Always a boolean: snapshots taken before 2026-10-28 have no value,
-      // which means not ticked.
-      severalLots: lot.severalLots === true,
+      // which means not ticked. An unknown number of lots needs no tick; the
+      // saved lot keeps its own, which the reconnect and send checks read.
+      severalLots: uncountedLots || lot.severalLots === true,
       ...(lot.scheduleAItemTitle ? { scheduleAItemTitle: lot.scheduleAItemTitle } : {}),
       ...(lot.services?.length
         ? {
@@ -4527,8 +4559,11 @@ async function queueAuctioneerDeliveryLocked(
       repairedParent = true;
     }
   }
-  if (lotsMissingScheduleAItem(initial, lotsToSend, (index) =>
-    Boolean(checkpoints[index]?.createdLotId) || checkpoints[index]?.status === "sent").length) {
+  const missesItem = () => lotsMissingScheduleAItem(initial, lotsToSend, (index) =>
+    Boolean(checkpoints[index]?.createdLotId) || checkpoints[index]?.status === "sent").length > 0;
+  // Before refusing, ask again: the contract may have no Schedule A after all.
+  if (missesItem()) await refreshScheduleAChoices(initial);
+  if (missesItem()) {
     const message = initial.scheduleAChoices?.length === 0
       ? "Auctioneer has no Schedule A item that accepts additional lots on this contract. Check the item's Several lots setting in Auctioneer before sending."
       : SCHEDULE_A_ITEM_REQUIRED_MESSAGE;

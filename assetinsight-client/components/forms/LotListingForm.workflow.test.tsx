@@ -95,10 +95,12 @@ vi.mock("next/dynamic", async () => {
           value,
           onChange,
           sourceMappedLots,
+          unknownNumberOfLots,
         }: {
           value: MixedLot[];
           onChange: (lots: MixedLot[]) => void;
           sourceMappedLots?: boolean;
+          unknownNumberOfLots?: boolean;
         }) {
           return React.createElement(
             React.Fragment,
@@ -118,6 +120,7 @@ vi.mock("next/dynamic", async () => {
               { "data-testid": "listing-source-locks" },
               JSON.stringify({
                 sourceMappedLots: Boolean(sourceMappedLots),
+                ...(unknownNumberOfLots ? { unknownNumberOfLots } : {}),
                 sources: value.map((lot) => lot.source),
               })
             ),
@@ -2135,6 +2138,11 @@ describe("arrival photos stay separate from report generation", () => {
     expect(screen.queryByTestId("arrival-photo-request-picker")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create Lot Listing" })).toBeInTheDocument();
     expect(mocks.apiGet).not.toHaveBeenCalled();
+  });
+  it("tells the lots section when the contract has an unknown number of lots", async () => {
+    render(<LotListingForm auctioneer={{ ...makeAuctioneerSetup("scheduleA"), unknownNumberOfLots: true }} />);
+    await screen.findByLabelText(/^Contract Number/);
+    expect(screen.getByTestId("listing-source-locks")).toHaveTextContent('"unknownNumberOfLots":true');
   });
   it("retains the assigned Auctioneer contract even when the page has an Arrival query", async () => {
     render(<LotListingForm auctioneer={makeAuctioneerSetup("scheduleA")} />);

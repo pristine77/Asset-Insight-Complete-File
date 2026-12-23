@@ -357,6 +357,15 @@ describe('Schedule A item setup fields', () => {
     expect(() => validateAuctioneerSuccessor(parseAuctioneerSetup(fixture()), parsed)).not.toThrow();
   });
 
+  // owner 2026-12-23, contract 826131
+  it('says a contract has an unknown number of lots only on assigned work the server marks', () => {
+    expect(parseAuctioneerSetup({ ...fixture(), unknownNumberOfLots: true }).unknownNumberOfLots).toBe(true);
+    for (const value of [undefined, false, 'true', 1]) {
+      expect(parseAuctioneerSetup({ ...fixture(), unknownNumberOfLots: value })).not.toHaveProperty('unknownNumberOfLots');
+    }
+    expect(parseAuctioneerSetup({ ...unknownLot(), unknownNumberOfLots: true })).not.toHaveProperty('unknownNumberOfLots');
+  });
+
   it('drops malformed or repeated choices instead of offering an item that cannot be sent', () => {
     const parsed = parseAuctioneerSetup({
       ...unknownLot(),

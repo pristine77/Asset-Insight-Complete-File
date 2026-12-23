@@ -13,7 +13,7 @@ import {
   type ReportTransferHandoff,
 } from "./directR2UploadService";
 import type { ReportWorkflowStage } from './assetService';
-import { scheduleAItemLotField } from './scheduleAItemLotField';
+import { addedLotFields, scheduleAItemLotField } from './scheduleAItemLotField';
 
 export type LotListingMode = 'single_lot' | 'per_item' | 'per_photo';
 
@@ -43,6 +43,8 @@ export interface LotListingDetails {
     cover_index?: number;
     mode: LotListingMode;
     source_key?: string;
+    // The assigned lot an added lot belongs beside (owner 2026-12-23).
+    source_parent_key?: string;
     source_lot_id?: string;
     source_submission_id?: string;
     // owner 2026-10-28: the chosen Schedule A item (its Auctioneer parent lot).
@@ -198,6 +200,7 @@ class LotListingService {
         source_key: details.mixed_lots?.[index]?.source_key,
         source_lot_id: details.mixed_lots?.[index]?.source_lot_id,
         source_submission_id: details.mixed_lots?.[index]?.source_submission_id,
+        ...addedLotFields(details.mixed_lots?.[index]),
         // This rebuild would otherwise drop the Schedule A item the appraiser
         // chose (owner 2026-10-28); the server refuses such a lot.
         ...scheduleAItemLotField(details.mixed_lots?.[index]?.schedule_a_parent_lot_id),

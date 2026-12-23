@@ -9,7 +9,7 @@ import lotListingService, {
 import AutoSaveService from './autoSaveService';
 import OfflineCaptureStore from './offlineCaptureStore';
 import { captureAuthOperation } from './authSessionOperation';
-import { scheduleAItemLotField } from './scheduleAItemLotField';
+import { addedLotFields, scheduleAItemLotField } from './scheduleAItemLotField';
 import { proposalItemLotField } from './proposalItemLotField';
 import { pauseActiveUploads, createUploadOperation, isUploadFinalizing, type UploadOperation } from './uploadCancellation';
 import { LocalMediaStore } from './localMediaStore';
@@ -676,6 +676,8 @@ export const OfflineQueueService = {
       ...scheduleAItemLotField(details.mixed_lots?.[index]?.schedule_a_parent_lot_id),
       // Keep the listed Proposal item this lot captures (owner 2026-10-28).
       ...proposalItemLotField(details.mixed_lots?.[index]?.source_key),
+      // Keep a lot added beside an assigned one its own (owner 2026-12-23).
+      ...addedLotFields(details.mixed_lots?.[index]),
       count: (lot.files ?? []).length,
       extra_count: (lot.extraFiles ?? []).length,
       cover_index: lot.coverIndex || 0,
@@ -721,6 +723,8 @@ export const OfflineQueueService = {
       ...scheduleAItemLotField(details.mixed_lots?.[index]?.schedule_a_parent_lot_id),
       // Keep the listed Proposal item this lot captures (owner 2026-10-28).
       ...proposalItemLotField(details.mixed_lots?.[index]?.source_key),
+      // Keep a lot added beside an assigned one its own (owner 2026-12-23).
+      ...addedLotFields(details.mixed_lots?.[index]),
       count: (lot.files ?? []).length,
       extra_count: (lot.extraFiles ?? []).length,
       cover_index: lot.coverIndex || 0,

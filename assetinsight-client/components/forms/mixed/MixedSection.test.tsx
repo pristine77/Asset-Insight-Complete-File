@@ -22,6 +22,7 @@ function Harness({
   maxTotalImages,
   analysisImageLimit,
   sourceMappedLots,
+  unknownNumberOfLots,
   photosOnly,
   onChange,
 }: {
@@ -30,6 +31,7 @@ function Harness({
   maxTotalImages?: number;
   analysisImageLimit?: number;
   sourceMappedLots?: boolean;
+  unknownNumberOfLots?: boolean;
   photosOnly?: boolean;
   onChange?: (lots: MixedLot[]) => void;
 }) {
@@ -51,6 +53,7 @@ function Harness({
         maxTotalImages={maxTotalImages}
         analysisImageLimit={analysisImageLimit}
         sourceMappedLots={sourceMappedLots}
+        unknownNumberOfLots={unknownNumberOfLots}
         photosOnly={photosOnly}
       />
     </>
@@ -148,6 +151,29 @@ describe("MixedSection workflow", () => {
       const tabs = screen.getAllByRole("tab");
       expect(within(tabs[0]).getByText("Several lots")).toBeInTheDocument();
       expect(within(tabs[2]).queryByText("Several lots")).not.toBeInTheDocument();
+    });
+
+    // Owner 2026-12-23, contract 826131: "Unknown Number of Lots" in Auctioneer 2.0.
+    it("adds any number of lots beside the assigned one on an unknown number of lots", () => {
+      render(<Harness sourceMappedLots unknownNumberOfLots initial={[line("assigned", "line-1", "2741", true)]} />);
+
+      expect(screen.queryByText("Several lots")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /add lot to this line/i })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /new lot/i }));
+      fireEvent.click(screen.getByRole("button", { name: /new lot/i }));
+
+      const rows = JSON.parse(screen.getByTestId("lot-metadata").textContent || "[]");
+      expect(rows).toHaveLength(3);
+      expect(rows[0].source).toMatchObject({ key: "line-1", lotNumber: "2741", locked: true });
+      for (const row of rows.slice(1)) {
+        expect(row).toMatchObject({ mode: "single_lot", source: { parentKey: "line-1", lotId: "upstream-line-1", locked: false } });
+        expect(row.source.key).toMatch(/^line-1:split:/);
+      }
+      expect(rows[1].source.key).not.toBe(rows[2].source.key);
+      const tabs = screen.getAllByRole("tab");
+      expect(tabs[0]).toHaveTextContent("Lot 2741");
+      expect(tabs[1]).toHaveTextContent("Added lot 1");
+      expect(tabs[2]).toHaveTextContent("Added lot 2");
     });
 
     it("keeps New lot on a form that is not Schedule A", () => {

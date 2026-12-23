@@ -140,6 +140,12 @@ it('asks about empty lots on an Appraisal, never on a Schedule A contract or an 
   expect(incomingLotsWithoutMedia(undefined, lots)).toEqual([]);
 });
 
+it('asks about an empty lot added beside an assigned one, never about the assigned one', () => {
+  const assigned = setup({ kind: 'scheduleA', proposalList: undefined, unknownNumberOfLots: true, lots: [{ sourceKey: 'line-a' }] });
+  const added = extra('auctioneer-work-added-1', 0);
+  expect(incomingLotsWithoutMedia(assigned, [extra('auctioneer-work-1', 0), added, extra('auctioneer-work-added-2', 1)])).toEqual([added]);
+});
+
 it('words the Not found confirmation, including photos it would drop', () => {
   expect(proposalNotFoundPrompt(items[0])).toBe('Return Lot 12 · 2019 CAT Forklift to Auctioneer as not found? It will not be captured.');
   const [lot] = auctioneerSeedLots(setup());

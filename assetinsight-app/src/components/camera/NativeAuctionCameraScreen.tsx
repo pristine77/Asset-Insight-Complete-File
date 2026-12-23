@@ -16,6 +16,7 @@ import { CaptureMode, MixedLot, PhotoFile } from './types';
 import { loadNativeAuctionCamera } from './nativeAuctionCameraModule';
 import type { CaptureContext } from '../../services/offlineCaptureTypes';
 import { OfflineCaptureStore } from '../../services/offlineCaptureStore';
+import { isAddedLotId } from '../../services/scheduleAItemLotField';
 import { randomUUID } from 'expo-crypto';
 import { cameraDeadline, CameraDeadlineError } from './cameraDeadline';
 
@@ -66,6 +67,24 @@ const assertFixedLotStructure = (value: unknown, expected: MixedLot[]) => {
     })) {
     throw new FixedLotStructureError('The camera lot layout no longer matches the assigned lots.');
   }
+};
+
+// A contract with an unknown number of lots (owner 2026-12-23) lets the form add
+// and delete lots beside its assigned one, so an interrupted session may hold
+// more or fewer of those than the form does now. The assigned lots must still
+// match exactly; added lots are kept from both sides, so no photo is lost.
+// Returns the form's added lots that the session does not know.
+const assertRecoverableFixedLots = (journal: unknown, current: MixedLot[]): MixedLot[] => {
+  const saved = asObject(journal)?.lots;
+  const assigned = current.filter((lot) => !isAddedLotId(lot.id));
+  if (!Array.isArray(saved)) throw new FixedLotStructureError('The camera session has no lots.');
+  const savedIds = saved.map((lot) => asObject(lot)?.id);
+  if (new Set(savedIds).size !== saved.length ||
+    saved.slice(assigned.length).some((lot) => !isAddedLotId(asObject(lot)?.id) || (asObject(lot)?.mode ?? 'single_lot') !== 'single_lot')) {
+    throw new FixedLotStructureError('The camera lot layout no longer matches the assigned lots.');
+  }
+  assertFixedLotStructure(saved.slice(0, assigned.length), assigned);
+  return current.filter((lot) => isAddedLotId(lot.id) && !savedIds.includes(lot.id));
 };
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
@@ -372,8 +391,8 @@ const NativeAuctionCameraScreen: React.FC<CameraScreenProps> = (props) => {
       }
       const current = latestPropsRef.current;
       const startingPhotos = JSON.stringify(current.lots);
-      if (current.lockedStructure) assertFixedLotStructure(journal, current.lots);
-      const recovered = fallbackJournal ? fallbackJournal.lots as MixedLot[] : normalizeNativeLots(journal, current.lots);
+      const addedSince = current.lockedStructure ? assertRecoverableFixedLots(journal, current.lots) : [];
+      const recovered = [...(fallbackJournal ? fallbackJournal.lots as MixedLot[] : normalizeNativeLots(journal, current.lots)), ...addedSince];
       const count = recovered.reduce((total, lot) => total + lot.files.length + lot.extraFiles.length, 0);
       const videos = recovered.reduce((total, lot) => total + (lot.videoFile ? 1 : 0), 0);
       if (!count && !videos) return;

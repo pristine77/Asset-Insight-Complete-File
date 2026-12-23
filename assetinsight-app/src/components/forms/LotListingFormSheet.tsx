@@ -73,7 +73,7 @@ import auctioneerService, { type ArrivalPhotoRequest, type AuctioneerWorkItemSet
 import { arrivalPhotoSendErrorMessage, auctioneerLotReassigned } from '../../services/auctioneerErrors';
 import { totalFileBytes } from '../../utils/fileBytes';
 import { closeFormForReassignedLot } from './reassignedLotSubmit';
-import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
+import { acceptAuctioneerLots, assignedLotPresentation, auctioneerSeedLots, auctioneerLotSource, canAddAuctioneerLot, hasValidAuctioneerLotStructure, newAddedAuctioneerLot, scheduleAItemLotField } from './auctioneerFormPolicy';
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
 import ProposalListPanel, { useProposalList } from './ProposalListPanel';
 import { incomingLotsWithoutMedia, incomingLotsWithoutMediaPrompt, proposalLotPresentation } from './proposalListPolicy';
@@ -171,6 +171,7 @@ const LotListingFormSheet = ({
   const [activeLotIdx, setActiveLotIdx] = useState(0);
   // owner 2026-10-28: a Proposal worked from its list; inert for every other setup.
   const proposalList = useProposalList({ setup: auctioneer, lots, setLots, setActiveLotIdx, active: visible });
+  const assignedLots = useMemo(() => assignedLotPresentation(auctioneer, lots), [auctioneer, lots]);
   const proposalLots = useMemo(
     () => proposalLotPresentation(auctioneer, lots, proposalList.items),
     [auctioneer, lots, proposalList.items]
@@ -1047,9 +1048,10 @@ const LotListingFormSheet = ({
   // Create a new lot and return its index
   const handleCreateLot = useCallback(() => {
     if (startedUploadMediaLockedRef.current) { alertStartedUploadMedia(); return -1; }
-    if (auctioneer?.kind === 'scheduleA') return -1;
+    const assigned = auctioneer?.kind === 'scheduleA' ? auctioneer : undefined;
+    if (assigned && !canAddAuctioneerLot(assigned)) return -1;
     if (!requireContractNumberForDraft()) return -1;
-    const newLot = createNewLot();
+    const newLot = assigned ? newAddedAuctioneerLot(assigned) : createNewLot();
     setLots((prev) => [...prev, newLot]);
     const newIdx = lots.length;
     if (isAuctionManagementMode) {
@@ -1057,7 +1059,7 @@ const LotListingFormSheet = ({
     }
     setActiveLotIdx(newIdx);
     return newIdx;
-  }, [auctioneer?.kind, isAuctionManagementMode, lots.length, requireContractNumberForDraft, setLots]);
+  }, [auctioneer, isAuctionManagementMode, lots.length, requireContractNumberForDraft, setLots]);
 
   // Open camera for a specific lot. Try again (below) runs the handler from the
   // latest render, so it saves the form as it is when tapped.
@@ -1218,7 +1220,7 @@ const LotListingFormSheet = ({
     if (lotsWithoutMedia.length) {
       const emptyIds = new Set(lotsWithoutMedia.map((lot) => lot.id));
       const remaining = lots.length - emptyIds.size;
-      Alert.alert('Lots without photos', incomingLotsWithoutMediaPrompt(auctioneer, lots, proposalLots?.labels), [
+      Alert.alert('Lots without photos', incomingLotsWithoutMediaPrompt(auctioneer, lots, (assignedLots ?? proposalLots)?.labels), [
         { text: 'Keep capturing', style: 'cancel' },
         { text: lotsWithoutMedia.length === 1 ? 'Remove it' : 'Remove them', style: 'destructive', onPress: () => {
           editLots((previous) => previous.filter((lot) => !emptyIds.has(lot.id)));
@@ -2130,8 +2132,10 @@ const LotListingFormSheet = ({
           <View style={styles.photosSection}>
             <LotManager
               lockedStructure={auctioneer?.kind === 'scheduleA'}
-              sourceLabels={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot, index) => lot.lotNumber ? `Lot ${lot.lotNumber}` : `Lot ${index + 1}`) : proposalLots?.labels}
-              sourceTags={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot) => lot.severalLots ? 'Several lots' : undefined) : proposalLots?.tags}
+              canAddToLocked={canAddAuctioneerLot(auctioneer)}
+              addedLots={assignedLots?.added}
+              sourceLabels={(assignedLots ?? proposalLots)?.labels}
+              sourceTags={(assignedLots ?? proposalLots)?.tags}
               sourceDetails={proposalLots?.details}
               listedItemLots={proposalLots?.listed}
               lots={lots}
@@ -2225,7 +2229,7 @@ const LotListingFormSheet = ({
             lockedStructure={auctioneer?.kind === 'scheduleA'}
             arrivalPhotosOnly={arrivalPhotos}
             allowVideo={!arrivalPhotos}
-            sourceLabels={auctioneer?.kind === 'scheduleA' ? auctioneer.lots.map((lot, index) => lot.lotNumber ? `Lot ${lot.lotNumber}` : `Lot ${index + 1}`) : arrivalPhotos ? [arrivalCameraLabel] : proposalLots?.labels}
+            sourceLabels={assignedLots?.labels ?? (arrivalPhotos ? [arrivalCameraLabel] : proposalLots?.labels)}
             onClose={handleCameraClose}
             lots={lots}
             setLots={setLots}

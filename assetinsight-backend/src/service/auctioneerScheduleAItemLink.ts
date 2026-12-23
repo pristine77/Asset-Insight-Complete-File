@@ -16,6 +16,7 @@ import type {
   IAuctioneerScheduleAChoice,
   IAuctioneerWorkItem,
 } from "../models/auctioneerWorkItem.model.js";
+import { isSaleEventPendingWorkItem } from "./auctioneerSaleEventPending.js";
 
 export const SCHEDULE_A_ITEM_REQUIRED_CODE = "AUCTIONEER_SCHEDULE_A_ITEM_REQUIRED";
 export const SCHEDULE_A_ITEM_REQUIRED_MESSAGE =
@@ -44,12 +45,57 @@ function clean(value: unknown): string {
  * A Proposal worked from its list (owner 2026-10-28) is never affected either:
  * its Schedule A is the list itself, not yet approved, and its lots return
  * against listed items rather than being created under a parent lot.
+ *
+ * scheduleAConfirmed is what Auctioneer answered when asked about the contract
+ * itself; it wins over the contract saved with the work item.
  */
 export function requiresScheduleAItem(workItem: ScheduleAWorkItem | null | undefined): boolean {
   return Boolean(
     workItem && workItem.kind === "unknown" && !workItem.proposalList &&
-    (workItem.contract?.hasScheduleA === true || (workItem.contract?.hasScheduleA === undefined &&
-      workItem.scheduleAConfirmed === true))
+    (workItem.scheduleAConfirmed ?? workItem.contract?.hasScheduleA) === true
+  );
+}
+
+/*
+   ── AN "UNKNOWN NUMBER OF LOTS" CONTRACT (owner 2026-12-23, contract 826131) ──
+
+   A lot assigned on its own is always worked as kind "scheduleA": its report
+   goes back to the Auctioneer lot it came from. That says nothing about its
+   contract. On one with an unknown number of lots ("Truck Parts") the field
+   worker decides how many lots there are, but the form was locked to one and
+   the next form asked for a Schedule A item the contract does not have.
+
+   Auctioneer sends the contract's own answer on every task (GET
+   /tasks/incoming: hasScheduleA), and it treats a contract without a Schedule
+   A as an unknown number of lots. Lots added to such a work item are created
+   beside the assigned one, exactly like the extra lots of an item ticked
+   "Several lots"; Auctioneer asks for that tick only when the contract has a
+   Schedule A.
+*/
+
+/** What Auctioneer's tasks say about their contract; undefined when they do not all agree or do not say. */
+export function tasksHaveScheduleA(tasks: unknown): boolean | undefined {
+  const answers = (Array.isArray(tasks) ? tasks : []).map((task) =>
+    task && typeof task === "object" ? (task as Record<string, unknown>).hasScheduleA : undefined);
+  const [first] = answers;
+  return typeof first === "boolean" && answers.every((answer) => answer === first) ? first : undefined;
+}
+
+/** Whether a saved work item's contract has a Schedule A; undefined when neither it nor its tasks say. */
+export function savedContractHasScheduleA(workItem: any): boolean | undefined {
+  const saved = workItem?.contract?.hasScheduleA;
+  return typeof saved === "boolean" ? saved : tasksHaveScheduleA(workItem?.snapshot?.tasks);
+}
+
+/**
+ * True for an assigned lot whose contract has an unknown number of lots: its
+ * form may add lots. Not a lot still waiting for its sale, because an added
+ * lot is created in a sale, nor a report reconnected to exactly one lot.
+ */
+export function acceptsUncountedLots(workItem: any): boolean {
+  return Boolean(
+    workItem && workItem.kind === "scheduleA" && !workItem.proposalList && !workItem.reportRecovery &&
+    savedContractHasScheduleA(workItem) === false && !isSaleEventPendingWorkItem(workItem)
   );
 }
 

@@ -449,6 +449,14 @@ describe.each(["getSetup", "claim", "continueWorkItem"] as const)("%s Schedule A
     expect(setup.scheduleAChoices).toEqual([]);
   });
 
+  // Owner 2026-12-23, contract 826131.
+  it("says a contract has an unknown number of lots only when the server says true", async () => {
+    expect((await readSetup({ kind: "scheduleA", unknownNumberOfLots: true })).unknownNumberOfLots).toBe(true);
+    for (const value of [undefined, false, "true", 1]) {
+      expect(await readSetup({ kind: "scheduleA", unknownNumberOfLots: value })).not.toHaveProperty("unknownNumberOfLots");
+    }
+  });
+
   it("reads Several lots and the item names from each lot, as given or wrapped", async () => {
     const setup = await readSetup({
       kind: "scheduleA",
