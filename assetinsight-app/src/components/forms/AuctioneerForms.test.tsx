@@ -1857,6 +1857,91 @@ describe.each(['asset', 'lotListing'] as const)('%s Schedule A item choice', typ
   });
 });
 
+// 2026-12-23, contract 826300: an Appraisal starts with a lot for its Auctioneer
+// item, and the appraiser captured everything in lots of their own. The server
+// refused the empty first lot, and the form then locked it as a started upload.
+describe.each(['asset', 'lotListing'] as const)('%s Incoming lot without photos', type => {
+  const Form = type === 'asset' ? AssetFormSheet : LotListingFormSheet;
+  const upload = type === 'asset' ? assetService.createAssetReport : lotListingService.createLotListing;
+  const lot = (id: string, photos: number) => ({ id, mode: 'single_lot' as const, extraImages: [], videoFiles: [], coverIndex: 0,
+    mainImages: Array.from({ length: photos }, (_, index) => ({ uri: `file:///${id}-${index}.jpg`, name: `${id}-${index}.jpg`, type: 'image/jpeg' })) });
+  const seeded = 'auctioneer-work-parent-1';
+  const lotIds = () => JSON.parse(screen.getByTestId('mock-restored-lots').props.children).map((item: any) => item.id);
+  const states = () => jest.mocked(OfflineCaptureStore.setSubmissionState).mock.calls.map(([, state]) => state);
+  const refusal = (status: number, url = `/${type === 'asset' ? 'asset' : 'lot-listing'}/upload-session`) =>
+    ({ config: { url }, message: 'Lot position 1 needs at least one main photo', response: { status, data: { code: 'INVALID_LOT_PHOTO_MAPPING' } } });
+  async function mount(lots: ReturnType<typeof lot>[], submissionState?: 'paused') {
+    const current: AuctioneerWorkItemSetup = { ...setup(type), lots: [], requiresScheduleAItem: false, scheduleAChoices: [],
+      kind: type === 'asset' ? 'salvageAppraisal' : 'unknown' };
+    jest.mocked(auctioneerService.getSetup).mockResolvedValue(current);
+    jest.mocked(AutoSaveService.getDraft).mockResolvedValue({ ...draft(type), lots, submissionState } as any);
+    await render(<Form visible auctioneer={current} draftIdToLoad="local-parent" onClose={jest.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('mock-lot-count').props.children).toBe(lots.length));
+  }
+  const send = (name = 'Create Lot & Close') => fireEvent.press(screen.getByRole('button', { name }));
+  const answer = async (button: string) => {
+    const call = jest.mocked(Alert.alert).mock.calls.filter(([title]) => title === 'Lots without photos').at(-1)!;
+    await act(async () => { call[2]!.find(choice => choice.text === button)!.onPress?.(); });
+  };
+
+  it('asks before sending and sends without the empty lot once it is removed', async () => {
+    jest.mocked(upload).mockReturnValue(new Promise(() => {}));
+    await mount([lot(seeded, 0), lot('lot-own', 2)]);
+    await send();
+    expect(Alert.alert).toHaveBeenCalledWith('Lots without photos', expect.stringContaining('no photos yet: Lot 1.'), expect.any(Array));
+    expect(upload).not.toHaveBeenCalled();
+    expect(states()).toEqual([]);
+    await answer('Remove it');
+    expect(lotIds()).toEqual(['lot-own']);
+    await send();
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    expect(jest.mocked(upload).mock.calls[0][0].mixed_lots?.map(item => item.count)).toEqual([2]);
+  });
+
+  it('frees a draft an earlier app version left locked with its empty lot', async () => {
+    jest.mocked(upload).mockReturnValue(new Promise(() => {}));
+    await mount([lot(seeded, 0), lot('lot-own', 2)], 'paused');
+    await send('Resume upload');
+    await answer('Remove it');
+    expect(Alert.alert).not.toHaveBeenCalledWith('Upload already started', expect.anything());
+    expect(lotIds()).toEqual(['lot-own']);
+    await send('Resume upload');
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+  });
+
+  it('stays editable when the server refuses to start the upload', async () => {
+    jest.mocked(upload).mockRejectedValueOnce(refusal(400));
+    await mount([lot('lot-own', 2)]);
+    await send();
+    await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Upload failed', 'Retry this submission.'));
+    expect(states().at(-1)).toBe('local');
+    expect(jest.mocked(OfflineCaptureStore.setSubmissionState).mock.calls.at(-1)![3]).toContain('Lot position 1');
+    expect(screen.getByRole('button', { name: 'Create Lot & Close' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Resume upload' })).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'Add fresh test photo' }));
+    expect(Alert.alert).not.toHaveBeenCalledWith('Upload already started', expect.anything());
+    expect(lotIds()).toEqual(['fresh-capture-lot']);
+  });
+
+  it.each([
+    ['the outcome is unknown', undefined, { request: {}, message: 'Network Error' }],
+    ['the server failed', undefined, refusal(500)],
+    ['the server already holds an upload', undefined, refusal(409)],
+    ['a later step was refused', undefined, refusal(400, '/asset/upload-session/session-1/complete')],
+    ['the draft was already paused', 'paused' as const, refusal(400)],
+  ])('stays locked when %s', async (_label, submissionState, error) => {
+    jest.mocked(upload).mockRejectedValueOnce(error);
+    await mount([lot('lot-own', 2)], submissionState);
+    await send(submissionState ? 'Resume upload' : undefined);
+    await waitFor(() => expect(states().at(-1)).toBe('paused'));
+    // An upload waiting to continue by itself shows a second Resume upload button.
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Resume upload/ }).length).toBeGreaterThan(0));
+    await fireEvent.press(screen.getByRole('button', { name: 'Add fresh test photo' }));
+    expect(Alert.alert).toHaveBeenCalledWith('Upload already started', expect.any(String));
+    expect(lotIds()).toEqual(['lot-own']);
+  });
+});
+
 // owner 2026-10-28: a Proposal worked item by item from its uploaded list.
 // Green = a listed item captured against its item (source_key), blue = a lot
 // the user added (no source_key), red = a listed item returned as Not found.
@@ -1977,7 +2062,7 @@ describe.each(['asset', 'lotListing'] as const)('%s Proposal list', type => {
     expect(Alert.alert).toHaveBeenCalledWith('Lots without photos', expect.stringContaining('no photos yet: Pallet racking.'), expect.any(Array));
     expect(upload).not.toHaveBeenCalled();
     expect(lotIds()).toEqual([L1, L2]);
-    await confirmAlert('Lots without photos', 'Remove them');
+    await confirmAlert('Lots without photos', 'Remove it');
     expect(lotIds()).toEqual([L1]);
     await fireEvent.press(screen.getByRole('button', { name: 'Create Lot & Close' }));
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));

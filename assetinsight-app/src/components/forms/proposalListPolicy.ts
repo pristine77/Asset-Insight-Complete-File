@@ -163,31 +163,30 @@ export function proposalLotPresentation(
 }
 
 /**
- * Lots of a list form that hold no photos or video at all. Every lot sent
+ * Lots of an Incoming form that hold no photos or video at all. Every lot sent
  * needs a main photo, so these are left out (removed) before sending; a listed
- * one simply stays outstanding. None on any other setup.
+ * Proposal item simply stays outstanding. An Appraisal starts with a lot per
+ * Auctioneer item and may be captured in other lots (2026-12-23). None on a
+ * Schedule A contract, whose lots are fixed, or on an ordinary report.
  */
-export function proposalLotsWithoutMedia(setup: AuctioneerWorkItemSetup | undefined, lots: MixedLot[]): MixedLot[] {
-  if (!isProposalListSetup(setup)) return [];
-  return lots.filter((lot) => !lot.files.length && !lot.extraFiles.length && !lot.videoFile);
+export function incomingLotsWithoutMedia(setup: AuctioneerWorkItemSetup | undefined, lots: MixedLot[]): MixedLot[] {
+  if (!setup || setup.kind === 'scheduleA') return [];
+  return lots.filter((lot) => !lot.files.length && !lot.extraFiles?.length && !lot.videoFile);
 }
 
 /** Why Submit stopped for lots without photos, naming each one as the form shows it. */
-export function proposalLotsWithoutMediaPrompt(
+export function incomingLotsWithoutMediaPrompt(
   setup: AuctioneerWorkItemSetup | undefined,
   lots: MixedLot[],
-  items: readonly AuctioneerProposalItem[] = proposalItemsOf(setup)
+  labels: readonly string[] | undefined = proposalLotPresentation(setup, lots)?.labels
 ): string {
-  const empty = new Set(proposalLotsWithoutMedia(setup, lots).map((lot) => lot.id));
-  const names = lots.flatMap((lot, index) => {
-    if (!empty.has(lot.id)) return [];
-    const item = proposalItemOfLot(items, lot);
-    return [item ? proposalItemLabel(item) : lot.title || `Lot ${index + 1}`];
-  });
+  const empty = new Set(incomingLotsWithoutMedia(setup, lots).map((lot) => lot.id));
+  const names = lots.flatMap((lot, index) =>
+    empty.has(lot.id) ? [labels?.[index] || lot.title || `Lot ${index + 1}`] : []);
   const shown = names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
   return `${names.length === 1 ? 'This lot has' : `These ${names.length} lots have`} no photos yet: ${shown}. ` +
-    'Every lot sent needs a photo. Capture them, or remove them from this form and send again. ' +
-    'A listed item you remove stays to capture; you can add it back from Proposal items.';
+    `Every lot sent needs a photo. ${names.length === 1 ? 'Capture it, or remove it' : 'Capture them, or remove them'} from this form and send again.` +
+    (isProposalListSetup(setup) ? ' A listed item you remove stays to capture; you can add it back from Proposal items.' : '');
 }
 
 export const PROPOSAL_ITEM_STATE_LABELS: Record<AuctioneerProposalItemState, string> = {

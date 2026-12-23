@@ -76,8 +76,8 @@ import { closeFormForReassignedLot } from './reassignedLotSubmit';
 import { acceptAuctioneerLots, auctioneerSeedLots, auctioneerLotSource, hasValidAuctioneerLotStructure, scheduleAItemLotField } from './auctioneerFormPolicy';
 import ScheduleAItemPicker, { useScheduleAItemChoice } from './ScheduleAItemPicker';
 import ProposalListPanel, { useProposalList } from './ProposalListPanel';
-import { proposalLotPresentation, proposalLotsWithoutMedia, proposalLotsWithoutMediaPrompt } from './proposalListPolicy';
-import { alertStartedUploadMedia, blockMissingIncomingMedia, guardStartedUploadMedia } from './startedUploadMedia';
+import { incomingLotsWithoutMedia, incomingLotsWithoutMediaPrompt, proposalLotPresentation } from './proposalListPolicy';
+import { alertStartedUploadMedia, blockMissingIncomingMedia, guardStartedUploadMedia, refusedBeforeUploadStarted } from './startedUploadMedia';
 
 interface LotListingFormSheetProps {
   visible: boolean;
@@ -1212,14 +1212,15 @@ const LotListingFormSheet = ({
     }
     // owner 2026-10-28: a Proposal list form starts with a lot per listed item,
     // and every lot sent needs a photo. Empty ones are left out on purpose: a
-    // listed item removed here simply stays to capture in Auctioneer.
-    const lotsWithoutMedia = proposalLotsWithoutMedia(auctioneer, lots);
+    // listed item removed here simply stays to capture in Auctioneer. An
+    // Appraisal's own first lot is asked about the same way (2026-12-23).
+    const lotsWithoutMedia = incomingLotsWithoutMedia(auctioneer, lots);
     if (lotsWithoutMedia.length) {
       const emptyIds = new Set(lotsWithoutMedia.map((lot) => lot.id));
       const remaining = lots.length - emptyIds.size;
-      Alert.alert('Lots without photos', proposalLotsWithoutMediaPrompt(auctioneer, lots, proposalList.items), [
+      Alert.alert('Lots without photos', incomingLotsWithoutMediaPrompt(auctioneer, lots, proposalLots?.labels), [
         { text: 'Keep capturing', style: 'cancel' },
-        { text: 'Remove them', style: 'destructive', onPress: () => {
+        { text: lotsWithoutMedia.length === 1 ? 'Remove it' : 'Remove them', style: 'destructive', onPress: () => {
           editLots((previous) => previous.filter((lot) => !emptyIds.has(lot.id)));
           setActiveLotIdx((index) => Math.max(0, Math.min(index, remaining - 1)));
         } },
@@ -1582,8 +1583,11 @@ const LotListingFormSheet = ({
         return;
       }
 
-      setUploadPaused(true);
-      await OfflineCaptureStore.setSubmissionState(attemptDraftId, 'paused', undefined, e?.message).catch(() => undefined);
+      // Refused before anything of it existed on the server: the person can
+      // still change the photos and lots and send again (startedUploadMedia.ts).
+      const neverStarted = Boolean(auctioneer) && !uploadPaused && refusedBeforeUploadStarted(e);
+      setUploadPaused(!neverStarted);
+      await OfflineCaptureStore.setSubmissionState(attemptDraftId, neverStarted ? 'local' : 'paused', undefined, e?.message).catch(() => undefined);
       setSubmitting(false);
       if (showUploadManifestRecovery(e, !auctioneer && conflictedSubmissionId ? {
         replace: () => {

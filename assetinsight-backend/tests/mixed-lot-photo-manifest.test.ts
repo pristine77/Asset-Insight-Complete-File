@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertMixedLotPhotoManifest, assertReportLotPhotoManifest, resolveGroupModelImageIndex, resolveGroupModelImageUrl } from "../src/utils/mixedLotPhotoManifest.js";
+import { assertMixedLotPhotoManifest, assertReportLotPhotoManifest, leaveOutEmptyLots, resolveGroupModelImageIndex, resolveGroupModelImageUrl } from "../src/utils/mixedLotPhotoManifest.js";
 
 describe("explicit lot photo manifests", () => {
   it("matches worker defaults while preserving ungrouped Lot and non-mixed Asset behavior", () => {
@@ -47,5 +47,49 @@ describe("explicit lot photo manifests", () => {
     expect(resolveGroupModelImageIndex("shared-photo", [2, 3], urls)).toBe(2);
     expect(resolveGroupModelImageIndex("first-serial", [2, 3], urls)).toBeUndefined();
     expect(resolveGroupModelImageIndex(null, [2, 3], urls)).toBeUndefined();
+  });
+});
+
+describe("leaving out empty lots", () => {
+  const lot = (count: number, extra: Record<string, unknown> = {}) => ({ count, extra_count: 0, video_count: 0, mode: "single_lot", ...extra });
+  const files = (...lotIndexes: unknown[]) => lotIndexes.map((lotIndex, index) => ({ name: `${index}.jpg`, lotIndex }));
+
+  it("drops only the empty lots and moves each file's position with its lot", () => {
+    const details = { mixed_lots: [lot(0), lot(1, { cover_index: 0 }), lot(0), lot(2, { mode: "per_item" })] };
+    const listed = files(1, 3, 3);
+    expect(leaveOutEmptyLots(details, listed)).toBe(2);
+    expect(details.mixed_lots).toEqual([lot(1, { cover_index: 0 }), lot(2, { mode: "per_item" })]);
+    expect(listed.map((file) => [file.name, file.lotIndex])).toEqual([["0.jpg", 0], ["1.jpg", 1], ["2.jpg", 1]]);
+    expect(() => assertMixedLotPhotoManifest(details.mixed_lots, 3)).not.toThrow();
+    expect(leaveOutEmptyLots(details, listed)).toBe(0);
+  });
+
+  it.each([
+    ["every lot is empty", [lot(0), lot(0)], files()],
+    ["the lot has report-only photos", [lot(0, { extra_count: 1 }), lot(1)], files(0, 1)],
+    ["the lot has a video", [lot(0, { video_count: 1 }), lot(1)], files(0, 1)],
+    ["a file names the lot", [lot(0), lot(1)], files(0, 1)],
+    ["the count is unclear", [lot(-1), { ...lot(0), count: "none" }, { mode: "single_lot" }, lot(1)], files(3)],
+    ["the lot may not be left out", [lot(0, { listed: true }), lot(1)], files(1)],
+    ["a file has no position and the lot does not say how many videos it has", [{ count: 0, mode: "single_lot" }, lot(1)], files(1, undefined)],
+  ])("changes nothing when %s", (_label, mixed_lots, listed) => {
+    const details = { mixed_lots };
+    const before = structuredClone({ details, listed });
+    expect(leaveOutEmptyLots(details, listed, (item) => !item.listed)).toBe(0);
+    expect({ details, listed }).toEqual(before);
+  });
+
+  it("still moves the positions it was given when another file has none", () => {
+    const details = { mixed_lots: [lot(0), lot(2)] };
+    const listed = files(1, undefined);
+    expect(leaveOutEmptyLots(details, listed)).toBe(1);
+    expect(listed.map((file) => file.lotIndex)).toEqual([0, undefined]);
+  });
+
+  it("uses the lot's own counts when the files carry no positions, as in a multipart upload", () => {
+    const details = { mixed_lots: [lot(0), lot(1)] };
+    expect(leaveOutEmptyLots(details, undefined)).toBe(1);
+    expect(details.mixed_lots).toEqual([lot(1)]);
+    expect(leaveOutEmptyLots({}, undefined)).toBe(0);
   });
 });

@@ -5,13 +5,13 @@ import {
   hasValidAuctioneerLotStructure,
 } from './auctioneerFormPolicy';
 import {
+  incomingLotsWithoutMedia,
+  incomingLotsWithoutMediaPrompt,
   isProposalListSetup,
   normalizeProposalLots,
   proposalItemLotId,
   proposalItemSourceKeyOfLot,
   proposalLotPresentation,
-  proposalLotsWithoutMedia,
-  proposalLotsWithoutMediaPrompt,
   proposalNotFoundPrompt,
 } from './proposalListPolicy';
 import { proposalItemLotField } from '../../services/proposalItemLotField';
@@ -119,14 +119,25 @@ it('labels listed lots with lot number, title and serial, and tags extras as not
 it('finds lots without any photo or video and names them for the Submit prompt', () => {
   const seeded = auctioneerSeedLots(setup());
   const lots = [seeded[0], extra(), seeded[1], { ...extra('lot-empty', 0) }];
-  expect(proposalLotsWithoutMedia(setup(), lots).map((lot) => lot.id)).toEqual([seeded[0].id, seeded[1].id, 'lot-empty']);
-  expect(proposalLotsWithoutMediaPrompt(setup(), lots)).toContain('These 3 lots have no photos yet: Lot 12 · 2019 CAT Forklift, Item L5, Lot 4.');
+  expect(incomingLotsWithoutMedia(setup(), lots).map((lot) => lot.id)).toEqual([seeded[0].id, seeded[1].id, 'lot-empty']);
+  expect(incomingLotsWithoutMediaPrompt(setup(), lots)).toContain('These 3 lots have no photos yet: Lot 12 · 2019 CAT Forklift, Item L5, Lot 4.');
+  expect(incomingLotsWithoutMediaPrompt(setup(), lots)).toContain('add it back from Proposal items');
   // A lot with only a report-only photo or a video is kept.
   const withExtra = { ...seeded[0], extraFiles: [{ uri: 'file:///extra.jpg' }] as any };
   const withVideo = { ...seeded[1], videoFile: { uri: 'file:///clip.mp4' } as any };
-  expect(proposalLotsWithoutMedia(setup(), [withExtra, withVideo])).toEqual([]);
-  // Other setups keep today's behaviour (the server explains an empty lot).
-  expect(proposalLotsWithoutMedia(setup({ proposalList: undefined }), lots)).toEqual([]);
+  expect(incomingLotsWithoutMedia(setup(), [withExtra, withVideo])).toEqual([]);
+});
+
+it('asks about empty lots on an Appraisal, never on a Schedule A contract or an ordinary report', () => {
+  const lots = [extra('auctioneer-work-1', 0), extra('lot-own', 2)];
+  const appraisal = setup({ kind: 'salvageAppraisal', proposalList: undefined });
+  expect(incomingLotsWithoutMedia(appraisal, lots).map((lot) => lot.id)).toEqual(['auctioneer-work-1']);
+  expect(incomingLotsWithoutMediaPrompt(appraisal, lots, ['Item 1 · 2019 Gehl', '']))
+    .toBe('This lot has no photos yet: Item 1 · 2019 Gehl. Every lot sent needs a photo. Capture it, or remove it from this form and send again.');
+  expect(incomingLotsWithoutMediaPrompt(appraisal, lots)).toContain('no photos yet: Lot 1.');
+  // A Schedule A form's lots are fixed; the server names the one without a photo.
+  expect(incomingLotsWithoutMedia(setup({ kind: 'scheduleA', proposalList: undefined }), lots)).toEqual([]);
+  expect(incomingLotsWithoutMedia(undefined, lots)).toEqual([]);
 });
 
 it('words the Not found confirmation, including photos it would drop', () => {

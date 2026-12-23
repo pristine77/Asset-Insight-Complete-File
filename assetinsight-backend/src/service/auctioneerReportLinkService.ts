@@ -24,6 +24,7 @@ import {
   proposalLineIdFromSourceKey,
   proposalLotLineIds,
 } from "./auctioneerProposalList.js";
+import { leaveOutEmptyLots } from "../utils/mixedLotPhotoManifest.js";
 import AuctioneerWorkItem, {
   type AuctioneerReportType,
   type IAuctioneerWorkItem,
@@ -308,6 +309,8 @@ export async function resolveAuctioneerReportContext(input: {
   details: Record<string, any>;
   userId: unknown;
   reportType: AuctioneerReportType;
+  /** An upload session's requested files; each lotIndex follows its lot when an empty lot is left out. */
+  files?: unknown;
 }): Promise<IAuctioneerWorkItem | null> {
   const requestedId = String(
     input.details?.auctioneer_work_item_id || ""
@@ -387,6 +390,23 @@ export async function resolveAuctioneerReportContext(input: {
       409,
       "AUCTIONEER_CLAIM_RELEASED"
     );
+  }
+
+  /*
+     Before the lots get their source keys, so what is left is numbered as if
+     the empty lot had never been sent. A Schedule A lot is the line it came
+     from, and a listed Proposal item is the appraiser's to capture or remove:
+     neither is ever left out for them.
+  */
+  if (item.kind !== "scheduleA") {
+    const leftOut = leaveOutEmptyLots(input.details, input.files, (lot) =>
+      !(isProposalListWorkItem(item) && proposalLineIdFromSourceKey(String(lot?.source_key || "").trim())));
+    if (leftOut) {
+      console.log("[AuctioneerReport] left out lots without photos", {
+        workItemId: String(item._id), contractNo: item.contract?.contractNo, leftOut,
+        lots: input.details.mixed_lots.length,
+      });
+    }
   }
 
   applyCanonicalAuctioneerDetails(input.details, item);

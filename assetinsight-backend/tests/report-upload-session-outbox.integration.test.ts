@@ -25,6 +25,7 @@ vi.mock("../src/utils/r2Storage/r2Upload.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/utils/r2Storage/r2Upload.js")>()),
   headR2Object: mocks.headR2Object,
   deleteFromR2: mocks.deleteFromR2,
+  createR2PresignedPutUrl: async (_bucket: string, key: string) => `https://upload.test/${key}`,
 }));
 
 let mongo: MongoMemoryServer;
@@ -354,6 +355,68 @@ describe.sequential("upload completion status receipts", () => {
     expect(response.status).toBe(404);
     expect(response.body).toEqual({ message: "Upload session not found" });
     expect(mocks.queueLotListingJob).not.toHaveBeenCalled();
+  });
+});
+
+describe.sequential("Incoming lots without photos", () => {
+  // 2026-12-23, contract 826300: the form had started an Appraisal with a lot
+  // for its Auctioneer item, and every photo was taken in lots added after it.
+  async function incoming(kind: "salvageAppraisal" | "unknown" | "scheduleA", type: "asset" | "lotListing", fields: Record<string, unknown> = {}) {
+    const WorkItem = (await import("../src/models/auctioneerWorkItem.model.js")).default;
+    const user = await User.create({ email: "empty-lot@example.test", username: "empty-lot", password: "Password123!", authProvider: "email", isVerified: true, role: "admin" });
+    const work = await WorkItem.create({ cycleKey: `empty-lot-${kind}`, clientSubmissionId: `auctioneer2-${"e".repeat(40)}`, kind,
+      selectedReportType: type, claimedBy: user._id, claimedAt: new Date(), status: "claimed", contract: { id: "contract-empty", contractNo: "QA-EMPTY" },
+      snapshot: { lots: kind === "scheduleA" ? [{ sourceKey: "line-1", lotId: "lot-1" }, { sourceKey: "line-2", lotId: "lot-2" }] : [] }, ...fields } as any);
+    const auth = { Authorization: `Bearer ${jwt.sign({ id: String(user._id), role: "admin" }, process.env.JWT_SECRET!, { expiresIn: "30m" })}` };
+    const lot = (count: number, extra: Record<string, unknown> = {}) => ({ count, extra_count: 0, video_count: 0, cover_index: 0, mode: "single_lot", ...extra });
+    const details = (mixed_lots: unknown[]) => ({ auctioneer_work_item_id: String(work._id), client_submission_id: work.clientSubmissionId,
+      contract_no: "QA-EMPTY", grouping_mode: "mixed", location: "Regina", currency: "CAD", sales_date: "2026-12-23", valuation_methods: ["FML"], mixed_lots });
+    const files = (...lotIndexes: number[]) => lotIndexes.map((lotIndex, index) => ({ fileId: `images-${index}`, name: `photo-${index}.jpg`,
+      type: "image/jpeg", size: 12, fieldname: "images", lotIndex, imageIndex: 0, originalOrder: index, role: "main" }));
+    const send = (mixed_lots: unknown[], positions: number[]) => request(app).post(`/api/${type === "asset" ? "asset" : "lot-listing"}/upload-session`)
+      .set(auth).send({ details: details(mixed_lots), files: files(...positions) });
+    return { work, lot, send };
+  }
+
+  it.each([["salvageAppraisal", "asset"], ["unknown", "asset"], ["unknown", "lotListing"]] as const)(
+    "starts a %s %s upload without its empty lot, and the same upload continues once the form removes it", async (kind, type) => {
+      const { work, lot, send } = await incoming(kind, type);
+      const created = await send([lot(0), lot(1), lot(2)], [1, 2, 2]);
+      expect(created.body.code).toBeUndefined();
+      expect(created.status).toBe(201);
+      expect(created.body.data.files.map((file: any) => file.fileId)).toEqual(["images-0", "images-1", "images-2"]);
+      const session: any = await ReportUploadSession.findById(created.body.data.sessionId).lean();
+      expect(session.details.mixed_lots.map((item: any) => [item.count, item.source_key])).toEqual([[1, `${work._id}:unknown:1`], [2, `${work._id}:unknown:2`]]);
+      expect(session.files.map((file: any) => file.lotIndex)).toEqual([0, 1, 1]);
+
+      for (const retry of [await send([lot(0), lot(1), lot(2)], [1, 2, 2]), await send([lot(1), lot(2)], [0, 1, 1])]) {
+        expect(retry.status).toBe(200);
+        expect(retry.body.data).toMatchObject({ sessionId: String(session._id), resumed: true });
+      }
+      const changed = await send([lot(1), lot(1)], [0, 1]);
+      expect(changed.status).toBe(409);
+      expect(changed.body.code).toBe("SUBMISSION_MANIFEST_CHANGED");
+      expect(await ReportUploadSession.countDocuments()).toBe(1);
+    });
+
+  it("still refuses a Schedule A line, a listed Proposal item and an all-empty submission", async () => {
+    const line = await incoming("scheduleA", "lotListing");
+    const refusedLine = await line.send([line.lot(0, { source_key: "line-1" }), line.lot(1, { source_key: "line-2" })], [1]);
+    expect(refusedLine.status).toBe(400);
+    expect(refusedLine.body.message).toContain("Lot position 1 needs at least one main photo");
+
+    await mongoose.connection.db!.dropDatabase();
+    const listed = await incoming("unknown", "lotListing", { proposalList: { items: [{ lineId: "L1", title: "Forklift", returned: false }], refreshedAt: new Date() } });
+    const refusedItem = await listed.send([listed.lot(0, { source_key: "proposal-line:L1" }), listed.lot(1)], [1]);
+    expect(refusedItem.status).toBe(400);
+    expect(refusedItem.body.code).toBe("INVALID_LOT_PHOTO_MAPPING");
+    const extra = await listed.send([listed.lot(1, { source_key: "proposal-line:L1" }), listed.lot(0), listed.lot(1)], [0, 2]);
+    expect(extra.status).toBe(201);
+
+    await mongoose.connection.db!.dropDatabase();
+    const empty = await incoming("salvageAppraisal", "asset");
+    expect((await empty.send([empty.lot(0), empty.lot(0)], [0])).status).toBe(400);
+    expect(await ReportUploadSession.countDocuments()).toBe(0);
   });
 });
 

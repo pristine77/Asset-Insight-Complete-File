@@ -1462,6 +1462,7 @@ function createUploadSessionUnlocked(type: ReportUploadSessionType) {
         details,
         userId: (req as any).user?._id || req.userId,
         reportType: type,
+        files: req.body?.files,
       });
       const supersedesClientSubmissionId = normalizeClientSubmissionId(
         details?.supersedes_client_submission_id,
