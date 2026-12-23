@@ -2,6 +2,7 @@ import {
   buildAssetPreviewFilesJobOutbox,
   queuePreviewFilesJob,
 } from "../jobs/assetReportJob.js";
+import type { AssetPreviewFilesReuse } from "../jobs/assetReportJob/previewFilesJob.js";
 import AssetReport from "../models/asset.model.js";
 import ReportJob from "../models/reportJob.model.js";
 import {
@@ -45,7 +46,8 @@ async function clearProposalValuationQueueClaim(
 async function ensureTaggedProposalValuationClaimIsQueued(
   reportId: string,
   claimToken: string,
-  persistedOutbox?: ReportJobOutbox
+  persistedOutbox?: ReportJobOutbox,
+  reuseFiles?: AssetPreviewFilesReuse
 ): Promise<AssetScheduleSheetRegenerationResult> {
   let current: any = await AssetReport.findOne({
     _id: reportId,
@@ -59,6 +61,7 @@ async function ensureTaggedProposalValuationClaimIsQueued(
   const queueOptions = {
     jobId: claimToken,
     generationToken: claimToken,
+    ...(reuseFiles ? { reuseFiles } : {}),
   };
   let outbox =
     (current.report_job_outbox as ReportJobOutbox | undefined) ||
@@ -170,10 +173,16 @@ export type AssetScheduleSheetRegenerationResult = {
  * Queues the canonical Asset artifact regeneration after a Proposal Valuation
  * save. Active work is coalesced into one follow-up run so rapid saves never
  * create parallel writers for the same report artifacts.
+ *
+ * Nothing queued here changes a photo, so the published photo ZIP is kept.
+ * `valuationOnly` also keeps Schedule A and the CR files: pass it when only the
+ * Proposal Valuation changed. After a failed build every file is made again,
+ * because the published ones may predate the edit that failed.
  */
 export async function queueAssetScheduleSheetRegeneration(
   reportId: string,
-  revision?: number
+  revision?: number,
+  options: { valuationOnly?: boolean } = {}
 ): Promise<AssetScheduleSheetRegenerationResult> {
   const assetReport = await AssetReport.findById(reportId)
     .select(
@@ -181,6 +190,13 @@ export async function queueAssetScheduleSheetRegeneration(
     )
     .lean();
   if (!assetReport) return { queued: false, coalesced: false };
+
+  const followUpFlags = {
+    files_regeneration_pending: true,
+    ...(options.valuationOnly
+      ? {}
+      : { files_regeneration_documents_required: true }),
+  };
 
   const storedRevision = Number(
     (assetReport as any).proposal_valuation_revision || 0
@@ -266,7 +282,7 @@ export async function queueAssetScheduleSheetRegeneration(
       String(persistedOutbox.idempotencyKey || "") ===
         `asset-preview-files:${reportId}:${queueClaimToken}`;
     const update = {
-      $set: { files_regeneration_pending: true },
+      $set: followUpFlags,
       $unset: {
         proposal_valuation_regeneration_claim_token: 1,
         proposal_valuation_regeneration_claimed_at: 1,
@@ -289,7 +305,7 @@ export async function queueAssetScheduleSheetRegeneration(
       // untouched.
       await AssetReport.updateOne(
         { _id: reportId },
-        { $set: { files_regeneration_pending: true } }
+        { $set: followUpFlags }
       );
     }
     return { queued: true, coalesced: true };
@@ -350,16 +366,23 @@ export async function queueAssetScheduleSheetRegeneration(
   if (generationActive) {
     await AssetReport.updateOne(
       { _id: reportId },
-      { $set: { files_regeneration_pending: true } }
+      { $set: followUpFlags }
     );
     return { queued: true, coalesced: true };
   }
 
   const claimToken = createAssetPreviewFilesGenerationToken();
   const claimedAt = new Date();
+  const reuseFiles: AssetPreviewFilesReuse | undefined =
+    String((assetReport as any).job_status || "") === "error"
+      ? undefined
+      : options.valuationOnly
+        ? "valuation"
+        : "images";
   const queueOptions = {
     jobId: claimToken,
     generationToken: claimToken,
+    reuseFiles,
   };
   const outbox = shouldUseMongoReportQueue()
     ? buildAssetPreviewFilesJobOutbox(reportId, queueOptions)
@@ -403,13 +426,14 @@ export async function queueAssetScheduleSheetRegeneration(
   if (!claimed) {
     await AssetReport.updateOne(
       { _id: reportId },
-      { $set: { files_regeneration_pending: true } }
+      { $set: followUpFlags }
     );
     return { queued: true, coalesced: true };
   }
   return ensureTaggedProposalValuationClaimIsQueued(
     reportId,
     claimToken,
-    outbox
+    outbox,
+    reuseFiles
   );
 }

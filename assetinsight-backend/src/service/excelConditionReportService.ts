@@ -1083,7 +1083,8 @@ export async function regenerateExcelOnly(id: string) {
         if (latestRevision !== revision) {
           await queueAssetScheduleSheetRegeneration(
             target.parentId,
-            latestRevision
+            latestRevision,
+            { valuationOnly: true }
           );
         }
         throw new ExcelConditionReportError(
@@ -1099,7 +1100,8 @@ export async function regenerateExcelOnly(id: string) {
       if (pending) {
         await queueAssetScheduleSheetRegeneration(
           target.parentId,
-          Number((updated as any)?.proposal_valuation_revision || revision)
+          Number((updated as any)?.proposal_valuation_revision || revision),
+          { valuationOnly: true }
         );
       }
       return {

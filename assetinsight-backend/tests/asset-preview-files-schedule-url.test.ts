@@ -486,4 +486,69 @@ describe.sequential("Asset preview file generation", () => {
       expect.objectContaining({ schedule_a_pdf_url: publishedScheduleA }),
     );
   });
+
+  describe("Proposal Valuation saves keep files the sheet does not change", () => {
+    const published = {
+      pdf: "https://assetinsight.test/old.pdf", docx: "https://assetinsight.test/old.docx",
+      excel: "https://assetinsight.test/old.xlsx", images: "https://assetinsight.test/old.zip?v=1",
+      schedule_a_pdf: "https://assetinsight.test/old-a.pdf?v=1", spec_pdf: "https://assetinsight.test/old-cr.pdf?v=1",
+      cr_docx: "https://assetinsight.test/old-cr.docx?v=1",
+    };
+    const create = (token: string, extra: Record<string, unknown> = {}) => AssetReport.create({
+      user: new mongoose.Types.ObjectId(), grouping_mode: "single_lot", imageUrls: [], lots: [],
+      is_merged_report: true, contract_no: "KEEP-ZIP", status: "approved",
+      preview_data: { contract_no: "KEEP-ZIP", lots: [] }, preview_files: published,
+      files_generating: true, files_regenerating: true, job_id: token, job_status: "queued",
+      generation_target_status: "approved", proposal_valuation_revision: 4, ...extra,
+    });
+    const kept = ["images", "schedule_a_pdf", "spec_pdf", "cr_docx"] as const;
+    const rebuilt = ["pdf", "docx", "excel"] as const;
+
+    it("rebuilds only the PDF, DOCX and Excel and keeps the photo ZIP, Schedule A and CR files", async () => {
+      const report = await create("keep-valuation");
+      await runPreviewFilesJob(String(report._id), { jobId: "keep-valuation", reuseFiles: "valuation" });
+      const stored: any = await AssetReport.findById(report._id).lean();
+      expect(stored).toMatchObject({ status: "approved", job_status: "done", proposal_valuation_published_revision: 4 });
+      for (const field of kept) expect(stored.preview_files[field]).toBe(published[field]);
+      for (const field of rebuilt) expect(stored.preview_files[field]).toContain("/revision-4/");
+      for (const mock of [generationMocks.imagesZip, generationMocks.scheduleA, generationMocks.specPdf, generationMocks.specDocx]) {
+        expect(mock).not.toHaveBeenCalled();
+      }
+      expect(generationMocks.docx).toHaveBeenCalledWith(expect.objectContaining({ schedule_a_pdf_url: published.schedule_a_pdf }));
+    });
+
+    it("still packs the photos when no ZIP was ever published", async () => {
+      const report = await create("missing-zip", { preview_files: { ...published, images: undefined } });
+      await runPreviewFilesJob(String(report._id), { jobId: "missing-zip", reuseFiles: "valuation" });
+      expect(generationMocks.imagesZip).toHaveBeenCalledTimes(1);
+      const stored: any = await AssetReport.findById(report._id).lean();
+      expect(stored.preview_files.images).toContain("/revision-4/");
+    });
+
+    it("makes new Schedule A and CR files, but not a new ZIP, when a waiting request needs them", async () => {
+      const report = await create("documents-required", { files_regeneration_documents_required: true });
+      await runPreviewFilesJob(String(report._id), { jobId: "documents-required", reuseFiles: "valuation" });
+      expect(generationMocks.imagesZip).not.toHaveBeenCalled();
+      for (const mock of [generationMocks.scheduleA, generationMocks.specPdf, generationMocks.specDocx]) {
+        expect(mock).toHaveBeenCalledTimes(1);
+      }
+      const stored: any = await AssetReport.findById(report._id).lean();
+      expect(stored.files_regeneration_documents_required).toBeUndefined();
+      expect(stored.preview_files.images).toBe(published.images);
+    });
+
+    it("packs the photos once when a valuation is saved during a full build", async () => {
+      const report = await create("full-then-valuation");
+      generationMocks.imagesZip.mockImplementationOnce(async () => {
+        await AssetReport.updateOne({ _id: report._id }, { $set: { files_regeneration_pending: true } });
+      });
+      await runPreviewFilesJob(String(report._id), { jobId: "full-then-valuation" });
+      expect(generationMocks.imagesZip).toHaveBeenCalledTimes(1);
+      expect(generationMocks.scheduleA).toHaveBeenCalledTimes(1);
+      expect(generationMocks.docx).toHaveBeenCalledTimes(2);
+      const stored: any = await AssetReport.findById(report._id).lean();
+      expect(stored).toMatchObject({ job_status: "done", files_regeneration_pending: false });
+      expect(stored.preview_files.images).not.toBe(published.images);
+    });
+  });
 });

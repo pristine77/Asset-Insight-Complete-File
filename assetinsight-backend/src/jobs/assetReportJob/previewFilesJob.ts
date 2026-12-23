@@ -61,6 +61,8 @@ import {
   reconcileAssetPreviewFilesWorkerFailure,
 } from "../../service/assetPreviewFilesGenerationService.js";
 
+export type AssetPreviewFilesReuse = "images" | "valuation";
+
 export type PreviewFilesJobOptions = {
   previewDataSnapshot?: any;
   approveAfterGeneration?: boolean;
@@ -69,6 +71,13 @@ export type PreviewFilesJobOptions = {
   generationToken?: string;
   executionContext?: ReportJobExecutionContext;
   willRetryOnError?: boolean;
+  /**
+   * Published files this run may keep instead of building again. A Proposal
+   * Valuation save changes only the PDF, DOCX and Excel, so it must not repack
+   * every photo ("valuation" also keeps Schedule A and the CR files; "images"
+   * keeps only the photo ZIP). A file that was never published is still built.
+   */
+  reuseFiles?: AssetPreviewFilesReuse;
   /** Exact embedded outbox handoff already persisted with the report row. */
   reportJobOutboxToken?: string;
 };
@@ -185,6 +194,7 @@ function assetPreviewFilesQueueInput(
       approveAfterGeneration,
       targetStatus,
       generationToken,
+      ...(options.reuseFiles ? { reuseFiles: options.reuseFiles } : {}),
     },
     priority: 1,
     maxAttempts: 3,
@@ -252,6 +262,7 @@ export async function queuePreviewFilesJob(
       approveAfterGeneration: queueInput.payload.approveAfterGeneration,
       targetStatus: queueInput.targetStatus,
       generationToken,
+      reuseFiles: queueInput.payload.reuseFiles,
     }).catch((e) => {
         console.error("[PreviewFilesJob] Failed:", e);
       })
@@ -416,14 +427,16 @@ async function uploadPreviewFiles(
     pdfBuffer?: Buffer;
     specPdfBuffer?: Buffer;
     crDocxBuffer?: Buffer;
-    scheduleAPdfBuffer: Buffer;
+    scheduleAPdfBuffer?: Buffer;
     docxBuffer: Buffer;
     xlsxBuffer: Buffer;
-    imagesZip: {
+    imagesZip?: {
       urls: string[];
       renameMap: Record<string, string>;
       options: GenerateImagesZipOptions & { signal?: AbortSignal };
     };
+    /** Links to published files this run keeps. */
+    reused: Record<string, string>;
   },
 ): Promise<ProposalValuationArtifactPublicationResult<void>> {
   const timestamp = publicUrlVersion;
@@ -479,13 +492,15 @@ async function uploadPreviewFiles(
       key: `previews/${crDocxFilename}`,
     });
   }
-  artifacts.push(
-    {
+  if (files.scheduleAPdfBuffer) {
+    artifacts.push({
       field: "schedule_a_pdf",
       buffer: files.scheduleAPdfBuffer,
       contentType: "application/pdf",
       key: `previews/${scheduleAPdfFilename}`,
-    },
+    });
+  }
+  artifacts.push(
     {
       field: "docx",
       buffer: files.docxBuffer,
@@ -511,22 +526,27 @@ async function uploadPreviewFiles(
       buffer: artifact.buffer,
     }),
   })));
-  const previewFiles = Object.fromEntries(
-    immutableArtifacts.map((artifact) => [
-      artifact.field,
-      `${getR2PublicUrl(artifact.key)}?v=${timestamp}`,
-    ])
-  ) as Record<string, string>;
+  const previewFiles: Record<string, string> = {
+    ...files.reused,
+    ...Object.fromEntries(
+      immutableArtifacts.map((artifact) => [
+        artifact.field,
+        `${getR2PublicUrl(artifact.key)}?v=${timestamp}`,
+      ])
+    ),
+  };
 
-  const bucket = process.env.R2_BUCKET_NAME;
-  if (!bucket) throw new Error("R2_BUCKET_NAME is required to save Asset files");
-  const archiveKey = buildAssetArchiveAttemptKey({
-    reportId, revision: proposalValuationRevision, baseKey: imagesFilename,
-  });
-  await assertOwned?.();
-  await uploadImagesZip(bucket, archiveKey, files.imagesZip.urls, files.imagesZip.renameMap, files.imagesZip.options);
-  await assertOwned?.();
-  previewFiles.images = `${getR2PublicUrl(archiveKey)}?v=${timestamp}`;
+  if (files.imagesZip) {
+    const bucket = process.env.R2_BUCKET_NAME;
+    if (!bucket) throw new Error("R2_BUCKET_NAME is required to save Asset files");
+    const archiveKey = buildAssetArchiveAttemptKey({
+      reportId, revision: proposalValuationRevision, baseKey: imagesFilename,
+    });
+    await assertOwned?.();
+    await uploadImagesZip(bucket, archiveKey, files.imagesZip.urls, files.imagesZip.renameMap, files.imagesZip.options);
+    await assertOwned?.();
+    previewFiles.images = `${getR2PublicUrl(archiveKey)}?v=${timestamp}`;
+  }
 
   console.log(
     `[PreviewFilesJob] Staging files for report ${reportId} at Proposal Valuation revision ${proposalValuationRevision}`
@@ -643,6 +663,27 @@ async function notifyPreviewFileReady(
   }
 }
 
+// Published files this run can keep. Schedule A and the CR files are kept only
+// as a complete set, and never while another request is waiting for new ones.
+function selectReusableFiles(
+  report: any,
+  reuseFiles?: AssetPreviewFilesReuse
+): Record<string, string> {
+  if (!reuseFiles) return {};
+  const published = (field: string) =>
+    String(report?.preview_files?.[field] || "").trim();
+  const documents = ["schedule_a_pdf", "spec_pdf", "cr_docx"];
+  const fields = [
+    ...(published("images") ? ["images"] : []),
+    ...(reuseFiles === "valuation" &&
+    report?.files_regeneration_documents_required !== true &&
+    documents.every(published)
+      ? documents
+      : []),
+  ];
+  return Object.fromEntries(fields.map((field) => [field, published(field)]));
+}
+
 // Generate and upload preview-ready files for an existing preview report.
 export async function runPreviewFilesJob(
   reportId: string,
@@ -744,6 +785,9 @@ export async function runPreviewFilesJob(
     if (!report.preview_data) {
       throw new Error(`Report ${reportId} missing preview_data`);
     }
+    const reusedFiles = selectReusableFiles(report, options.reuseFiles);
+    const documentsWereRequired =
+      (report as any).files_regeneration_documents_required === true;
     const packedMerge = (report as any).merge_lot_storage_version === 1;
     if (packedMerge && (report as any).generation_progress?.previewFingerprint &&
         (report as any).generation_progress.previewFingerprint !== assetPreviewFingerprint(report.preview_data)) {
@@ -910,14 +954,18 @@ export async function runPreviewFilesJob(
     // Schedule A is content addressed along with every other generated Asset
     // artifact. Build it first so the DOCX/XLSX embed the exact immutable URL
     // that will be atomically published in preview_files below.
-    const scheduleAPdfBuffer = await generateScheduleAPdfFromReport(reportData);
-    const scheduleAPdfKey = await buildImmutableAssetArtifactKey({
-      reportId,
-      revision: proposalValuationGenerationRevision,
-      baseKey: `previews/${scheduleAName}`,
-      buffer: scheduleAPdfBuffer,
-    });
-    const scheduleAPdfUrl = `${getR2PublicUrl(scheduleAPdfKey)}?v=${publicUrlVersion}`;
+    let scheduleAPdfBuffer: Buffer | undefined;
+    let scheduleAPdfUrl = reusedFiles.schedule_a_pdf;
+    if (!scheduleAPdfUrl) {
+      scheduleAPdfBuffer = await generateScheduleAPdfFromReport(reportData);
+      const scheduleAPdfKey = await buildImmutableAssetArtifactKey({
+        reportId,
+        revision: proposalValuationGenerationRevision,
+        baseKey: `previews/${scheduleAName}`,
+        buffer: scheduleAPdfBuffer,
+      });
+      scheduleAPdfUrl = `${getR2PublicUrl(scheduleAPdfKey)}?v=${publicUrlVersion}`;
+    }
     reportData = {
       ...reportData,
       schedule_a_pdf_url: scheduleAPdfUrl,
@@ -945,7 +993,9 @@ export async function runPreviewFilesJob(
     let specPdfBuffer: Buffer | undefined;
     let crDocxBuffer: Buffer | undefined;
     try {
-      crDocxBuffer = await generateAuctioneerSpecSheetDocxFromReport(reportData);
+      if (!reusedFiles.cr_docx) {
+        crDocxBuffer = await generateAuctioneerSpecSheetDocxFromReport(reportData);
+      }
     } catch (crDocxError) {
       console.error(
         `[PreviewFilesJob] CR DOCX generation failed for report ${reportId}:`,
@@ -961,9 +1011,11 @@ export async function runPreviewFilesJob(
       );
     }
     try {
-      specPdfBuffer = isLargeMergedReport(reportData) && reportData.bank_photos_enabled === true
-        ? scheduleAPdfBuffer
-        : await generateAuctioneerSpecSheetPdfFromReport(reportData);
+      if (!reusedFiles.spec_pdf) {
+        specPdfBuffer = isLargeMergedReport(reportData) && reportData.bank_photos_enabled === true
+          ? scheduleAPdfBuffer
+          : await generateAuctioneerSpecSheetPdfFromReport(reportData);
+      }
     } catch (specPdfError) {
       console.error(
         `[PreviewFilesJob] CR generation failed for report ${reportId}:`,
@@ -982,7 +1034,7 @@ export async function runPreviewFilesJob(
       (report as any)?.details?.enhance_images === true ||
       (report as any)?.preview_data?.enhance_images === true;
     const zipInputs = buildPreviewZipInputs(report, reportData);
-    const imagesZip = {
+    const imagesZip = reusedFiles.images ? undefined : {
       urls: zipInputs.imageUrls,
       renameMap: buildPreviewRenameMap(report, reportData),
       options: {
@@ -1034,6 +1086,7 @@ export async function runPreviewFilesJob(
           generationToken: generationToken || undefined,
           executionContext,
           willRetryOnError: options.willRetryOnError,
+          reuseFiles: options.reuseFiles,
         });
       }
     }
@@ -1065,6 +1118,7 @@ export async function runPreviewFilesJob(
         docxBuffer,
         xlsxBuffer,
         imagesZip,
+        reused: reusedFiles,
       }
     );
     if (!publication.published) {
@@ -1096,10 +1150,21 @@ export async function runPreviewFilesJob(
           generationToken: generationToken || undefined,
           executionContext,
           willRetryOnError: options.willRetryOnError,
+          reuseFiles: options.reuseFiles,
         });
       }
       throw new Error(
         "Proposal Valuation changed before canonical artifacts could be published"
+      );
+    }
+
+    if (documentsWereRequired) {
+      await AssetReport.updateOne(
+        {
+          _id: reportId,
+          ...generationOwnershipFilter(generationToken, executionToken),
+        },
+        { $unset: { files_regeneration_documents_required: 1 } }
       );
     }
 
@@ -1120,6 +1185,7 @@ export async function runPreviewFilesJob(
         generationToken: generationToken || undefined,
         executionContext,
         willRetryOnError: options.willRetryOnError,
+        reuseFiles: "valuation",
       });
     }
 
@@ -1200,6 +1266,7 @@ export async function runPreviewFilesJob(
         generationToken: generationToken || undefined,
         executionContext,
         willRetryOnError: options.willRetryOnError,
+        reuseFiles: "valuation",
       });
     }
 

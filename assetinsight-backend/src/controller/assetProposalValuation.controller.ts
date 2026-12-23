@@ -232,7 +232,8 @@ export const regenerateAssetProposalValuation = async (
       // death between report-flag CAS and durable ReportJob creation.
       const regeneration = await queueAssetScheduleSheetRegeneration(
         context.reportId,
-        context.revision
+        context.revision,
+        { valuationOnly: true }
       );
       if (!regeneration.queued) {
         throw new ProposalValuationError(
@@ -252,7 +253,8 @@ export const regenerateAssetProposalValuation = async (
     try {
       regeneration = await queueAssetScheduleSheetRegeneration(
         context.reportId,
-        context.revision
+        context.revision,
+        { valuationOnly: true }
       );
     } catch (error) {
       await releaseProposalValuationRegenerationClaim({

@@ -180,6 +180,44 @@ describe.sequential("Proposal Valuation regeneration queue", () => {
     expect((recovered as any)?.excel_regeneration_token).toBeUndefined();
   });
 
+  it.each([
+    { job_status: "done", valuationOnly: true, reuseFiles: "valuation" },
+    { job_status: "done", valuationOnly: false, reuseFiles: "images" },
+    { job_status: "error", valuationOnly: true, reuseFiles: undefined },
+  ])("asks the file job to keep unaffected files ($job_status, valuationOnly $valuationOnly)", async ({ job_status, valuationOnly, reuseFiles }) => {
+    const previousBackend = process.env.REPORT_QUEUE_BACKEND;
+    process.env.REPORT_QUEUE_BACKEND = "mongo";
+    try {
+      const report = await AssetReport.create({
+        user: new mongoose.Types.ObjectId(), grouping_mode: "single_lot", imageUrls: [], lots: [],
+        status: "approved", preview_data: {}, proposal_valuation_revision: 2, job_status,
+      });
+      queuePreviewFilesJob.mockResolvedValueOnce(undefined);
+      await expect(queueAssetScheduleSheetRegeneration(String(report._id), 2, { valuationOnly }))
+        .resolves.toEqual({ queued: true, coalesced: false });
+      expect(queuePreviewFilesJob.mock.calls[0][1].reuseFiles).toBe(reuseFiles);
+      // A worker that restarts reads the saved outbox, so the scope must be in it.
+      const stored: any = await AssetReport.findById(report._id).select("+report_job_outbox").lean();
+      expect(stored.report_job_outbox.payload.reuseFiles).toBe(reuseFiles);
+    } finally {
+      if (previousBackend === undefined) delete process.env.REPORT_QUEUE_BACKEND;
+      else process.env.REPORT_QUEUE_BACKEND = previousBackend;
+    }
+  });
+
+  it.each([true, false])("records whether a waiting follow-up needs new documents (valuationOnly %s)", async (valuationOnly) => {
+    const report = await AssetReport.create({
+      user: new mongoose.Types.ObjectId(), grouping_mode: "single_lot", imageUrls: [], lots: [],
+      status: "approved", preview_data: {}, proposal_valuation_revision: 2,
+      files_generating: true, files_regenerating: true, job_status: "processing", job_id: "running-build",
+    });
+    await expect(queueAssetScheduleSheetRegeneration(String(report._id), 2, { valuationOnly }))
+      .resolves.toEqual({ queued: true, coalesced: true });
+    const stored: any = await AssetReport.findById(report._id).lean();
+    expect(stored.files_regeneration_pending).toBe(true);
+    expect(stored.files_regeneration_documents_required).toBe(valuationOnly ? undefined : true);
+  });
+
   it("immediately reconciles a queued report claim when no durable ReportJob exists", async () => {
     const previousBackend = process.env.REPORT_QUEUE_BACKEND;
     process.env.REPORT_QUEUE_BACKEND = "mongo";

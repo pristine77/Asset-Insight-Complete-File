@@ -564,7 +564,8 @@ export async function runExcelCrRegenerationJob(input: ExcelCrJobInput) {
       ) {
         await queueAssetScheduleSheetRegeneration(
           input.reportId,
-          Number(alreadyCompleted.proposal_valuation_revision || 0)
+          Number(alreadyCompleted.proposal_valuation_revision || 0),
+          { valuationOnly: true }
         );
       }
       if (executionContext) {
@@ -823,7 +824,8 @@ export async function runExcelCrRegenerationJob(input: ExcelCrJobInput) {
     await assertAttemptOwned(true);
     await queueAssetScheduleSheetRegeneration(
       input.reportId,
-      Number((completed as any)?.proposal_valuation_revision || 0)
+      Number((completed as any)?.proposal_valuation_revision || 0),
+      { valuationOnly: true }
     );
   }
   await progress(100, "Excel and CR files are ready", "ready").catch((error) => {

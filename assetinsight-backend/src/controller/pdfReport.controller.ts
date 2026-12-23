@@ -951,7 +951,8 @@ export const saveAssetAdminScheduleSheet = async (req: AuthRequest, res: Respons
     const regeneration = reportId
       ? await queueAssetScheduleSheetRegeneration(
           reportId,
-          Number((preview as any).revision || 0)
+          Number((preview as any).revision || 0),
+          { valuationOnly: true }
         )
       : { queued: false, coalesced: false };
 

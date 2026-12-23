@@ -1,5 +1,5 @@
 import { runAssetPreviewJob } from "../../jobs/assetReportJob/previewJob.js";
-import { runPreviewFilesJob } from "../../jobs/assetReportJob/previewFilesJob.js";
+import { runPreviewFilesJob, type AssetPreviewFilesReuse } from "../../jobs/assetReportJob/previewFilesJob.js";
 import type { AssetJobInput } from "../../jobs/assetReportJob/types.js";
 import { runExcelCrRegenerationJob } from "../../jobs/excelCrRegenerationJob.js";
 import ReportUploadSession from "../../models/reportUploadSession.model.js";
@@ -115,6 +115,7 @@ export const assetReportJobHandlers = {
       ),
       executionContext: context,
       willRetryOnError: job.attempts < job.maxAttempts,
+      reuseFiles: job.payload?.reuseFiles as AssetPreviewFilesReuse | undefined,
     });
   },
 

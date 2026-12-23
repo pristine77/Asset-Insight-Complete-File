@@ -186,6 +186,8 @@ export interface IAssetReport extends Document {
   files_generating?: boolean;
   files_regenerating?: boolean;
   files_regeneration_pending?: boolean;
+  /** A waiting follow-up also needs new Schedule A and CR files. */
+  files_regeneration_documents_required?: boolean;
   excel_regenerating?: boolean;
   excel_cr_regeneration_claim_token?: string;
   excel_cr_regeneration_claimed_at?: Date;
@@ -512,6 +514,7 @@ const AssetReportSchema: Schema<IAssetReport> = new Schema(
     files_generating: { type: Boolean, default: false },
     files_regenerating: { type: Boolean, default: false },
     files_regeneration_pending: { type: Boolean, default: false },
+    files_regeneration_documents_required: { type: Boolean },
     excel_regenerating: { type: Boolean, default: false },
     excel_cr_regeneration_claim_token: { type: String },
     excel_cr_regeneration_claimed_at: { type: Date },
