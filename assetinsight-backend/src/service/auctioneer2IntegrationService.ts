@@ -16,7 +16,7 @@ import {
   describeSharedProposals,
   isProposalContractWorkItem,
   proposalContractCycleKey,
-  sharedProposalCycleKey,
+  ownSharedProposalCycleKeys,
 } from "./auctioneerSharedProposalService.js";
 import type { ReportSubmissionAdmissionLease } from "./reportSubmissionAdmissionService.js";
 import { Types } from "mongoose";
@@ -718,7 +718,7 @@ function taskCycleKeyFor(contractId: string, task: NormalizedTask): string {
    available. A claim made before this change keeps the contract-wide key and
    stays with its person. Sending to the Originator and the merge are in
    auctioneerSharedProposalService.ts (proposalContractCycleKey,
-   sharedProposalCycleKey and isProposalContractWorkItem live there too).
+   ownSharedProposalCycleKeys and isProposalContractWorkItem live there too).
 */
 
 function describeAssignedLots(lots: readonly IAuctioneerSourceLot[]): string {
@@ -1156,9 +1156,13 @@ async function loadClaimSource(userId: string, cycleKey: string): Promise<Incomi
   const tasksRead = loadTasksForUser(userId, true);
   tasksRead.catch(() => undefined);
   const records = await listIncomingContracts(userId, true);
-  for (const raw of records) {
+  const proposals = records.flatMap((raw) => {
     const contract = normalizeAuctioneer2Contract(raw);
-    if (!contract || !isIncomingProposalContract(contract) || sharedProposalCycleKey(contract.id, userId) !== cycleKey) continue;
+    return contract && isIncomingProposalContract(contract) ? [{ raw, contract }] : [];
+  });
+  const ownKeys = await ownSharedProposalCycleKeys(proposals.map(({ contract }) => contract.id), userId);
+  for (const { raw, contract } of proposals) {
+    if (ownKeys.get(contract.id) !== cycleKey) continue;
     const source = await withIncomingTasks(await admitIncomingContracts([raw], userId, { fresh: true }), tasksRead);
     // Only this Proposal's tasks: another contract's tasks, without their
     // contract here, would otherwise read as older task-first work.
@@ -1581,7 +1585,7 @@ function taskBelongsToContract(
   );
 }
 
-function buildIncomingCycles(source: IncomingSource, userId: string): IncomingCycle[] {
+async function buildIncomingCycles(source: IncomingSource, userId: string): Promise<IncomingCycle[]> {
   const proposalContracts = new Map<string, NormalizedContract>();
   const legacyContracts: Auctioneer2Record[] = [];
   for (const raw of source.contracts) {
@@ -1598,14 +1602,15 @@ function buildIncomingCycles(source: IncomingSource, userId: string): IncomingCy
   // A Proposal this user works from its list is built per user, not here. A
   // whole-contract Proposal is this user's own claim too (owner 2026-12-11):
   // everyone it was pushed to may claim it.
-  const proposalCycles = [...proposalContracts.values()]
-    .filter((contract) => !source.proposalLists?.has(contract.id))
-    .map((contract) => {
+  const wholeProposals = [...proposalContracts.values()]
+    .filter((contract) => !source.proposalLists?.has(contract.id));
+  const ownKeys = await ownSharedProposalCycleKeys(wholeProposals.map((contract) => contract.id), userId);
+  const proposalCycles = wholeProposals.map((contract) => {
     const contractTasks = normalizedTasks.filter((task) =>
       taskBelongsToContract(task, contract)
     );
     return {
-      cycleKey: sharedProposalCycleKey(contract.id, userId),
+      cycleKey: ownKeys.get(contract.id)!,
       contract,
       tasks: contractTasks,
       kind: (contract.hasScheduleA === true ? "scheduleA" : "unknown") as
@@ -1811,7 +1816,9 @@ async function settleAuctioneerReassignments(
    see it but not open it, because the claim stayed Shane's. Since 2026-12-11
    everyone claims their own (sharedProposalCycleKey), so this hand-over is
    only for a draft whose person was taken off, and only to someone with no
-   claim of their own on the Proposal yet.
+   claim of their own on the Proposal yet. The moved claim keeps its key; the
+   first person, put back on later, claims under their next one
+   (ownSharedProposalCycleKeys).
 
    Auctioneer 2.0 does not say who a Proposal came from, so the difference
    between the office ADDING someone (shared: whoever has it open keeps it)
@@ -2067,7 +2074,7 @@ async function buildAuctioneerIncoming(
   const contracts = source.contracts.map(normalizeAuctioneer2Contract).filter((c): c is NormalizedContract => Boolean(c));
   const captureStates = await AuctioneerContractClose.find({ user: userId, contractId: { $in: contracts.map(c => c.id) } }).lean();
   const stateByContract = new Map(captureStates.map(state => [state.contractId, state]));
-  const rows: IncomingCycle[] = buildIncomingCycles(source, userId).filter(row => !stateByContract.has(row.contract.id));
+  const rows: IncomingCycle[] = (await buildIncomingCycles(source, userId)).filter(row => !stateByContract.has(row.contract.id));
   for (const contract of contracts) {
     const state = stateByContract.get(contract.id);
     if (state?.status === "open" && state.reopenCycleKey) rows.push({ cycleKey: state.reopenCycleKey,
@@ -2787,17 +2794,17 @@ export async function getAuctioneerIncomingSummary(userId: string, options: { in
   };
 }
 
-function findIncomingCycle(
+async function findIncomingCycle(
   source: IncomingSource,
   requestedCycleKey: string,
   userId: string
-): {
+): Promise<{
   contract: NormalizedContract;
   tasks: NormalizedTask[];
   kind: "scheduleA" | "unknown";
   source: "proposalContract" | "task";
-} | null {
-  for (const cycle of buildIncomingCycles(source, userId)) {
+} | null> {
+  for (const cycle of await buildIncomingCycles(source, userId)) {
     if (cycle.cycleKey !== requestedCycleKey) continue;
     return {
       contract: cycle.contract,
@@ -3072,7 +3079,7 @@ export async function claimAuctioneerIncoming(
       .find((candidate) => candidate.cycleKey === cycleKey);
     if (offered) return claimProposalListWork(offered.contract, cycleKey, userId, reportType);
   }
-  const cycle = findIncomingCycle(source, cycleKey, userId);
+  const cycle = await findIncomingCycle(source, cycleKey, userId);
   if (!cycle) {
     // Not an ordinary contract: it may be an Appraisal offered longer ago
     // than its list is cached. That module reads Auctioneer afresh and claims

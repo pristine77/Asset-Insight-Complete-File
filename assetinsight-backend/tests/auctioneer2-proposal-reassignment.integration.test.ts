@@ -230,6 +230,88 @@ describe("a Proposal moved to someone else in Auctioneer 2.0", () => {
     expect(await AuctioneerReassignment.countDocuments()).toBe(0);
   });
 
+  /** The office replaced Shane with Tanner, so Shane's claim is now Tanner's. */
+  async function movedFromShaneToTanner() {
+    const shane = String((await createUser("Shane"))._id);
+    const tanner = String((await createUser("Tanner"))._id);
+    const { claim, cycleKey } = await shaneOpensTheProposal(shane);
+    auctioneerLists({ [tanner]: [proposal(tanner, "Tanner Pitolay")] });
+    await integration.listAuctioneerIncoming(true, tanner);
+    expect(String((await AuctioneerWorkItem.findById(claim.workItemId).lean())!.claimedBy)).toBe(tanner);
+    return { shane, tanner, claim, cycleKey };
+  }
+
+  // Owner 2026-12-23: "I am unable to access this task assigned to multiple users".
+  it("PUT BACK ON: Shane claims his own afresh, and Tanner keeps what moved to him", async () => {
+    const { shane, tanner, claim, cycleKey } = await movedFromShaneToTanner();
+    const both = {
+      [shane]: [proposal(shane, "Shane Mooyman")],
+      [tanner]: [proposal(tanner, "Tanner Pitolay")],
+    };
+    auctioneerLists(both);
+
+    const [row]: any[] = await integration.listAuctioneerIncoming(true, shane);
+    expect(row).toMatchObject({ contractId: CONTRACT_ID, status: "available", claimedByMe: false });
+    expect(row).not.toHaveProperty("heldBy");
+    expect(row.cycleKey).not.toBe(cycleKey);
+
+    const again = await integration.claimAuctioneerIncoming(row.cycleKey, shane, "asset");
+    expect(again.workItemId).not.toBe(claim.workItemId);
+    expect(again.clientSubmissionId).not.toBe(claim.clientSubmissionId);
+    // Opening it twice reaches the same work.
+    expect((await integration.claimAuctioneerIncoming(row.cycleKey, shane, "asset")).workItemId).toBe(again.workItemId);
+
+    // Each sees only their own, and nothing else moved.
+    const [shaneRow] = await integration.listAuctioneerIncoming(true, shane);
+    const [tannerRow] = await integration.listAuctioneerIncoming(true, tanner);
+    expect(shaneRow).toMatchObject({ claimedByMe: true, workItemId: again.workItemId, cycleKey: row.cycleKey });
+    expect(tannerRow).toMatchObject({ claimedByMe: true, workItemId: claim.workItemId });
+    expect(await AuctioneerReassignment.countDocuments()).toBe(1);
+
+    // His new draft saves; the draft that moved to Tanner is still Tanner's.
+    const save = (clientDraftId: string, workItemId: string) =>
+      request(app).post("/api/report-drafts").set(bearer(shane)).send({
+        clientDraftId,
+        type: "asset",
+        storageMode: "r2_media",
+        revision: 1,
+        formData: { contractNo: "826105", auctioneerWorkItemId: workItemId },
+        lots: [],
+      });
+    expect((await save("shane-phone-draft-2", again.workItemId)).status).toBeLessThan(300);
+    expect((await save("shane-phone-draft-1", claim.workItemId)).status).toBe(409);
+  });
+
+  it("PUT BACK ON twice: each time he claims afresh", async () => {
+    const { shane, tanner, cycleKey } = await movedFromShaneToTanner();
+    const mike = String((await createUser("Mike"))._id);
+    const tannerOn = { [tanner]: [proposal(tanner, "Tanner Pitolay")] };
+    auctioneerLists({ ...tannerOn, [shane]: [proposal(shane, "Shane Mooyman")] });
+    const [second] = await integration.listAuctioneerIncoming(true, shane);
+    const secondClaim = await integration.claimAuctioneerIncoming(second.cycleKey, shane, "asset");
+
+    // Taken off again, for Mike this time.
+    auctioneerLists({ ...tannerOn, [mike]: [proposal(mike, "Mike Henry")] });
+    await integration.listAuctioneerIncoming(true, mike);
+    expect(String((await AuctioneerWorkItem.findById(secondClaim.workItemId).lean())!.claimedBy)).toBe(mike);
+
+    auctioneerLists({ ...tannerOn, [mike]: [proposal(mike, "Mike Henry")], [shane]: [proposal(shane, "Shane Mooyman")] });
+    const [third] = await integration.listAuctioneerIncoming(true, shane);
+    expect(third).toMatchObject({ status: "available", claimedByMe: false });
+    expect(new Set([cycleKey, second.cycleKey, third.cycleKey]).size).toBe(3);
+    await expect(integration.claimAuctioneerIncoming(third.cycleKey, shane, "asset")).resolves.toMatchObject({ status: "claimed" });
+  });
+
+  it("PUT BACK ON after Tanner sent his report: Shane may still claim", async () => {
+    const { shane, tanner, claim } = await movedFromShaneToTanner();
+    await AuctioneerWorkItem.updateOne({ _id: claim.workItemId }, { $set: { status: "sent", "delivery.status": "sent" } });
+    auctioneerLists({ [shane]: [proposal(shane, "Shane Mooyman")], [tanner]: [proposal(tanner, "Tanner Pitolay")] });
+    const [row] = await integration.listAuctioneerIncoming(true, shane);
+    expect(row).toMatchObject({ status: "available", claimedByMe: false });
+    const own = await integration.claimAuctioneerIncoming(row.cycleKey, shane, "asset");
+    expect(own.workItemId).not.toBe(claim.workItemId);
+  });
+
   it("a claim past the draft stage stays with Shane, without asking Auctioneer about him", async () => {
     const shane = String((await createUser("Shane"))._id);
     const tanner = String((await createUser("Tanner"))._id);

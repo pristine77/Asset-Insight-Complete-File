@@ -87,9 +87,41 @@ export function proposalContractCycleKey(contractId: string): string {
   return stableHash(`${contractId}:proposal-contract`);
 }
 
-/** A person's own claim on a whole-contract Proposal (owner 2026-12-11). */
-export function sharedProposalCycleKey(contractId: string, userId: string): string {
-  return stableHash(`${contractId}:proposal-contract:${userId.trim().toLowerCase()}`);
+/**
+ * A person's own claim on a whole-contract Proposal (owner 2026-12-11). Round
+ * 0 is their first; later rounds are for someone put back on a Proposal after
+ * their claim moved to another person (ownSharedProposalCycleKeys).
+ */
+export function sharedProposalCycleKey(contractId: string, userId: string, round = 0): string {
+  return stableHash(`${contractId}:proposal-contract:${userId.trim().toLowerCase()}${round > 0 ? `:${round}` : ""}`);
+}
+
+/**
+ * PUT BACK ON A PROPOSAL (owner 2026-12-23). When the office replaces someone,
+ * their claim moves to the new person as it is, under the key it was made with
+ * (settleMovedProposals). Put back on later, the first person's key then led to
+ * the other person's work: "Claimed by <name>", and they could not claim.
+ * Their key is the first of theirs that is not on someone else's work, so they
+ * claim afresh and the other person keeps what they have.
+ */
+export async function ownSharedProposalCycleKeys(
+  contractIds: readonly string[],
+  userId: string
+): Promise<Map<string, string>> {
+  const keys = new Map<string, string>();
+  if (!contractIds.length) return keys;
+  const handedOn = await AuctioneerWorkItem.find({
+    "contract.id": { $in: [...contractIds] },
+    sharedProposal: true,
+    claimedBy: { $ne: new Types.ObjectId(userId) },
+  }).select("cycleKey").lean();
+  const taken = new Set(handedOn.map((workItem) => String(workItem.cycleKey)));
+  for (const contractId of contractIds) {
+    let round = 0;
+    while (taken.has(sharedProposalCycleKey(contractId, userId, round))) round += 1;
+    keys.set(contractId, sharedProposalCycleKey(contractId, userId, round));
+  }
+  return keys;
 }
 
 /** A whole-contract Proposal claim, older (one per contract) or one person's own. */
