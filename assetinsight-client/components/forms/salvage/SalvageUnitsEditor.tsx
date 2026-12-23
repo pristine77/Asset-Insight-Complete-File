@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { Plus, Trash2, Upload, X } from "lucide-react";
-import { SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_MAX_IMAGES, salvagePhotoError, type SalvageUnit } from "@/services/salvage";
+import { SALVAGE_INSPECTION_CHOICES, SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_MAX_IMAGES, SALVAGE_NOT_INSPECTED, SALVAGE_NOT_INSPECTED_NOTE, salvagePhotoError, type SalvageUnit } from "@/services/salvage";
 import ImageAnnotatorModal, { type AnnotatorAction, type DamageLoop } from "./ImageAnnotatorModal";
 import SalvageThumbnail from "./SalvageThumbnail";
 import { FIELD_CLASS } from "../real-estate/Field";
@@ -141,6 +141,13 @@ export default function SalvageUnitsEditor({ units, onChange, disabled, primaryP
                   disabled={disabled} onChange={(e) => field(index, key, e.target.value)} />
               </div>
             ))}
+            <div className="grid min-w-0 content-start gap-1.5">
+              <label htmlFor={`unit-${unit.key}-inspection_status`} className={`text-[13px] font-semibold text-[var(--app-text)] ${markOf("inspection_status", unit.fields.inspection_status)}`}>Inspection</label>
+              <select id={`unit-${unit.key}-inspection_status`} className={FIELD_CLASS} value={unit.fields.inspection_status || ""} disabled={disabled} onChange={(e) => field(index, "inspection_status", e.target.value)}>
+                <option value="">Inspected</option>{SALVAGE_INSPECTION_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </div>
+            {unit.fields.inspection_status === SALVAGE_NOT_INSPECTED ? <p className="col-span-full text-xs text-[var(--app-text-muted)]">{SALVAGE_NOT_INSPECTED_NOTE}</p> : null}
             {LONG_FIELDS.map(([key, label]) => (
               <div key={key} className="col-span-full grid gap-1.5">
                 <label htmlFor={`unit-${unit.key}-${key}`} className={`text-[13px] font-semibold text-[var(--app-text)] ${markOf(key, unit.fields[key])}`}>{label}</label>

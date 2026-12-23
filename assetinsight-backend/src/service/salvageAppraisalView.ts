@@ -32,6 +32,7 @@ import { buildSalvageMarketView, type SalvageMarketView } from "./salvageMarketV
 import { salvageCurrencyName, salvageReportCurrency } from "./salvageReportCurrency.js";
 import { localizedSalvageSystemMessage } from "./salvageReportLanguage.js";
 import { refreshReviewedSalvageUnitIdentity } from "./salvageUnitResearch.js";
+import { salvageNotInspected } from "./salvageInspectionStatus.js";
 
 type Lang = "en" | "fr" | "es";
 type Json = Record<string, any>;
@@ -64,7 +65,7 @@ export const SALVAGE_UNIT_FIELDS = [
   "recommended_reserve", "appraiser_reserve", "salvage_value", "imageUrls", "damage_marks", "cover_image_urls", "assessment", "assessment_inputs",
   "specialty_data", "aiExtractedDetails", "valuation", "comparableItems",
   "repair_notes", "betterment_rate", "photo_captions", "acv_worksheet", "labour_breakdown", "labour_rate_default",
-  "shop_supplies_rate", "tax_rate",
+  "shop_supplies_rate", "tax_rate", "inspection_status",
 ] as const;
 
 export interface Row { label: string; value: string }
@@ -112,6 +113,14 @@ export interface UnitView {
   inspectionRows: Row[];
   damageRows: Row[];
   repairable: "yes" | "no" | "tbd";
+  /** Printed instead of the Yes / No / To Be Determined boxes ("Not applicable"); "" prints the boxes. */
+  repairableText: string;
+  /** "Not inspected (stolen)" (salvageInspectionStatus.ts): the headings and rows below say so. */
+  notInspected: boolean;
+  /** "Our Inspection", or "Unit Not Inspected". */
+  inspectionHeading: string;
+  /** The photo pages' heading: inspection photographs and their date, or photographs supplied. */
+  photoPageHeading: string;
   repairLines: { label: string; amount: number | null; text?: string; kind?: "minus" | "total" }[];
   repairNote: string;
   valueBasis: "acv" | "replacement";
@@ -169,7 +178,7 @@ export interface SalvageAppraisalView {
   /** The comments in paragraphs, as typed (a blank line starts a new one). */
   commentParagraphs: string[];
   followUp: string;
-  figures: { label: string; amount: number | null; note?: string; accent?: boolean; count?: number }[];
+  figures: { label: string; amount: number | null; note?: string; accent?: boolean; count?: number; text?: string }[];
   units: UnitView[];
   totals: { value: number | null; reserve: number | null; salvage: number | null };
   appraiser: { name: string; designation: string; title: string; phone: string; email: string; company: string };
@@ -210,6 +219,11 @@ const LABELS: Record<Lang, Record<string, string>> = {
     comparableSales: "Comparable Sales", askingPrice: "Asking Price",
     estimateNote: "* Quantity, hours, price or labour rate estimated by the software; not yet confirmed by the appraiser.",
     shopSuppliesOfLabour: "of labour",
+    inspectionNone: "Unit Not Inspected", notInspected: "Not inspected (reported stolen)", reportedStolen: "Reported Stolen", notApplicable: "Not applicable",
+    inspectionRow: "Inspection", conditionBefore: "Condition Before the Loss", preLossPhotographs: "Pre-Loss Photographs Supplied",
+    notInspectedText: "This unit was reported stolen and was not inspected. Its details come from the photographs, documents and information supplied.",
+    photosSupplied: "{n} supplied, taken before the loss; none were taken at an inspection",
+    stolenDamage: "Reported stolen. No damage was inspected.", stolenRepair: "No repair estimate: the unit was reported stolen and was not inspected.",
   },
   fr: {
     title: "Rapport d'évaluation de récupération", report: "Rapport", reportSummary: "Sommaire du rapport", assignment: "Mandat",
@@ -240,6 +254,11 @@ const LABELS: Record<Lang, Record<string, string>> = {
     comparableSales: "Ventes comparables", askingPrice: "Prix demandé",
     estimateNote: "* Quantité, heures, prix ou taux de main-d'œuvre estimés par le logiciel; pas encore confirmés par l'évaluateur.",
     shopSuppliesOfLabour: "de la main-d'œuvre",
+    inspectionNone: "Unité non inspectée", notInspected: "Non inspectée (déclarée volée)", reportedStolen: "Déclarée volée", notApplicable: "Sans objet",
+    inspectionRow: "Inspection", conditionBefore: "État avant le sinistre", preLossPhotographs: "Photographies fournies, prises avant le sinistre",
+    notInspectedText: "Cette unité a été déclarée volée et n'a pas été inspectée. Ses détails proviennent des photographies, des documents et des renseignements fournis.",
+    photosSupplied: "{n} fournies, prises avant le sinistre; aucune n'a été prise lors d'une inspection",
+    stolenDamage: "Déclarée volée. Aucun dommage n'a été inspecté.", stolenRepair: "Aucune estimation des réparations : l'unité a été déclarée volée et n'a pas été inspectée.",
   },
   es: {
     title: "Informe de tasación de salvamento", report: "Informe", reportSummary: "Resumen del informe", assignment: "Encargo",
@@ -270,6 +289,11 @@ const LABELS: Record<Lang, Record<string, string>> = {
     comparableSales: "Ventas comparables", askingPrice: "Precio solicitado",
     estimateNote: "* Cantidad, horas, precio o tarifa de mano de obra estimados por el software; aún no confirmados por el tasador.",
     shopSuppliesOfLabour: "de la mano de obra",
+    inspectionNone: "Unidad no inspeccionada", notInspected: "No inspeccionada (declarada robada)", reportedStolen: "Declarada robada", notApplicable: "No aplicable",
+    inspectionRow: "Inspección", conditionBefore: "Estado antes de la pérdida", preLossPhotographs: "Fotografías aportadas, tomadas antes de la pérdida",
+    notInspectedText: "Esta unidad fue declarada robada y no se inspeccionó. Sus datos provienen de las fotografías, los documentos y la información aportados.",
+    photosSupplied: "{n} aportadas, tomadas antes de la pérdida; ninguna se tomó en una inspección",
+    stolenDamage: "Declarada robada. No se inspeccionó ningún daño.", stolenRepair: "Sin estimación de reparación: la unidad fue declarada robada y no se inspeccionó.",
   },
 };
 
@@ -410,8 +434,10 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   const assessment = object(unit.assessment);
   const researched = market.canonical;
   const repairable = repairableOf(unit.is_repairable);
+  const notInspected = salvageNotInspected(unit.inspection_status);
   const name = market.subjectName || [unit.year, unit.make, unit.item_model].map(text).filter(Boolean).join(" ");
-  const status = first(unit.loss_status,
+  // "To Be Determined" says nothing a stolen unit's status does not.
+  const status = notInspected ? first(text(unit.loss_status) === "To Be Determined" ? "" : unit.loss_status, L.reportedStolen) : first(unit.loss_status,
     repairable === "yes" ? "Repairable" : repairable === "no" ? "Constructive Total Loss" : "To Be Determined");
 
   const detailsRows: Row[] = [
@@ -427,14 +453,16 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   ].map((row) => ({ ...row, value: row.value || "N/A" }));
   const photoCount = list(unit.imageUrls).length;
   const inspectionRows: Row[] = [
-    { label: "Condition", value: first(unit.item_condition, L.notEstablished) },
+    ...(notInspected ? [{ label: L.inspectionRow, value: L.notInspectedText }] : []),
+    { label: notInspected ? L.conditionBefore : "Condition", value: first(unit.item_condition, L.notEstablished) },
     { label: "Hour / Kilometre Reading", value: first(unit.hours, market.groups.flatMap((g) => g.rows).find((r) => r.label === "Odometer")?.client, "Unable to confirm") },
     { label: "Pre-Existing Damage", value: first(unit.pre_existing_damage, "None reported") },
-    { label: "Photos of Unit & Damage", value: photoCount ? `${photoCount} included in this report` : L.noPhotos },
+    { label: notInspected ? L.photographs : "Photos of Unit & Damage", value: !photoCount ? L.noPhotos
+      : notInspected ? L.photosSupplied.replace("{n}", String(photoCount)) : `${photoCount} included in this report` },
     { label: L.comments, value: first(unit.inspection_comments) },
   ].filter((row) => row.value);
   const damageRows: Row[] = [
-    { label: "Description of Damage", value: first(unit.damage_description, L.notEstablished) },
+    { label: "Description of Damage", value: first(unit.damage_description, notInspected ? L.stolenDamage : L.notEstablished) },
     { label: "Repair Facility", value: first(unit.repair_facility) },
     { label: L.comments, value: first(unit.damage_comments, unit.repair_facility_comments) },
   ].filter((row) => row.value);
@@ -476,7 +504,9 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   const repairTotal = sum([parts, betterment === null ? null : -Math.abs(betterment), labour, shop, misc, taxes]);
   const incompleteRepair = researched && repairs.status !== "complete";
   const appendix = appendixLetter(unit.repair_estimate_appendix);
-  const repairLines = [
+  // A stolen unit has no repair estimate unless the appraiser entered one.
+  const noRepairEstimate = notInspected && repairTotal === null && !itemized;
+  const repairLines = noRepairEstimate ? [{ label: L.repairEstimate, amount: null, text: L.notApplicable }] : [
     { label: "Parts", amount: parts },
     { label: "Less Betterment", amount: betterment === null ? null : Math.abs(betterment), kind: "minus" as const },
     { label: "Labour", amount: labour },
@@ -485,9 +515,9 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
     { label: typedTaxes === null && taxes !== null ? `Taxes (${percentText(taxRate!)})` : "Taxes", amount: taxes },
     { label: incompleteRepair ? "KNOWN SUBTOTAL" : L.total.toUpperCase(), amount: repairTotal, kind: "total" as const },
   ].map((line) => (line.amount === null ? { ...line, text: "—" } : line));
-  const repairNote = [
+  const repairNote = noRepairEstimate && !appendix ? L.stolenRepair : [
     appendix ? `${L.seeAppendix} ${appendix} for the complete repair estimate.` : "",
-    incompleteRepair ? "Known amounts only; the complete repair estimate is not established." : "",
+    incompleteRepair && !noRepairEstimate ? "Known amounts only; the complete repair estimate is not established." : "",
   ].filter(Boolean).join(" ");
 
   const valueBasis = text(unit.value_basis).toLowerCase().startsWith("rep") ? "replacement" : "acv";
@@ -525,7 +555,10 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
   // reserve). Older reports keep printing their stored reserve; 0 there means
   // it was never entered.
   const reserve = money(unit.appraiser_reserve) ?? entered(unit.recommended_reserve);
-  const salvage = money(unit.salvage_value) ?? money(object(object(assessment.valuations).asIs).amount);
+  // A stolen unit has no salvage value of its own; its assessment holds one only
+  // where the appraiser entered it (salvageAssessment.ts).
+  const salvage = money(unit.salvage_value) ?? (notInspected && researchedStatus("asIs") !== "appraiser_override" ? null
+    : money(object(object(assessment.valuations).asIs).amount));
   const salvageEstimateNote = salvage !== null && money(unit.salvage_value) === null ? estimateNote(researchedStatus("asIs")) : "";
   const unitLabel = first(unit.unit_label, text(unit.item_type) ? `${unit.item_type}` : "");
 
@@ -535,9 +568,13 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
     heading: `${L.unit} ${index + 1}${unitLabel ? ` — ${unitLabel}` : ""}`,
     // The vehicle name prints under the label only when it adds something.
     label: unitLabel, name: name.toLowerCase().replace(/\s+/g, " ") === unitLabel.toLowerCase().replace(/\s+/g, " ") ? "" : name, status, detailsRows, inspectionRows, damageRows, repairable, repairLines, repairNote,
+    repairableText: notInspected && repairable === "tbd" ? L.notApplicable : "", notInspected,
+    inspectionHeading: notInspected ? L.inspectionNone : L.inspection,
+    photoPageHeading: notInspected ? L.preLossPhotographs
+      : [L.inspectionPhotographs, dateText(unit.inspection_date, lang)].filter(Boolean).join(" / "),
     valueBasis, valueAmount, valueNote, valueEstimateNote: valueBasis === "acv" ? acvEstimateNote : "", confidence, references,
     reserve, reserveText: reserve === null ? L.notEstablished : "",
-    salvage, salvageText: salvage === null ? first(unit.salvage_value, "N/A") : "", salvageEstimateNote,
+    salvage, salvageText: salvage === null ? first(unit.salvage_value, notInspected ? L.notApplicable : "N/A") : "", salvageEstimateNote,
     market, researched, photoCount,
     otherValue: otherAmount !== null && otherAmount > 0 ? { label: valueBasis === "replacement" ? L.acv : L.replacement, amount: otherAmount,
       ...(valueBasis === "replacement" && acvEstimateNote ? { estimateNote: acvEstimateNote } : {}) } : null,
@@ -551,6 +588,12 @@ function buildUnit(unit: Json, index: number, lang: Lang, L: Record<string, stri
       limit: first(unit.limit_of_insurance), repairCost: repairTotal, replacementCost: replacementAmount, acv: acvAmount,
     },
   };
+}
+
+/** "Unit 2", "Units 1 and 2", "Units 1, 2 and 4". */
+function unitList(units: { number: number }[]): string {
+  const numbers = units.map((unit) => String(unit.number));
+  return numbers.length === 1 ? `Unit ${numbers[0]}` : `Units ${numbers.slice(0, -1).join(", ")} and ${numbers[numbers.length - 1]}`;
 }
 
 export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): SalvageAppraisalView {
@@ -588,7 +631,8 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
   // The front sheet's first block, as the company's reports open (owner's
   // samples, 2026-12-05): the report's number, who appraised and how to reach
   // them, and when the inspection took place.
-  const inspectionDate = dateText(report.inspection_date, lang);
+  const stolen = units.filter((u) => u.notInspected), inspected = units.filter((u) => !u.notInspected);
+  const inspectionDate = inspected.length ? dateText(report.inspection_date, lang) : L.notInspected;
   const reportRows: Row[] = [
     { label: L.report, value: NUMBER_WORDS[reportNumber] || String(reportNumber) },
     { label: L.appraiserLabel, value: [appraiser.name, appraiser.designation].filter(Boolean).join(", ") },
@@ -626,8 +670,8 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
   const figures = [
     { label: L.reserve, amount: totals.reserve, note: L.lessDeductible, accent: true },
     { label: totalValueLabel, amount: totals.value },
-    { label: L.salvage, amount: totals.salvage },
-    { label: L.units, amount: null, count: units.length, note: units.map((u) => u.status).join(" · ") },
+    { label: L.salvage, amount: totals.salvage, ...(!inspected.length && totals.salvage === null ? { text: L.notApplicable } : {}) },
+    { label: L.units, amount: null, count: units.length, note: (units.every((u) => u.notInspected) ? [...new Set(units.map((u) => u.status))] : units.map((u) => u.status)).join(" · ") },
   ];
 
   const definitions: Row[] = [
@@ -643,13 +687,21 @@ export function buildSalvageAppraisalView(report: Json, lang: Lang = "en"): Salv
     "The analyses, opinions and conclusions are limited only by the limiting conditions stated in this report, and are my own impartial and unbiased professional opinions.",
     "I have no present or prospective interest in the property appraised and no personal interest in the parties involved.",
     "My engagement and compensation do not depend on the values reported, on any agreed result, or on any later event in the claim.",
-    "The inspection described in this report was carried out by me or under my direction, and no one other than those named provided significant assistance.",
+    // What the appraiser signs about the inspection must be true of every unit
+    // (owner 2026-12-23: two stolen Kubotas were certified as inspected).
+    !stolen.length ? "The inspection described in this report was carried out by me or under my direction, and no one other than those named provided significant assistance."
+      : [
+        inspected.length ? `The inspection of ${unitList(inspected)} described in this report was carried out by me or under my direction.` : "",
+        `I did not inspect ${inspected.length ? unitList(stolen) : units.length > 1 ? "the units described in this report" : "the property described in this report"}, which ${stolen.length > 1 ? "were" : "was"} reported stolen; my opinions on ${stolen.length > 1 ? "them" : "it"} rely on the photographs, documents and information supplied to me.`,
+        "No one other than those named provided significant assistance.",
+      ].filter(Boolean).join(" "),
   ];
   const marketLimitations = units.flatMap((u) => u.market.notes.general);
   const limitations = [...new Set([
     "This report is prepared for the insurer named in the assignment and for the claim identified; it is not to be used for any other purpose or by any other party without our written consent.",
     `Values are in ${salvageCurrencyName(currency)}, exclude taxes unless stated, and apply on the report date. Market conditions change.`,
-    "The inspection was visual. It is not a mechanical, structural, title or lien inspection; damage hidden from view or found on teardown may change the repair estimate and the opinions in this report.",
+    ...(inspected.length ? [`The inspection${stolen.length ? ` of ${unitList(inspected)}` : ""} was visual. It is not a mechanical, structural, title or lien inspection; damage hidden from view or found on teardown may change the repair estimate and the opinions in this report.`] : []),
+    ...(stolen.length ? [`${inspected.length ? unitList(stolen) : units.length > 1 ? "The units" : "The property"} ${stolen.length > 1 ? "were" : "was"} not inspected because ${stolen.length > 1 ? "they were" : "it was"} reported stolen. The identity, equipment, usage and condition stated are those before the loss, taken from the photographs, documents and information supplied, and were not verified by an inspection. This report is not a mechanical, structural, title or lien inspection. If ${stolen.length > 1 ? "a unit" : "it"} is recovered, an inspection may change the opinions in this report.`] : []),
     "Information supplied by the insured, the insurer, repair facilities and dealers is assumed to be accurate.",
     ...marketLimitations,
   ])];

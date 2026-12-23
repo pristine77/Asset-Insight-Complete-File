@@ -1,9 +1,10 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as Localization from 'expo-localization';
 import SalvageFormSheet from './SalvageFormSheet';
 import salvageService from '../../services/salvageService';
+import { removeSalvageDraft, saveSalvageDraft, type OpenedSalvageDraft } from '../../services/salvageDraftStore';
 import { Alert, Platform } from 'react-native';
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
@@ -12,9 +13,20 @@ jest.mock('../../context/AuthContext', () => {
   const value = { user: { username: 'Inspector', email: 'inspector@example.test' } };
   return { useAuth: () => value };
 });
-jest.mock('../../services/salvageService', () => ({ __esModule: true, default: { create: jest.fn(), getProgress: jest.fn() } }));
+jest.mock('../../services/salvageService', () => ({
+  __esModule: true, SALVAGE_NOT_INSPECTED: 'not_inspected_stolen', default: { create: jest.fn(), getProgress: jest.fn() },
+}));
 jest.mock('expo-localization', () => ({ getLocales: jest.fn(() => [{ languageTag: 'en-US', regionCode: 'US' }]) }));
 jest.mock('expo-image-picker', () => ({ MediaTypeOptions: { Images: 'Images' }, launchImageLibraryAsync: jest.fn() }));
+let mockOwner: string | null = null; // Signed in only where a test keeps the form.
+let mockCamera: any;
+jest.mock('../../services/offlineCaptureStore', () => ({ __esModule: true, default: { getOwnerId: () => mockOwner } }));
+jest.mock('./CameraCapture', () => ({ __esModule: true, default: (props: any) => { mockCamera = props; return null; } }));
+jest.mock('../../services/salvageDraftStore', () => ({
+  canSaveSalvageDrafts: () => Boolean(mockOwner), newSalvageDraftId: () => `draft-${Math.random()}`,
+  saveSalvageDraft: jest.fn(async (draft: any) => draft), removeSalvageDraft: jest.fn(async () => undefined),
+  keepSalvagePhotos: jest.fn(async (_id: string, photos: any[]) => photos),
+}));
 // A press on an open picker chooses Oct 20, 2099.
 jest.mock('@react-native-community/datetimepicker', () => {
   const { createElement } = jest.requireActual('react');
@@ -26,7 +38,7 @@ jest.mock('@react-native-community/datetimepicker', () => {
   };
 });
 
-beforeEach(() => { jest.clearAllMocks(); jest.spyOn(Alert, 'alert').mockImplementation(() => {}); });
+beforeEach(() => { mockOwner = null; mockCamera = undefined; jest.clearAllMocks(); jest.spyOn(Alert, 'alert').mockImplementation(() => {}); });
 
 const fillForm = async () => {
   const fields = { 'Enter file number': 'FILE42', 'Enter claim number': 'CLAIM42', 'Enter policy number': 'POLICY42', 'Enter insured name': 'Insured person', 'Enter adjuster name': 'Adjuster', Phone: '555-0100', 'Enter company name': 'Appraisal', 'Enter company address': 'Test address', 'Enter detailed comments about the salvage...': 'Inspect front damage.' };
@@ -57,7 +69,7 @@ it('hands off the accepted report to its processing preview instead of claiming 
   expect(success).toHaveBeenCalledWith('canonical-42');
   expect(close).toHaveBeenCalledTimes(1);
   expect(salvageService.getProgress).not.toHaveBeenCalled();
-  expect(salvageService.create).toHaveBeenCalledWith(expect.objectContaining({ client_submission_id: expect.stringMatching(/^salvage-mobile-/) }), expect.arrayContaining([expect.objectContaining({ uri: 'file:///test.jpg' })]), expect.any(Function), expect.any(AbortSignal));
+  expect(salvageService.create).toHaveBeenCalledWith(expect.objectContaining({ client_submission_id: expect.stringMatching(/^salvage-mobile-/) }), expect.arrayContaining([expect.objectContaining({ uri: 'file:///test.jpg' })]), expect.any(Function), expect.any(AbortSignal), []);
 });
 
 it('retains inputs and retries with the same logical submission id after an unconfirmed upload', async () => {
@@ -94,7 +106,7 @@ it('collects only Canadian assessment context and leaves vehicle identity to the
   expect(salvageService.create).toHaveBeenCalledWith(expect.objectContaining({ currency: 'CAD', assessment_inputs: expect.objectContaining({
     province: 'ON', market: 'Ottawa', effectiveDate: '2099-10-20', lossType: 'Collision',
     documentedBrand: 'Salvage', brandProvince: 'ON', condition: null, damageDescription: 'Front bumper damaged', currency: 'CAD',
-  }) }), expect.any(Array), expect.any(Function), expect.any(AbortSignal));
+  }) }), expect.any(Array), expect.any(Function), expect.any(AbortSignal), []);
   const sentInputs = jest.mocked(salvageService.create).mock.calls[0][0].assessment_inputs;
   for (const key of ['year', 'make', 'model', 'trim', 'powertrain', 'vin', 'odometer', 'odometerUnit']) {
     expect(sentInputs).not.toHaveProperty(key);
@@ -220,12 +232,12 @@ it('starts an Appraisal with its contract details and makes the report for its w
   expect(screen.getByPlaceholderText('Enter company address').props.value).toBe('1 Main St, Regina, SK');
   // The assessment is in Canadian dollars whatever the contract's currency, and the note says so (2026-12-19).
   expect(screen.getByText(/lists this contract in US dollars; the Salvage assessment is in Canadian dollars/)).toBeTruthy();
-  expect(screen.getByText(/All the photos you add here go with Unit 1/)).toBeTruthy();
+  expect(screen.getByText(/Each unit has its own place for photos below/)).toBeTruthy();
 
   const fields = { 'Enter claim number': 'CLAIM42', 'Enter policy number': 'POLICY42', 'Enter insured name': 'Insured person', 'Enter adjuster name': 'Adjuster', Phone: '555-0100', 'Enter detailed comments about the salvage...': 'Inspect front damage.' };
   for (const [placeholder, value] of Object.entries(fields)) await fireEvent.changeText(screen.getByPlaceholderText(placeholder), value);
   jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///loader.jpg', width: 100, height: 100 }] });
-  await fireEvent.press(screen.getByText('Add Images (0/500)'));
+  await fireEvent.press(screen.getByText('Add Unit 1 photos (0)'));
   await fireEvent.press(screen.getByText('Upload & prepare preview'));
 
   const [details] = jest.mocked(salvageService.create).mock.calls[0];
@@ -282,9 +294,276 @@ it('asks before closing a form with entries, and closes an untouched one at once
   await fireEvent.changeText(screen.getByPlaceholderText('Enter claim number'), 'CLAIM42');
   await fireEvent.press(screen.getByLabelText('Close salvage form'));
   expect(close).toHaveBeenCalledTimes(1);
-  expect(alert).toHaveBeenCalledWith('Discard this report?', expect.any(String), expect.any(Array));
+  expect(alert).toHaveBeenCalledWith('Save this report for later?', expect.any(String), expect.any(Array));
   const discard = (alert.mock.calls[0][2] as { text: string; onPress?: () => void }[]).find((button) => button.text === 'Discard');
   discard?.onPress?.();
   expect(close).toHaveBeenCalledTimes(2);
   alert.mockRestore();
+});
+
+/*
+  Owner 2026-12-23: contract 826311 has two stolen units. Each unit gets its own
+  photos on the phone, and "Not inspected (stolen)" is chosen per unit.
+*/
+describe('two stolen units from one contract', () => {
+  const auctioneer = {
+    workItemId: 'work-2', cycleKey: 'cycle-2', kind: 'salvageAppraisal' as const, reportType: 'salvage' as const,
+    clientSubmissionId: 'appraisal:salvage:2', status: 'claimed' as const, reportId: null,
+    contract: { id: 'contract-2', contractNo: '900001', customerName: 'Prairie Mutual', location: '' },
+    salvageAppraisal: {
+      contractNumber: '900001', sentAt: '2026-12-20', currency: 'CAD' as const,
+      customer: { name: 'Pat Adjuster', company: 'Prairie Mutual', address: '1 Main St, Regina, SK' },
+      items: [
+        { id: 'i1', itemNumber: 1, year: '2021', make: 'Kubota', model: 'L3560', serialNumber: '61234', description: 'Tractor' },
+        { id: 'i2', itemNumber: 2, year: '2022', make: 'Kubota', model: 'RTV-X1140', description: 'Side-by-side' },
+      ],
+    },
+  };
+  const pick = async (button: string, ...uris: string[]) => {
+    jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({ canceled: false, assets: uris.map((uri) => ({ uri, width: 100, height: 100 })) });
+    await fireEvent.press(screen.getByText(button));
+  };
+  const fillRest = async () => {
+    const fields = { 'Enter claim number': 'CLAIM42', 'Enter policy number': 'POLICY42', 'Enter insured name': 'Insured person', 'Enter adjuster name': 'Adjuster', Phone: '555-0100', 'Enter detailed comments about the salvage...': 'Stolen' };
+    for (const [placeholder, value] of Object.entries(fields)) await fireEvent.changeText(screen.getByPlaceholderText(placeholder), value);
+  };
+
+  it("sends each unit's own photos and its inspection choice", async () => {
+    jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'two-units' });
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={auctioneer} />);
+    await fillRest();
+    await pick('Add Unit 1 photos (0)', 'file:///tractor.jpg');
+    await pick('Add Unit 2 photos (0)', 'file:///rtv-1.jpg', 'file:///rtv-2.jpg');
+    expect(screen.getByText('Add Unit 1 photos (1)')).toBeTruthy();
+    expect(screen.getByText('Add Unit 2 photos (2)')).toBeTruthy();
+    expect(screen.getByText('3/500 photos across all units')).toBeTruthy();
+    // Removing one of unit 2's photos leaves unit 1's alone.
+    await fireEvent.press(screen.getByLabelText('Remove Unit 2 photo 1'));
+    await fireEvent.press(screen.getByLabelText('Unit 1: Not inspected (stolen)'));
+    await fireEvent.press(screen.getByLabelText('Unit 2: Not inspected (stolen)'));
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+
+    const [details, images, , , unitImages] = jest.mocked(salvageService.create).mock.calls[0];
+    expect(details).toMatchObject({ item_model: 'L3560', inspection_status: 'not_inspected_stolen',
+      additional_units: [{ item_model: 'RTV-X1140', inspection_status: 'not_inspected_stolen' }] });
+    expect(images.map((image) => image.uri)).toEqual(['file:///tractor.jpg']);
+    expect(unitImages?.map((list) => list.map((image) => image.uri))).toEqual([['file:///rtv-2.jpg']]);
+  });
+
+  it('needs a photo of Unit 1, and leaves an inspected unit unmarked', async () => {
+    jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'two-units' });
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={auctioneer} />);
+    await fillRest();
+    await pick('Add Unit 2 photos (0)', 'file:///rtv-1.jpg');
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+    expect(screen.getByText('Add at least one photo of Unit 1')).toBeTruthy();
+    expect(salvageService.create).not.toHaveBeenCalled();
+    await pick('Add Unit 1 photos (0)', 'file:///tractor.jpg');
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+    const [details] = jest.mocked(salvageService.create).mock.calls[0];
+    expect(details).not.toHaveProperty('inspection_status');
+    expect(details.additional_units?.[0]).not.toHaveProperty('inspection_status');
+  });
+
+  it('shares the 500-photo limit across the units', async () => {
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={auctioneer} />);
+    await pick('Add Unit 1 photos (0)', ...Array.from({ length: 499 }, (_, i) => `file:///t-${i}.jpg`));
+    await pick('Add Unit 2 photos (0)', 'file:///a.jpg', 'file:///b.jpg');
+    expect(Alert.alert).toHaveBeenCalledWith('Photo limit', expect.stringContaining('1 more'));
+    expect(screen.getByText('Add Unit 2 photos (0)')).toBeTruthy();
+  });
+});
+
+/*
+  Owner 2026-12-23: "we need the ability to add photos via camera as well in the
+  app. It won't let us save the info without pictures."
+*/
+describe('camera and saving for later', () => {
+  const auctioneer = {
+    workItemId: 'work-3', cycleKey: 'cycle-3', kind: 'salvageAppraisal' as const, reportType: 'salvage' as const,
+    clientSubmissionId: 'appraisal:salvage:3', status: 'claimed' as const, reportId: null,
+    contract: { id: 'contract-3', contractNo: '900003', customerName: 'Prairie Mutual', location: '' },
+    salvageAppraisal: {
+      contractNumber: '900003', currency: 'CAD' as const, customer: { name: 'Pat Adjuster' },
+      items: [
+        { id: 'i1', itemNumber: 1, year: '2021', make: 'Kubota', model: 'L3560' },
+        { id: 'i2', itemNumber: 2, year: '2022', make: 'Kubota', model: 'RTV-X1140' },
+      ],
+    },
+  };
+  const shot = (name: string) => ({ uri: `content://media/external/images/media/${name}`, name: `${name}.jpg`, type: 'image/jpeg' });
+  /** What the camera does on return: hand over its lots, wait for the save, then close. */
+  const takePhotos = async (...taken: ReturnType<typeof shot>[][]) => {
+    expect(mockCamera.visible).toBe(true);
+    await act(async () => {
+      const lots = mockCamera.lots.map((lot: any, index: number) => ({ ...lot, files: [...lot.files, ...(taken[index] || [])] }));
+      mockCamera.setLots(lots);
+      await mockCamera.onAutoSave(lots, 0);
+      mockCamera.onClose();
+    });
+    expect(mockCamera.visible).toBe(false);
+  };
+  const lastSave = () => jest.mocked(saveSalvageDraft).mock.calls.at(-1)![0];
+  const savedDraft = (extra: Partial<OpenedSalvageDraft> = {}): OpenedSalvageDraft => ({
+    id: 'saved-1', savedAt: '2026-12-22T17:00:00Z', photos: [[]], stolen: [false], submissionId: null, missingPhotos: 0,
+    form: { reportDate: '2026-12-22', fileNumber: 'FILE42', dateReceived: '2026-12-21', claimNumber: 'CLAIM42', policyNumber: 'POLICY42', appraiserName: 'Someone else',
+      appraiserPhone: '555-0100', appraiserEmail: 'someone@example.test', adjusterName: 'Adjuster', insuredName: 'Insured person', companyName: 'Appraisal',
+      companyAddress: 'Test address', appraiserComments: 'Seen on site.', nextReportDue: '2027-01-05', language: 'fr', assessmentInputs: { province: 'SK' } },
+    ...extra,
+  });
+
+  it('adds camera photos after the ones already there, for each unit, and uploads them', async () => {
+    mockOwner = 'owner-1';
+    jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'camera' });
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={auctioneer} />);
+    const fields = { 'Enter claim number': 'C', 'Enter policy number': 'P', 'Enter insured name': 'I', 'Enter adjuster name': 'A', Phone: '5', 'Enter company address': 'Street', 'Enter detailed comments about the salvage...': 'Text' };
+    for (const [placeholder, value] of Object.entries(fields)) await fireEvent.changeText(screen.getByPlaceholderText(placeholder), value);
+    jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({ canceled: false, assets: [{ uri: 'file:///picked.jpg', width: 1, height: 1 }] });
+    await fireEvent.press(screen.getByText('Add Unit 2 photos (0)'));
+
+    await fireEvent.press(screen.getByText('Take Unit 2 photos'));
+    // One fixed place per unit, no video, and it starts empty at the unit that was tapped.
+    expect(mockCamera).toMatchObject({ lockedStructure: true, allowVideo: false, sourceLabels: ['Unit 1', 'Unit 2'], activeLotIdx: 1 });
+    expect(mockCamera.lots.map((lot: any) => [lot.id, lot.files.length])).toEqual([['unit-1', 0], ['unit-2', 0]]);
+    expect(mockCamera.captureContext).toMatchObject({ ownerId: 'owner-1', draftId: lastSave().id });
+    await takePhotos([shot('1')], [shot('2'), shot('3')]);
+    expect(screen.getByText('Add Unit 1 photos (1)')).toBeTruthy();
+    expect(screen.getByText('Add Unit 2 photos (3)')).toBeTruthy();
+    // The camera waits until its photos are saved with the form.
+    expect(lastSave().photos.map((list) => list.length)).toEqual([1, 3]);
+
+    // A second session starts empty again and never repeats a photo.
+    await fireEvent.press(screen.getByText('Take Unit 1 photos'));
+    expect(mockCamera.lots.every((lot: any) => lot.files.length === 0)).toBe(true);
+    await takePhotos([shot('1'), shot('4')]);
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+    const [, images, , , unitImages] = jest.mocked(salvageService.create).mock.calls[0];
+    expect(images.map((image) => image.name)).toEqual(['1.jpg', '4.jpg']);
+    expect(unitImages?.[0].map((image) => image.uri)).toEqual(['file:///picked.jpg', shot('2').uri, shot('3').uri]);
+    // The report is on the server, so nothing stays saved on the phone.
+    expect(removeSalvageDraft).toHaveBeenCalledWith(lastSave().id);
+  });
+
+  it('adds photos recovered from a camera session Android interrupted', async () => {
+    mockOwner = 'owner-1';
+    await render(<SalvageFormSheet visible onClose={jest.fn()} savedDraft={savedDraft({ photos: [[shot('1')]] })} />);
+    await act(async () => {
+      const lots = [{ ...mockCamera.lots[0], files: [shot('1'), shot('2')] }];
+      mockCamera.setLots(lots);
+      await mockCamera.onAutoSave(lots, 0);
+    });
+    expect(screen.getByText('Add Images (2/500)')).toBeTruthy();
+    expect(lastSave()).toMatchObject({ id: 'saved-1', photos: [[shot('1'), shot('2')]] });
+  });
+
+  it('returns with the same photos when the camera is closed without taking any', async () => {
+    await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+    await fillForm();
+    await fireEvent.press(screen.getByText('Take photos'));
+    await act(async () => { mockCamera.onClose(); });
+    expect(screen.getByText('Add Images (1/500)')).toBeTruthy();
+    expect(mockCamera.visible).toBe(false);
+  });
+
+  it('leaves nothing in Drafts when the camera is opened on an untouched form and backed out of', async () => {
+    mockOwner = 'owner-1';
+    const close = jest.fn();
+    await render(<SalvageFormSheet visible onClose={close} />);
+    await fireEvent.press(screen.getByText('Take photos'));
+    const id = lastSave().id;
+    await act(async () => { mockCamera.onClose(); });
+    await fireEvent.press(screen.getByLabelText('Close salvage form'));
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(removeSalvageDraft).toHaveBeenCalledWith(id);
+    // The same mounted form can still be saved next time.
+    await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM42');
+    await fireEvent.press(screen.getByText('Save for later'));
+    expect(lastSave().form.claimNumber).toBe('CLAIM42');
+    expect(lastSave().id).not.toBe(id);
+  });
+
+  it('saves what was typed without any photo, then starts the next form blank', async () => {
+    mockOwner = 'owner-1';
+    const close = jest.fn();
+    await render(<SalvageFormSheet visible onClose={close} />);
+    await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM42');
+    await fireEvent.press(screen.getByText('Save for later'));
+    expect(lastSave()).toMatchObject({ form: { claimNumber: 'CLAIM42' }, photos: [[]] });
+    expect(lastSave()).not.toHaveProperty('auctioneer');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(removeSalvageDraft).not.toHaveBeenCalled();
+    expect(salvageService.create).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenCalledWith('Saved on this phone', expect.stringContaining('from Drafts'));
+    // The dashboard keeps the form mounted: the next report has its own saved copy.
+    const first = lastSave().id;
+    expect(screen.getByLabelText('Claim number').props.value).toBe('');
+    await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM43');
+    await fireEvent.press(screen.getByText('Save for later'));
+    expect(lastSave().form.claimNumber).toBe('CLAIM43');
+    expect(lastSave().id).not.toBe(first);
+  });
+
+  it('keeps the form open when the phone could not save it', async () => {
+    mockOwner = 'owner-1';
+    const close = jest.fn();
+    await render(<SalvageFormSheet visible onClose={close} />);
+    await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM42');
+    jest.mocked(saveSalvageDraft).mockRejectedValueOnce(new Error('No space left on device.'));
+    await fireEvent.press(screen.getByText('Save for later'));
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('CLAIM42')).toBeTruthy();
+    expect(Alert.alert).toHaveBeenCalledWith('Not saved', expect.stringContaining('No space left on device.'));
+  });
+
+  it('opens a saved form as it was left, not refilled from the profile, and says what is missing', async () => {
+    mockOwner = 'owner-1';
+    jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'restored' });
+    await render(<SalvageFormSheet visible onClose={jest.fn()} savedDraft={savedDraft({ photos: [[shot('1')]], stolen: [true], submissionId: 'salvage-mobile-earlier', missingPhotos: 2 })} />);
+    expect(screen.getByTestId('salvage-restored-note')).toBeTruthy();
+    expect(screen.getByText('2 saved photos are no longer on this phone. Add them again.')).toBeTruthy();
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+    const [details, images] = jest.mocked(salvageService.create).mock.calls[0];
+    // The unconfirmed upload's id is used again, so no second report is made.
+    expect(details).toMatchObject({ claim_number: 'CLAIM42', appraiser_name: 'Someone else', report_date: '2026-12-22', next_report_due: '2027-01-05', language: 'fr',
+      assessment_inputs: { province: 'SK' }, inspection_status: 'not_inspected_stolen', client_submission_id: 'salvage-mobile-earlier' });
+    expect(images).toEqual([shot('1')]);
+    expect(removeSalvageDraft).toHaveBeenCalledWith('saved-1');
+  });
+
+  it("keeps an Appraisal's setup with the form and warns when its items changed", async () => {
+    mockOwner = 'owner-1';
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={auctioneer} />);
+    await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM42');
+    await fireEvent.press(screen.getByText('Save for later'));
+    expect(lastSave().auctioneer).toEqual(auctioneer);
+    expect(Alert.alert).toHaveBeenCalledWith('Saved on this phone', expect.stringContaining('from Incoming'));
+
+    const oneItem = { ...auctioneer, salvageAppraisal: { ...auctioneer.salvageAppraisal, items: auctioneer.salvageAppraisal.items.slice(0, 1) } };
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={oneItem} savedDraft={savedDraft({ auctioneer, photos: [[shot('1')], [shot('2')]], stolen: [false, false] })} />);
+    // Unit 2's photo is kept, not dropped with the unit.
+    expect(screen.getByText('Add Images (2/500)')).toBeTruthy();
+    expect(screen.getByText(/items changed since you saved/)).toBeTruthy();
+  });
+
+  it('saves by itself a moment after a change, and removes the copy when the form is discarded', async () => {
+    mockOwner = 'owner-1';
+    jest.useFakeTimers();
+    try {
+      await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      expect(saveSalvageDraft).not.toHaveBeenCalled(); // An untouched form is not kept.
+      await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM42');
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      expect(saveSalvageDraft).toHaveBeenCalledTimes(1);
+      const id = lastSave().id;
+      await fireEvent.changeText(screen.getByLabelText('Claim number'), 'CLAIM421');
+      await fireEvent.press(screen.getByLabelText('Close salvage form'));
+      const discard = (jest.mocked(Alert.alert).mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[]).find((button) => button.text === 'Discard');
+      await act(async () => { discard?.onPress?.(); });
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      expect(removeSalvageDraft).toHaveBeenCalledWith(id);
+      expect(saveSalvageDraft).toHaveBeenCalledTimes(1); // The late save did not bring it back.
+    } finally { jest.useRealTimers(); }
+  });
 });

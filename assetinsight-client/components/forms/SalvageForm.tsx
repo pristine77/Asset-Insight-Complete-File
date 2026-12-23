@@ -3,7 +3,7 @@
 import { cloneElement, isValidElement, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAuthContext } from "@/context/AuthContext";
 import { captureAuthSession, isAuthSessionCurrent } from "@/lib/auth-storage";
-import { SalvageService, SALVAGE_MAX_IMAGES, salvagePhotoError, type SalvageDetails, type SalvageAssessmentInputs } from "@/services/salvage";
+import { SalvageService, SALVAGE_INSPECTION_CHOICES, SALVAGE_MAX_IMAGES, SALVAGE_NOT_INSPECTED, SALVAGE_NOT_INSPECTED_NOTE, salvagePhotoError, type SalvageDetails, type SalvageAssessmentInputs } from "@/services/salvage";
 import { X, Upload, Camera, Download, LoaderCircle, CheckCircle2, Check, FileText, MapPin, MessageSquare, Users } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import SalvageThumbnail from "./salvage/SalvageThumbnail";
@@ -603,6 +603,12 @@ export default function SalvageForm({ onSuccess, onCancel, onSubmittingChange, o
                 <input id={`salvage-${key}`} className={FIELD_CLASS} value={String(details[key] ?? "")} placeholder={placeholder || undefined} onChange={(e) => handleChange(key, e.target.value)} />
               </SalvageField>
             ))}
+            <SalvageField id="salvage-inspection-status" label="Inspection" span={details.inspection_status === SALVAGE_NOT_INSPECTED ? "full" : undefined}>
+              <select id="salvage-inspection-status" className={FIELD_CLASS} value={details.inspection_status || ""} onChange={(e) => handleChange("inspection_status", e.target.value)}>
+                <option value="">Inspected</option>{SALVAGE_INSPECTION_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </SalvageField>
+            {details.inspection_status === SALVAGE_NOT_INSPECTED ? <p className="col-span-full -mt-1 text-xs text-[var(--app-text-muted)]">{SALVAGE_NOT_INSPECTED_NOTE}</p> : null}
             <SalvageField id="salvage-pre-existing-damage" label="Pre-existing damage" span="full">
               <textarea id="salvage-pre-existing-damage" rows={2} className={`${FIELD_CLASS} resize-y`} value={details.pre_existing_damage || ""} placeholder="None" onChange={(e) => handleChange("pre_existing_damage", e.target.value)} />
             </SalvageField>

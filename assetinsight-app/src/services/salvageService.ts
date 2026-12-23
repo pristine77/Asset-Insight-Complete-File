@@ -6,6 +6,12 @@ import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from '../types/salv
 import type { SalvageReportContext, SalvageReportEnrichment } from '../types/salvageReportEnrichment';
 export type { SalvageAssessmentInputs, SalvageAssessmentV2, SalvageComparableEvidence, SalvageReference } from '../types/salvageAssessment';
 
+/** A photo chosen on this phone. */
+export type SalvagePhoto = { uri: string; name: string; type: string };
+
+/** A unit's inspection_status when it was stolen and nobody inspected it (owner 2026-12-23); blank is inspected. */
+export const SALVAGE_NOT_INSPECTED = 'not_inspected_stolen';
+
 // Types
 export interface SalvageDetails {
   report_date: string;
@@ -35,7 +41,8 @@ export interface SalvageDetails {
   item_model?: string;
   vin?: string;
   hours?: string;
-  /** Units 2 onward, from the Appraisal's other Schedule A items, without photos. */
+  inspection_status?: typeof SALVAGE_NOT_INSPECTED;
+  /** Units 2 onward, from the Appraisal's other Schedule A items; `create` sets each photo_count. */
   additional_units?: {
     unit_label?: string;
     year?: string;
@@ -43,6 +50,8 @@ export interface SalvageDetails {
     item_model?: string;
     vin?: string;
     hours?: string;
+    inspection_status?: typeof SALVAGE_NOT_INSPECTED;
+    photo_count?: number;
   }[];
 }
 
@@ -183,23 +192,32 @@ export function salvageEditableData(data: SalvageSnapshot): SalvageSnapshot {
 
 const salvageService = {
   /**
-   * Create a new salvage report
+   * Create a new salvage report.
+   * unitImages: the photos of units 2 onward, one list per unit in the order of
+   * details.additional_units (as on the website). They upload after unit 1's.
    */
   async create(
     details: SalvageDetails,
-    images: Array<{ uri: string; name: string; type: string }>,
+    images: SalvagePhoto[],
     onUploadProgress?: (progress: number) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unitImages: SalvagePhoto[][] = []
   ): Promise<SalvageCreateResponse> {
-    assertReportImageLimit(images, SALVAGE_IMAGE_LIMIT, 'Salvage');
-    if (images.length) {
+    const units = details.additional_units || [];
+    if (unitImages.slice(units.length).some((list) => list.length)) throw new Error('Each photo must belong to a unit in the report.');
+    if (units.length) {
+      details = { ...details, additional_units: units.map((unit, index) => ({ ...unit, photo_count: unitImages[index]?.length || 0 })) };
+    }
+    const photos = [...images, ...unitImages.flat()];
+    assertReportImageLimit(photos, SALVAGE_IMAGE_LIMIT, 'Salvage');
+    if (photos.length) {
       const operation = createUploadOperation();
       const abort = () => pauseUploadOperation(operation);
       signal?.addEventListener('abort', abort);
       try {
         if (signal?.aborted) abort();
         operation.assertActive();
-        const files = images.map(({ uri, type, name }, index) => {
+        const files = photos.map(({ uri, type, name }, index) => {
           if (!/^(file|content):\/\//i.test(uri)) throw new Error(`Select photo ${index + 1} again from this phone.`);
           // Use the exact byte length of the selected local file. A gallery's
           // original metadata can differ from the file returned by a picker.
@@ -208,7 +226,8 @@ const salvageService = {
           const actual = Object.values(photoMime).includes(mime) ? mime : photoMime[ext];
           if (typeof actual !== 'string') throw new Error(`Photo ${index + 1} has an unsupported format. Choose another image.`);
           const suffix = Object.keys(photoMime).find(key => photoMime[key] === actual);
-          return { uri, name: name || `image_${index}.${suffix}`, type: actual };
+          const fieldname: 'images' | 'unit_images' = index < images.length ? 'images' : 'unit_images';
+          return { uri, name: name || `image_${index}.${suffix}`, type: actual, fieldname };
         });
         const receipt = await uploadReportFilesDirectToR2({
           endpoint: '/salvage', details, files, operation, onProgress: onUploadProgress,

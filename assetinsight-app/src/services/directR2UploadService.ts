@@ -14,7 +14,8 @@ export type DirectUploadFile = {
   name: string;
   type: string;
   size?: number;
-  fieldname?: 'images' | 'videos';
+  /** unit_images: a Salvage report's photos of units 2 onward, after unit 1's. */
+  fieldname?: 'images' | 'videos' | 'unit_images';
   lotIndex?: number;
   imageIndex?: number;
   captureOrder?: number;

@@ -5,6 +5,7 @@
 type Language = "fr" | "es";
 type Translation = Readonly<Record<Language, string>>;
 const translations: Readonly<Record<string, Translation>> = {
+  "Not applicable: the unit was reported stolen and was not inspected, so no as-is value is concluded.": { fr: "Sans objet : l’unité a été déclarée volée et n’a pas été inspectée; aucune valeur en l’état n’est donc établie.", es: "No aplicable: la unidad fue declarada robada y no se inspeccionó, por lo que no se concluye un valor en su estado." },
   "Unverified source content": { fr: "Contenu de la source non vérifié", es: "Contenido de la fuente sin verificar" },
   "Missing critical specification, hours or condition": { fr: "Caractéristique essentielle, heures d’utilisation ou état manquant", es: "Faltan especificaciones esenciales, horas de uso o estado" },
   "Subject identity, Canadian market or valuation date incomplete": { fr: "Identité du sujet, marché canadien ou date d’évaluation incomplet", es: "Identidad del sujeto, mercado canadiense o fecha de valoración incompletos" },

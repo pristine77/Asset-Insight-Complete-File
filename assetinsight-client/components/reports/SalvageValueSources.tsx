@@ -64,12 +64,14 @@ export default function SalvageValueSources({ assessment, typedSalvage = null, o
   onOpenResearch?: () => void;
 }) {
   const sources = salvageValueSources(assessment);
+  const notInspected = assessment.inputs.inspectionStatus === "not_inspected_stolen";
   const notVerified = [...sources.preLoss.lines, ...sources.asIs.lines].filter((line) => line.notVerified).length;
   const usedCount = sources.preLoss.lines.length + sources.asIs.lines.length;
   return <section className={`${styles.section} ${styles.valueSources}`} aria-labelledby="salvage-value-sources-heading">
     <h2 id="salvage-value-sources-heading">Where the values come from</h2>
     <ValueTable id="salvage-value-preloss" heading="Pre-loss value" source={sources.preLoss} result="Actual Cash Value in the report" />
-    <ValueTable id="salvage-value-asis" heading="Salvage value (as is)" source={sources.asIs} result="Salvage value">
+    {notInspected && sources.asIs.amount === null ? <p className={styles.muted}>No salvage value: the unit was not inspected (stolen).</p>
+      : <ValueTable id="salvage-value-asis" heading="Salvage value (as is)" source={sources.asIs} result="Salvage value">
       {sources.deductions.map((cost) => <tr key={cost.key} className={styles.valueMinus}>
         <td /><td>Less {COSTS[cost.key].toLowerCase()}{cost.software ? <span className={styles.draftTag}>Software</span> : null}</td><td />
         <td className={styles.valueAmount}>{formatMoney(-cost.amount)}</td>
@@ -77,7 +79,7 @@ export default function SalvageValueSources({ assessment, typedSalvage = null, o
       {sources.deductions.length ? <tr className={styles.valueResult}>
         <td /><td>Net recovery</td><td /><td className={styles.valueAmount}>{sources.netRecovery === null ? "Not established" : formatMoney(sources.netRecovery)}</td>
       </tr> : null}
-    </ValueTable>
+    </ValueTable>}
     {typedSalvage !== null ? <p className={styles.muted}>The report prints the salvage value typed on this tab ({formatMoney(typedSalvage)}) instead of {formatMoney(sources.asIs.amount)}.</p> : null}
     <div className={styles.valueFoot}>
       <p className={styles.muted}>

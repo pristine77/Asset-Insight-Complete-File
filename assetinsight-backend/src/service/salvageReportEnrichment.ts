@@ -1,6 +1,7 @@
 import { isSalvageAssessmentV2, safeSalvageSourceUrl } from "./salvageAssessment.js";
 import { salvageSystemText } from "./salvagePresentation.js";
 import { localizedSalvageMethod, localizedSalvageSystemMessage } from "./salvageReportLanguage.js";
+import { salvageNotInspected } from "./salvageInspectionStatus.js";
 
 export const SALVAGE_REPORT_CONTEXT_FIELDS = [
   "intended_use", "scope_of_work", "valuation_premise", "pre_loss_condition", "inspection_basis",
@@ -81,6 +82,11 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   const context = normalizeSalvageReportContext(data.report_context);
   const a = isSalvageAssessmentV2(data.assessment) ? data.assessment : null;
   const inputs = a?.inputs;
+  // A stolen unit nobody inspected (salvageInspectionStatus.ts): what was not
+  // concluded for it is left out, rather than printed as unavailable.
+  const notInspected = salvageNotInspected(data.inspection_status) || salvageNotInspected(inputs?.inspectionStatus);
+  const noAsIs = Boolean(a) && notInspected && a!.valuations.asIs.amount === null;
+  const noRepairs = Boolean(a) && notInspected && !a!.repairs.parts.length && !a!.repairs.labour.length && !a!.repairs.charges.length;
   const photos = array(data.imageUrls);
   const preLoss = l("Pre-loss market value", "Valeur marchande avant sinistre", "Valor de mercado anterior al siniestro");
   const asIs = l("As-is salvage value", "Valeur de récupération en l’état", "Valor de salvamento en su estado");
@@ -90,9 +96,9 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
     l("Market values, repair costs and net recovery are separate conclusions. Figures the evidence did not settle are software estimates, marked as such and reflected in the confidence level. Repair costs are not automatically subtracted from the as-is value.", "Les valeurs marchandes, les coûts de réparation et le produit net sont des conclusions distinctes. Les montants que les preuves n’établissent pas sont des estimations du logiciel, indiquées comme telles et reflétées dans le niveau de confiance. Les réparations ne sont pas automatiquement soustraites de la valeur en l’état.", "Los valores de mercado, los costos de reparación y la recuperación neta son conclusiones distintas. Las cifras que la evidencia no estableció son estimaciones del software, señaladas como tales y reflejadas en el nivel de confianza. Las reparaciones no se restan automáticamente del valor en su estado."),
   ], [{ headers: [field, value, l("Basis and status", "Base et état", "Base y estado")], rows: [
     [preLoss, amount(a.valuations.preLoss.amount), status(a.valuations.preLoss.status)],
-    [asIs, amount(a.valuations.asIs.amount), status(a.valuations.asIs.status)],
-    [repair, amount(a.repairs.total), `${status(a.repairs.status)}${a.repairs.labour.some(p => p.rateEstimated) || [...a.repairs.parts, ...a.repairs.labour].some(p => p.estimate === "software") ? `\n${softwareEstimate}` : ""}`],
-    [net, amount(a.netRecovery.total), `${status(a.netRecovery.status)}${Object.values(a.netRecovery.deductions).some(c => c?.estimate === "software") ? `\n${softwareEstimate}` : ""}`],
+    ...(noAsIs ? [] : [[asIs, amount(a.valuations.asIs.amount), status(a.valuations.asIs.status)]]),
+    ...(noRepairs ? [] : [[repair, amount(a.repairs.total), `${status(a.repairs.status)}${a.repairs.labour.some(p => p.rateEstimated) || [...a.repairs.parts, ...a.repairs.labour].some(p => p.estimate === "software") ? `\n${softwareEstimate}` : ""}`]]),
+    ...(noAsIs ? [] : [[net, amount(a.netRecovery.total), `${status(a.netRecovery.status)}${Object.values(a.netRecovery.deductions).some(c => c?.estimate === "software") ? `\n${softwareEstimate}` : ""}`]]),
     ...(a.confidence ? [[l("Confidence level", "Niveau de confiance", "Nivel de confianza"), confidenceLevel(a.confidence.level), a.confidence.reasons.map(systemMessage).join("\n")]] : []),
   ] }]);
   section("assignment-scope", l("Assignment Scope and Valuation Premise", "Portée du mandat et principe d’évaluation", "Alcance del encargo y premisa de valoración"), [
@@ -107,7 +113,8 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   ])]);
   section("condition-analysis", l("Condition and Loss Analysis", "Analyse de l’état et du sinistre", "Análisis del estado y del siniestro"), [], [pairs([
     [l("Pre-loss condition (appraiser)", "État avant sinistre (évaluateur)", "Estado previo al siniestro (tasador)"), shown(context.pre_loss_condition)],
-    [l("Reported post-loss condition", "État déclaré après sinistre", "Estado declarado tras el siniestro"), shown(inputs?.condition ?? data.item_condition)],
+    [notInspected ? l("Condition before the loss, not inspected", "État avant sinistre, non inspecté", "Estado previo al siniestro, no inspeccionado")
+      : l("Reported post-loss condition", "État déclaré après sinistre", "Estado declarado tras el siniestro"), shown(inputs?.condition ?? data.item_condition)],
     [l("Damage description", "Description des dommages", "Descripción de daños"), shown(inputs?.damageDescription ?? data.damage_description)],
     [l("Reported loss type", "Type de sinistre déclaré", "Tipo de siniestro declarado"), shown(inputs?.lossType ?? data.reported_loss_type)],
     [l("Documented vehicle brand", "Statut du véhicule documenté", "Clasificación documentada del vehículo"), shown(inputs?.documentedBrand)],
@@ -144,11 +151,13 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   } else {
     for (const p of array(data.repair_items)) costTables.push(pairs([[shown(p.name), [text(p.vendor), safeSalvageSourceUrl(p.vendor_link), text(p.notes)].filter(Boolean).join("\n") || unknown]]));
   }
-  section("repair-provenance", l("Repair Estimate Provenance", "Provenance de l’estimation des réparations", "Procedencia de la estimación de reparación"), [
+  if (!noRepairs) section("repair-provenance", l("Repair Estimate Provenance", "Provenance de l’estimation des réparations", "Procedencia de la estimación de reparación"), [
     l("Confirm repair scope, supplier availability, labour rates and taxes before authorization. A known subtotal is not a complete repair estimate.", "Confirmez la portée des réparations, la disponibilité des fournisseurs, les taux de main-d’œuvre et les taxes avant autorisation. Un sous-total connu n’est pas une estimation complète.", "Confirme el alcance de reparación, la disponibilidad del proveedor, las tarifas laborales y los impuestos antes de autorizar. Un subtotal conocido no es una estimación completa."),
   ], costTables);
   if (a) {
-    section("comparable-verification", l("Comparable Evidence and Verification", "Preuves comparables et vérification", "Evidencia comparable y verificación"), [l("Source verification does not turn an asking price, reserve or current bid into a completed sale. Excluded candidates are retained for review and do not contribute to the conclusion.", "La vérification d’une source ne transforme pas un prix demandé, une réserve ou une enchère actuelle en vente conclue. Les candidats exclus sont conservés pour examen et ne contribuent pas à la conclusion.", "Verificar una fuente no convierte un precio solicitado, reserva o puja actual en una venta realizada. Los candidatos excluidos se conservan para revisión y no contribuyen a la conclusión.")], a.candidates.map(c => pairs([
+    // As-is listings kept from research before the unit was marked stolen are not evidence for any value here.
+    const candidates = noAsIs ? a.candidates.filter(c => c.basket !== "as_is") : a.candidates;
+    section("comparable-verification", l("Comparable Evidence and Verification", "Preuves comparables et vérification", "Evidencia comparable y verificación"), [l("Source verification does not turn an asking price, reserve or current bid into a completed sale. Excluded candidates are retained for review and do not contribute to the conclusion.", "La vérification d’une source ne transforme pas un prix demandé, une réserve ou une enchère actuelle en vente conclue. Les candidats exclus sont conservés pour examen et ne contribuent pas à la conclusion.", "Verificar una fuente no convierte un precio solicitado, reserva o puja actual en una venta realizada. Los candidatos excluidos se conservan para revisión y no contribuyen a la conclusión.")], candidates.map(c => pairs([
       [l("Comparable", "Comparable", "Comparable"), `${c.id}: ${c.title}`],
       [l("Valuation group and price basis", "Groupe et base du prix", "Grupo de valoración y base de precio"), `${status(c.basket)} / ${status(c.priceBasis)}`],
       [l("Original price", "Prix d’origine", "Precio original"), c.currency ? amount(c.price, c.currency) : `${shown(c.price)} (${unknown})`],
@@ -162,25 +171,26 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
       [evidence, support(c)],
       ...quoteRows(c.evidence || {}),
     ])));
-    const adjustments = a.candidates.flatMap(c => c.adjustments.map(adj => [c.id, adj.description, amount(adj.amount), support(adj)]));
+    const adjustments = candidates.flatMap(c => c.adjustments.map(adj => [c.id, adj.description, amount(adj.amount), support(adj)]));
     section("adjustment-support", l("Adjustment Support Schedule", "Tableau justificatif des ajustements", "Detalle justificativo de ajustes"), adjustments.length ? [] : [l("No adjustments are recorded.", "Aucun ajustement n’est consigné.", "No se registran ajustes.")], [{ headers: [l("Comparable ID", "ID du comparable", "ID comparable"), l("Adjustment", "Ajustement", "Ajuste"), value, evidence], rows: adjustments }]);
     const calcRows: string[][] = [];
     for (const [key, label] of [["preLoss", preLoss], ["asIs", asIs]] as const) {
+      if (key === "asIs" && noAsIs) continue;
       const conclusion = a.valuations[key];
       calcRows.push([label, amount(conclusion.amount)], [l("Method and basis", "Méthode et base", "Método y base"), `${localizedSalvageMethod(conclusion, data.language)}\n${status(conclusion.priceBasis)}\n${conclusion.comparableIds.join(", ") || unknown}`],
         [conclusion.status === "software_estimate" ? l("Estimated range", "Fourchette estimée", "Rango estimado") : l("Observed range (not a confidence interval)", "Étendue observée (pas un intervalle de confiance)", "Rango observado (no es un intervalo de confianza)"), `${amount(conclusion.low)} – ${amount(conclusion.high)}`],
         [l("Conclusion references", "Références de la conclusion", "Referencias de la conclusión"), conclusion.referenceIds.map(id => `[${id}]`).join(", ") || unknown]);
     }
-    calcRows.push([l("Gross salvage proceeds", "Produit brut de récupération", "Ingresos brutos de salvamento"), amount(a.netRecovery.gross)]);
+    if (!noAsIs) calcRows.push([l("Gross salvage proceeds", "Produit brut de récupération", "Ingresos brutos de salvamento"), amount(a.netRecovery.gross)]);
     const costLabels = { fees: l("Seller fees", "Frais du vendeur", "Comisiones del vendedor"), transport: l("Transport", "Transport", "Transporte"), storage: l("Storage", "Entreposage", "Almacenamiento"), disposal: l("Disposal", "Élimination", "Eliminación") };
-    for (const key of ["fees", "transport", "storage", "disposal"] as const) {
+    if (!noAsIs) for (const key of ["fees", "transport", "storage", "disposal"] as const) {
       const cost = a.netRecovery.deductions[key];
       calcRows.push([costLabels[key], `${amount(cost?.amount)}\n${cost ? support(cost) : unknown}`]);
     }
-    calcRows.push([l("Known deductions only", "Déductions connues seulement", "Solo deducciones conocidas"), amount(a.netRecovery.knownDeductions)], [net, amount(a.netRecovery.total)]);
+    if (!noAsIs) calcRows.push([l("Known deductions only", "Déductions connues seulement", "Solo deducciones conocidas"), amount(a.netRecovery.knownDeductions)], [net, amount(a.netRecovery.total)]);
     const ratio = a.repairs.total !== null && a.valuations.preLoss.amount !== null && a.valuations.preLoss.amount > 0 ? `${(100 * a.repairs.total / a.valuations.preLoss.amount).toFixed(1)}%` : unavailable;
-    calcRows.push([l("Repair cost / pre-loss value", "Coût de réparation / valeur avant sinistre", "Costo de reparación / valor previo al siniestro"), ratio]);
-    section("valuation-calculations", l("Valuation and Recovery Calculations", "Calculs de valeur et de récupération", "Cálculos de valoración y recuperación"), [
+    if (!noRepairs) calcRows.push([l("Repair cost / pre-loss value", "Coût de réparation / valeur avant sinistre", "Costo de reparación / valor previo al siniestro"), ratio]);
+    section("valuation-calculations", l("Valuation and Recovery Calculations", "Calculs de valeur et de récupération", "Cálculos de valoración y recuperación"), noAsIs ? [] : [
       l("Net recovery = gross salvage proceeds − seller fees − transport − storage − disposal. The repair ratio is descriptive only; no claim approval or write-off threshold is assumed.", "Produit net = produit brut de récupération − frais du vendeur − transport − entreposage − élimination. Le ratio de réparation est descriptif; aucun seuil d’approbation ou de perte totale n’est présumé.", "Recuperación neta = ingresos brutos de salvamento − comisiones del vendedor − transporte − almacenamiento − eliminación. La proporción de reparación es solo descriptiva; no se presume ningún umbral de aprobación o pérdida total."),
     ], [pairs(calcRows)]);
   }
@@ -211,7 +221,7 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
     section("evidence-review", l("Evidence Completeness and Review Flags", "Exhaustivité des preuves et points à examiner", "Integridad de la evidencia y alertas de revisión"), [], [pairs([
       [l("Photo coverage", "Couverture photographique", "Cobertura fotográfica"), `${a.photoFindings.filter(f => f.status === "analyzed").length} / ${photos.length}`],
       [l("Selected pre-loss comparables", "Comparables avant sinistre sélectionnés", "Comparables previos al siniestro seleccionados"), String(a.valuations.preLoss.comparableIds.length)],
-      [l("Selected salvage comparables", "Comparables de récupération sélectionnés", "Comparables de salvamento seleccionados"), String(a.valuations.asIs.comparableIds.length)],
+      ...(noAsIs ? [] : [[l("Selected salvage comparables", "Comparables de récupération sélectionnés", "Comparables de salvamento seleccionados"), String(a.valuations.asIs.comparableIds.length)]]),
       [l("Research freshness", "Actualité de la recherche", "Vigencia de investigación"), a.stale ? l("Subject details changed since research", "Détails du sujet modifiés depuis la recherche", "Los datos del sujeto cambiaron desde la investigación") : l("Compared with saved research inputs", "Comparé aux données de recherche enregistrées", "Comparado con datos de investigación guardados")],
     ]), { headers: [l("Review flag", "Point à examiner", "Alerta de revisión"), detail], rows: a.limitations.map(item => [item.code, salvageSystemText(systemMessage(item.message))]) }]);
   }
@@ -222,7 +232,7 @@ export function buildSalvageReportEnrichment(data: Data): SalvageReportEnrichmen
   }) }]);
   section("review-checklist", l("Professional Review Checklist", "Liste de contrôle de l’examen professionnel", "Lista de revisión profesional"), [], [{ headers: [l("Reviewer action", "Action de l’examinateur", "Acción del revisor"), l("Required review", "Examen requis", "Revisión requerida")], rows: [
     [l("Identity and claim", "Identité et réclamation", "Identidad y reclamación"), l("Confirm the vehicle, VIN, claim details and title against original records.", "Confirmez le véhicule, le NIV, la réclamation et le titre avec les documents originaux.", "Confirme vehículo, VIN, reclamación y título con los documentos originales.")],
-    [repair, l("Confirm scope, source prices, labour and repair authorization.", "Confirmez la portée, les prix sources, la main-d’œuvre et l’autorisation de réparation.", "Confirme alcance, precios de origen, mano de obra y autorización de reparación.")],
+    ...(noRepairs ? [] : [[repair, l("Confirm scope, source prices, labour and repair authorization.", "Confirmez la portée, les prix sources, la main-d’œuvre et l’autorisation de réparation.", "Confirme alcance, precios de origen, mano de obra y autorización de reparación.")]]),
     [l("Comparable evidence", "Preuves comparables", "Evidencia comparable"), l("Review price basis, dates, currency and adjustment support.", "Examinez la base du prix, les dates, la devise et les justifications.", "Revise base de precio, fechas, moneda y justificación de ajustes.")],
     [l("Decision and limitations", "Décision et limites", "Decisión y limitaciones"), l("Review unresolved limitations before approval. Workflow approval is recorded separately; this report does not assert a reviewer signature.", "Examinez les limites non résolues avant approbation. L’approbation est consignée séparément; ce rapport n’affirme aucune signature d’examinateur.", "Revise limitaciones pendientes antes de aprobar. La aprobación se registra aparte; este informe no afirma una firma de revisor.")],
   ] }]);

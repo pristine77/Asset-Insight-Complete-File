@@ -17,6 +17,8 @@ import { normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides } fro
 import { normalizeSalvageReportContext, validateSalvageReportContext } from "./salvageReportEnrichment.js";
 import { normalizeSalvageDamageMarks, type SalvageDamageMark } from "../utils/salvageDamageMarks.js";
 import { softwareDrafts } from "./salvageSoftwareDrafts.js";
+import { SALVAGE_NOT_INSPECTED_STOLEN, salvageNotInspected } from "./salvageInspectionStatus.js";
+import { applySalvageUnitResearchEdits } from "./salvageUnitResearch.js";
 import { salvageReportIdFor } from "../utils/salvageReportId.js";
 import { createSalvageUnitsFromClient, mergeSalvageUnitsFromClient, normalizeSalvageAppraisalField, normalizeStoredSalvageUnits,
   SalvageAppraisalFieldError, SALVAGE_REPORT_APPRAISAL_FIELDS, SALVAGE_SIGNATURE_FIELD, SALVAGE_UNIT_APPRAISAL_FIELDS,
@@ -191,7 +193,7 @@ export const salvageSnapshot = (report: any): Record<string, any> => {
       revision: event.revision, at: event.at instanceof Date ? event.at.toISOString() : event.at,
       changedFields: event.changedFields || [],
     })) } });
-  return isSalvageAssessmentV2(snapshot.assessment) ? { ...snapshot, ...projectSalvageAssessmentLegacyFields(snapshot.assessment) } : snapshot;
+  return isSalvageAssessmentV2(snapshot.assessment) ? { ...snapshot, ...projectSalvageAssessmentLegacyFields(snapshot.assessment, (snapshot as any).vin) } : snapshot;
 };
 export async function ownedSalvageReport(id: unknown, userId: unknown): Promise<any> {
   if (!mongoose.isValidObjectId(id)) throw new SalvageWorkflowError(404, "Report not found.");
@@ -396,8 +398,14 @@ function mergeAssessmentEdits(current: Record<string, any>, data: unknown): Reco
     // Full-form saves can echo untouched canonical inputs beside a legacy edit.
     // Only an actually changed canonical value wins over a changed legacy alias.
     if (canonicalWins(canonical, legacy)) raw[legacy] = suppliedInputs[canonical] ?? "";
+    // A machine's serial number is kept on the report; the research reads only a 17-character VIN.
+    else if (legacy === "vin" && Object.prototype.hasOwnProperty.call(raw, legacy)) inputs.vin = normalizeSalvageAssessmentInputs({ vin: raw.vin }).vin;
     else if (Object.prototype.hasOwnProperty.call(raw, legacy)) inputs[canonical] = raw[legacy];
   }
+  // Unit 1's "Not inspected (stolen)" choice; its assessment follows the field.
+  if (salvageNotInspected(Object.prototype.hasOwnProperty.call(raw, "inspection_status") ? raw.inspection_status : current.inspection_status)) {
+    inputs.inspectionStatus = SALVAGE_NOT_INSPECTED_STOLEN;
+  } else delete inputs.inspectionStatus;
   if (current.assessment?.vehicleDetails?.schemaVersion === 1) {
     // Older preview clients can still edit scalar aliases. Only a real change
     // becomes an override; unchanged form echoes must never claim AI evidence.
@@ -432,6 +440,14 @@ function mergeAssessmentEdits(current: Record<string, any>, data: unknown): Reco
   raw.currency = "CAD";
   return editableSalvageData(raw);
 }
+/** The Research tab's inputs of unit `number`, held to the same rules as unit 1's. */
+function checkedUnitInputs(value: unknown, number: number): Record<string, any> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new SalvageWorkflowError(400, `Unit ${number}: Invalid assessment_inputs.`);
+  if (JSON.stringify(value).length > 300000) throw new SalvageWorkflowError(400, `Unit ${number}: Assessment inputs are too large.`);
+  try { validateAssessmentInputs(value as Record<string, any>); }
+  catch (error) { throw new SalvageWorkflowError(400, `Unit ${number}: ${error instanceof Error ? error.message : "Invalid assessment inputs."}`); }
+  return value as Record<string, any>;
+}
 function assessmentEditAudit(report: any, before: Record<string, any>, after: Record<string, any>) {
   const changedFields = SALVAGE_EDITABLE_FIELDS.filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
   const oldInputs = before.assessment_inputs || before.assessment?.inputs || {};
@@ -452,7 +468,15 @@ export async function saveSalvagePreview(report: any, data: unknown, baseRevisio
   const before = salvageSnapshot(report);
   if (data && typeof data === "object" && !Array.isArray(data) && Object.prototype.hasOwnProperty.call(data, "additional_units")) {
     // Each unit keeps its saved photos and research; the browser edits the rest.
-    data = { ...data, additional_units: appraisal(() => mergeSalvageUnitsFromClient(before.additional_units, (data as any).additional_units)) };
+    const sent = (data as any).additional_units;
+    const units = appraisal(() => mergeSalvageUnitsFromClient(before.additional_units, sent));
+    // Its Research tab edits the unit's own assessment inputs (salvageUnitResearch.ts).
+    const saved = new Map<string, Record<string, any>>((before.additional_units || []).map((unit: any) => [unit.id, unit]));
+    data = { ...data, additional_units: units.map((unit, index) => {
+      const inputs = sent[index].assessment_inputs, stored = saved.get(unit.id);
+      if (inputs === undefined || inputs === null || !stored || !isSalvageAssessmentV2(stored.assessment)) return unit;
+      return applySalvageUnitResearchEdits(stored, unit, checkedUnitInputs(inputs, index + 2));
+    }) };
   }
   let snapshot = normalizeSalvageReportData({ ...before, ...mergeAssessmentEdits(before, data) });
   // Loops edited in the preview must point at this report's photos.
@@ -460,7 +484,7 @@ export async function saveSalvagePreview(report: any, data: unknown, baseRevisio
   if (isSalvageAssessmentV2(before.assessment)) {
     snapshot.assessment = refreshSalvageAssessment(before.assessment, snapshot.assessment_inputs || before.assessment.inputs);
     snapshot.assessment_inputs = snapshot.assessment.inputs;
-    Object.assign(snapshot, projectSalvageAssessmentLegacyFields(snapshot.assessment));
+    Object.assign(snapshot, projectSalvageAssessmentLegacyFields(snapshot.assessment, snapshot.vin));
   }
   // Re-project only after recalculating the assessment. Narrative never changes its arithmetic.
   snapshot = normalizeSalvageReportData(snapshot);

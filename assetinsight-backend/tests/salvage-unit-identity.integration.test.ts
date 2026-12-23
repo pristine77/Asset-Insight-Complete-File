@@ -82,4 +82,37 @@ describe("reviewed additional-unit identity", () => {
     expect(saved.assessment).toEqual(oldAssessment);
     expect(buildSalvageAppraisalView({ additional_units: [saved] }).units[1].market.notes.general.join(" ")).not.toContain("Material subject details changed");
   });
+
+  // Owner 2026-12-23: "A Research tab for Unit 2".
+  const saveUnit = async (edit: Record<string, any>) => {
+    const oldUnit = unit();
+    const preview = normalizeSalvageReportData({ ...details(), additional_units: [oldUnit] });
+    const report = await SalvageReport.create({ ...details(), workflow_version: 1, status: "preview", revision: 3, job_id: "completed-generation", job_status: "done", preview_data: preview, additional_units: [oldUnit] });
+    const stored: any = await SalvageReport.findById(report._id).lean();
+    const before = stored.preview_data.additional_units[0];
+    const { assessment_inputs: inputs, ...rest } = edit;
+    const saved: any = await saveSalvagePreview(stored, { additional_units: [{ ...before, ...rest, assessment_inputs: { ...before.assessment_inputs, ...inputs } }] }, 3);
+    return { before, after: saved.preview_data.additional_units[0], preview: saved.preview_data };
+  };
+
+  it("saves what the unit's Research tab changed, and works its figures out again", async () => {
+    const { before, after } = await saveUnit({ assessment_inputs: { condition: "Good, clean cab", overrides: { preLoss: { amount: 61000, description: "Appraiser value", appraiserReason: "Three dealer quotes reviewed." }, asIs: null } } });
+    expect(after.assessment.valuations.preLoss.amount).toBe(61000);
+    expect(after).toMatchObject({ item_condition: "Good, clean cab", make: "Caterpillar", vin: "11111111111111111" });
+    expect(after.assessment_inputs).toEqual(after.assessment.inputs);
+    // The evidence and what was researched stay the server's.
+    expect(after.assessment.researchedInputs).toEqual(before.assessment.researchedInputs);
+    expect(after.assessment.references).toEqual(before.assessment.references);
+  });
+
+  it("keeps a box edited beside an untouched Research tab", async () => {
+    const { after } = await saveUnit({ make: "Komatsu", unit_label: "Loader", inspection_status: "not_inspected_stolen" });
+    expect(after).toMatchObject({ make: "Komatsu", unit_label: "Loader", inspection_status: "not_inspected_stolen" });
+    expect(after.assessment.inputs).toMatchObject({ make: "Komatsu", inspectionStatus: "not_inspected_stolen" });
+  });
+
+  it("names the unit when its Research tab cannot be saved", async () => {
+    await expect(saveUnit({ assessment_inputs: { odometer: -5 } })).rejects.toThrow(/^Unit 2: /);
+    await expect(saveUnit({ assessment_inputs: "nothing" as any, inspection_status: "seen" })).rejects.toThrow();
+  });
 });

@@ -197,6 +197,8 @@ export interface SalvageAssessmentInputs {
    * listing's software adjustments; deleting the entry restores them.
    */
   comparableAdjustments?: Record<string, SalvageAdjustment[]>;
+  /** "Not inspected (stolen)" (owner 2026-12-23): present only for a unit nobody could inspect. */
+  inspectionStatus?: "not_inspected_stolen";
 }
 /*
   A Salvage report always comes out full (owner, 2026-12-12: "when stuff like

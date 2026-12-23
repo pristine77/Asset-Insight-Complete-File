@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SalvageAssessmentInputs, SalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import { SalvageService, type SalvageReport, type SalvageUnit } from "@/services/salvage";
 import { SalvageAppendicesPanel, SalvageUnitsPreview } from "./SalvageAppraisalEditor";
 
@@ -160,5 +161,54 @@ describe("Salvage units in the preview", () => {
     expect(box("unit2-taxes")).toHaveAccessibleDescription("Optional Leave blank to use the rate.");
     fireEvent.change(screen.getByLabelText(/Tax rate \(%\)/), { target: { value: "" } });
     expect(onChange).toHaveBeenLastCalledWith([{ id: "u3", unit_label: "Pup trailer", shop_supplies_rate: 8, tax_rate: null }]);
+  });
+
+  // Owner 2026-12-23: "A Research tab for Unit 2", as unit 1 has.
+  describe("a researched unit", () => {
+    const inputs = {
+      year: 2022, make: "Kubota", model: "RTV-X1140", trim: null, powertrain: null, vin: null, odometer: 300, odometerUnit: "hr", province: "SK", market: "Regina",
+      effectiveDate: "2026-12-20", lossType: "Theft", condition: "Good", damageDescription: null, documentedBrand: null, brandProvince: null, brandEvidenceRef: null,
+      currency: "CAD", repairItems: [], labourItems: [], labourRate: null, charges: [], sellerCosts: { fees: null, transport: null, storage: null, disposal: null },
+      suppliedComparables: [], suppliedReferences: [], overrides: { preLoss: null, asIs: null },
+    } as SalvageAssessmentInputs;
+    const conclusion = { amount: 21000, low: 20000, high: 22000, currency: "CAD", priceBasis: "sold", status: "supported", comparableIds: [], method: "Median", referenceIds: [] };
+    const assessment = {
+      schemaVersion: 2, generatedAt: "2026-12-20T00:00:00.000Z", inputs, researchedInputs: inputs, stale: false, photoFindings: [], candidates: [], comparables: [], references: [],
+      valuations: { preLoss: conclusion, asIs: { ...conclusion, amount: null } },
+      repairs: { parts: [], labour: [], charges: [], partsTotal: null, labourTotal: null, chargesTotal: null, knownSubtotal: 0, total: null, status: "incomplete" },
+      netRecovery: { gross: null, deductions: inputs.sellerCosts, knownDeductions: 0, total: null, status: "incomplete", formula: "" }, limitations: [], research: {},
+    } as unknown as SalvageAssessmentV2;
+    const unit: SalvageUnit = { id: "u2", unit_label: "Side-by-side", make: "Kubota", vin: "RTV61234", damage_description: "None seen", imageUrls: ["https://cdn.example/1.jpg"], assessment };
+
+    it("edits the unit's own research and leaves its facts there", () => {
+      const onChange = vi.fn();
+      render(<Units initial={[unit]} onChange={onChange} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      // A machine's serial number stays a box; make, condition and damage move to the Research tab.
+      expect(box("unit2-vin")).toHaveValue("RTV61234");
+      expect(box("unit2-make")).toBeNull();
+      expect(box("unit2-damage_description")).toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: /Research/ }));
+      fireEvent.change(screen.getByLabelText("Assessment model"), { target: { value: "RTV-X1100C" } });
+      expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ id: "u2", assessment, assessment_inputs: { ...inputs, model: "RTV-X1100C" } })]);
+      expect(screen.getByLabelText("Assessment model")).toHaveValue("RTV-X1100C");
+    });
+
+    it("has no Research tab before the unit is researched", () => {
+      render(<Units initial={[drafted]} onChange={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(screen.queryByRole("tab", { name: /Research/ })).toBeNull();
+      expect(box("unit2-make")).toBeInTheDocument();
+    });
+
+    it("chooses Not inspected (stolen) for the unit", () => {
+      const onChange = vi.fn();
+      render(<Units initial={[unit]} onChange={onChange} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      fireEvent.click(screen.getByRole("tab", { name: /Inspection/ }));
+      fireEvent.change(box("unit2-inspection_status"), { target: { value: "not_inspected_stolen" } });
+      expect(onChange).toHaveBeenLastCalledWith([expect.objectContaining({ inspection_status: "not_inspected_stolen" })]);
+      expect(screen.getByText(/certifies that this unit was not inspected/)).toBeVisible();
+    });
   });
 });

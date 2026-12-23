@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { buildSalvageVehicleDetails, normalizeSalvageVehicleOverrides, validateSalvageVehicleOverrides, type SalvageVehicleDetails, type SalvageVehicleOverrides } from "./salvageVehicleDetails.js";
 import { normalizeSalvageVinDecode, type SalvageVinDecode } from "./salvageVinDecode.js";
 import { salvageTrimKey } from "./salvageComparableDifferences.js";
+import { SALVAGE_NOT_INSPECTED_STOLEN, salvageNotInspected } from "./salvageInspectionStatus.js";
 export type { SalvageVinDecode } from "./salvageVinDecode.js";
 
 /** Server-owned, auditable assessment. Legacy snapshots without this object stay legacy. */
@@ -165,6 +166,8 @@ export interface SalvageAssessmentInputs {
    * listing's software adjustments; deleting the entry restores them.
    */
   comparableAdjustments?: Record<string, SalvageAdjustment[]>;
+  /** "Not inspected (stolen)" (owner 2026-12-23): present only for a unit nobody could inspect. */
+  inspectionStatus?: "not_inspected_stolen";
 }
 /*
   A Salvage report always comes out full (owner, 2026-12-12: "when stuff like
@@ -291,6 +294,13 @@ const vin = (value: unknown): string | null => {
   const result = string(value, 40)?.replace(/[\s-]/g, "").toUpperCase();
   return result && /^[A-HJ-NPR-Z0-9]{17}$/.test(result) ? result : null;
 };
+
+/*
+  Equipment has a serial number, not a 17-character VIN, so the assessment holds
+  none. The one typed on the report stays there instead of being blanked; a
+  VIN the assessment no longer has was cleared by the appraiser and goes.
+*/
+const serialNumber = (value: unknown): string => typeof value === "string" && !vin(value) ? value.trim() : "";
 
 /** URL validation is not a network permission: callers must also fence redirects/DNS before fetching. */
 export function safeSalvageSourceUrl(value: unknown): string | null {
@@ -455,6 +465,8 @@ export function normalizeSalvageAssessmentInputs(value: unknown): SalvageAssessm
   const raw = object(value), nested = object(raw.assessment_inputs);
   const input = { ...raw, ...nested };
   const sellers = object(input.sellerCosts), overrides = object(input.overrides);
+  // The unit's own field wins over the copy in its assessment inputs.
+  const inspection = Object.prototype.hasOwnProperty.call(raw, "inspection_status") ? raw.inspection_status : input.inspectionStatus;
   // These inputs are owner-editable, not provider attestations. A supplied URL
   // must never let its author promote an assertion to independently verified web evidence.
   const supplied = referenceSet(list(input.suppliedReferences, 50).map((value) => {
@@ -479,6 +491,7 @@ export function normalizeSalvageAssessmentInputs(value: unknown): SalvageAssessm
     suppliedReferences: supplied.references,
     overrides: { preLoss: cost(overrides.preLoss), asIs: cost(overrides.asIs) },
     ...(Object.keys(comparableAdjustments(input.comparableAdjustments)).length ? { comparableAdjustments: comparableAdjustments(input.comparableAdjustments) } : {}),
+    ...(salvageNotInspected(inspection) ? { inspectionStatus: SALVAGE_NOT_INSPECTED_STOLEN } : {}),
   };
 }
 
@@ -913,15 +926,24 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   // Distinct row IDs are required even for rejected duplicate candidates.
   const rowIds = new Set<string>();
   for (const item of candidates) { if (rowIds.has(item.id)) item.id = stableId("comp", `${item.id}|${rowIds.size}`); rowIds.add(item.id); }
-  const valuations = { preLoss: calculateValue(candidates, "pre_loss", inputs.overrides.preLoss, refs, estimates?.preLoss),
-    asIs: calculateValue(candidates, "as_is", inputs.overrides.asIs, refs, estimates?.asIs) };
+  // A stolen unit nobody inspected (salvageInspectionStatus.ts) has nothing to
+  // sell as is or to repair: only what the appraiser enters counts there. The
+  // listings and software lines found before the choice was made stay saved, so
+  // taking the choice back brings them back.
+  const notInspected = salvageNotInspected(inputs.inspectionStatus);
+  const asIs = calculateValue(notInspected ? [] : candidates, "as_is", inputs.overrides.asIs, refs, notInspected ? null : estimates?.asIs);
+  if (notInspected && asIs.status === "insufficient_evidence") asIs.method = NOT_INSPECTED_AS_IS;
+  const valuations = { preLoss: calculateValue(candidates, "pre_loss", inputs.overrides.preLoss, refs, estimates?.preLoss), asIs };
   const comparables = candidates.filter((item) => item.selected);
-  const repairs = calculateRepairs(inputs, refs, estimates);
+  const repairs = calculateRepairs(notInspected ? { ...inputs,
+    repairItems: inputs.repairItems.filter((item) => item.estimate !== "software"),
+    labourItems: inputs.labourItems.filter((item) => item.estimate !== "software") } : inputs, refs, estimates);
+  const noRepairs = notInspected && !repairs.parts.length && !repairs.labour.length && !repairs.charges.length;
   const sellerLabels: Record<string, string> = { fees: "Seller fees", transport: "Transport", storage: "Storage", disposal: "Disposal" };
   // A seller cost nobody entered uses the software's estimate; an entered one,
   // even an unsupported one, stays the appraiser's.
   const deductions = Object.fromEntries(Object.entries(inputs.sellerCosts).map(([key, value]) => {
-    const guess = estimates?.sellerCosts[key as keyof SalvageSoftwareEstimates["sellerCosts"]];
+    const guess = notInspected ? null : estimates?.sellerCosts[key as keyof SalvageSoftwareEstimates["sellerCosts"]];
     if ((!value || value.amount === null) && guess) return [key, { description: value?.description || sellerLabels[key], amount: guess.amount,
       referenceIds: [], appraiserReason: `Software estimate: ${guess.rationale}`, estimate: "software" as const }];
     return [key, value && { ...value, amount: amountSupported(value.referenceIds, value.appraiserReason, refs, value.amount, value.description) ? value.amount : null }];
@@ -948,6 +970,7 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   if (!documentedBrandVerified) add("LEGAL_BRAND_UNVERIFIED", "Legal vehicle brand has not been verified against an appraiser-supplied vehicle-specific registration/brand document for the applicable province; generic provincial guidance and photo findings do not assign a brand.");
   for (const [key, value] of Object.entries(valuations)) {
     const prefix = key === "preLoss" ? "PRE_LOSS" : "AS_IS";
+    if (key === "asIs" && notInspected && value.status === "insufficient_evidence") continue;
     if (value.status === "insufficient_evidence") add(`${prefix}_INSUFFICIENT_COMPARABLES`, "At least three eligible distinct comparables with a common price basis are unavailable; no automatic value is concluded.", "critical");
     if (value.status === "limited_evidence") add(`${prefix}_LIMITED_COMPARABLES`, "This value rests on fewer than three eligible comparables and is marked Low confidence; verify it before relying on it.");
     if (value.status === "software_estimate") add(`${prefix}_SOFTWARE_ESTIMATE`, "No comparable qualified, so this value is a software estimate marked Low confidence; verify it before relying on it.");
@@ -957,8 +980,8 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
   if (repairs.labour.some((line) => line.rateEstimated)) add("LABOUR_RATE_SOFTWARE_ESTIMATE", "No labour rate was entered, so labour uses the software's estimated rate; confirm the shop rate.");
   if (Object.values(deductions).some((item) => item?.estimate === "software")) add("SELLER_COSTS_SOFTWARE_ESTIMATE", "Seller costs nobody entered use the software's estimates; confirm fees, transport, storage and disposal.");
   if (inputs.year === null && inputs.make && inputs.model) add("SUBJECT_YEAR_UNKNOWN", "The subject's model year is unknown, so comparables were not matched by year.");
-  if (repairs.total === null) add("REPAIR_ESTIMATE_INCOMPLETE", "Parts, labour or other charges lack complete supported inputs. Known subtotal is not a complete repair estimate.");
-  if (net === null) add("NET_RECOVERY_INCOMPLETE", "Gross recovery or documented seller-side fees, transport, storage and disposal costs are incomplete; no definitive net recovery is available.");
+  if (repairs.total === null && !noRepairs) add("REPAIR_ESTIMATE_INCOMPLETE", "Parts, labour or other charges lack complete supported inputs. Known subtotal is not a complete repair estimate.");
+  if (net === null && !(notInspected && gross === null)) add("NET_RECOVERY_INCOMPLETE", "Gross recovery or documented seller-side fees, transport, storage and disposal costs are incomplete; no definitive net recovery is available.");
   if (comparables.some((item) => item.ageDays !== null && item.ageDays > 90)) add("EXPANDED_EVIDENCE_DATES", "Selected evidence includes listings older than 90 days; no automatic time adjustment was invented.");
   if (comparables.some((item) => item.province !== inputs.province)) add("EXPANDED_GEOGRAPHY", "Selected evidence includes markets outside the subject province; geographic differences require professional review.");
   if (comparables.some(foreignListing)) add("FOREIGN_MARKET_EVIDENCE", "Foreign-market evidence is included with any documented CAD conversion; currency conversion does not establish Canadian-market comparability.");
@@ -993,6 +1016,8 @@ export function buildSalvageAssessment(options: BuildSalvageAssessmentOptions): 
     ...(estimates ? { softwareEstimates: estimates } : {}), ...(vinDecode ? { vinDecode } : {}) };
 }
 
+const NOT_INSPECTED_AS_IS = "Not applicable: the unit was reported stolen and was not inspected, so no as-is value is concluded.";
+
 const CONFIDENCE_RANK: Record<SalvageConfidenceLevel, number> = { Low: 0, Medium: 1, High: 2 };
 function lowered(confidence: SalvageConfidence, level: SalvageConfidenceLevel, reason: string): SalvageConfidence {
   return { level: CONFIDENCE_RANK[level] < CONFIDENCE_RANK[confidence.level] ? level : confidence.level, reasons: [...new Set([...confidence.reasons, reason])] };
@@ -1001,7 +1026,12 @@ function lowered(confidence: SalvageConfidence, level: SalvageConfidenceLevel, r
 function salvageConfidence(inputs: SalvageAssessmentInputs, valuations: SalvageAssessmentV2["valuations"],
   repairs: SalvageAssessmentV2["repairs"], netRecovery: SalvageAssessmentV2["netRecovery"]): SalvageConfidence {
   let confidence: SalvageConfidence = { level: "High", reasons: [] };
+  // What does not apply to a stolen, uninspected unit does not lower its confidence.
+  const notInspected = salvageNotInspected(inputs.inspectionStatus);
+  const noAsIs = notInspected && valuations.asIs.amount === null;
+  const noRepairs = notInspected && !repairs.parts.length && !repairs.labour.length && !repairs.charges.length;
   for (const [key, value] of Object.entries(valuations)) {
+    if (key === "asIs" && noAsIs) continue;
     const label = key === "preLoss" ? "The pre-loss value" : "The as-is salvage value";
     const count = value.comparableIds.length;
     if (value.status === "appraiser_override") {
@@ -1016,10 +1046,12 @@ function salvageConfidence(inputs: SalvageAssessmentInputs, valuations: SalvageA
   }
   if (!inputs.year || !inputs.make || !inputs.model) confidence = lowered(confidence, "Low", "Year, make or model is not established.");
   if (inputs.odometer === null || !inputs.odometerUnit) confidence = lowered(confidence, "Medium", "Mileage or hours are not established.");
-  if (repairs.status !== "complete") confidence = lowered(confidence, "Low", "The repair estimate is incomplete.");
+  if (noRepairs) { /* No repair estimate applies. */ }
+  else if (repairs.status !== "complete") confidence = lowered(confidence, "Low", "The repair estimate is incomplete.");
   else if (repairs.labour.some((line) => line.rateEstimated)) confidence = lowered(confidence, "Medium", "Labour uses the software's estimated rate.");
   if ([...repairs.parts, ...repairs.labour].some((line) => line.estimate === "software")) confidence = lowered(confidence, "Medium", "Repair lines are software estimates from the photos.");
-  if (netRecovery.status !== "complete") confidence = lowered(confidence, "Low", "Net recovery is incomplete.");
+  if (noAsIs) { /* No recovery applies. */ }
+  else if (netRecovery.status !== "complete") confidence = lowered(confidence, "Low", "Net recovery is incomplete.");
   else if (Object.values(netRecovery.deductions).some((item) => item?.estimate === "software")) confidence = lowered(confidence, "Medium", "Seller costs are software estimates.");
   return confidence.reasons.length ? confidence : { level: "High", reasons: ["Values rest on three or more verified sales, and every cost is entered or sourced."] };
 }
@@ -1075,8 +1107,10 @@ export function validateSalvageAssessment(value: unknown): { valid: boolean; err
 }
 
 /** Compatibility fields are a projection, never an alternative valuation source. */
-export function projectSalvageAssessmentLegacyFields(assessment: SalvageAssessmentV2): Record<string, unknown> {
+export function projectSalvageAssessmentLegacyFields(assessment: SalvageAssessmentV2, savedVin?: unknown): Record<string, unknown> {
   const { inputs, valuations, repairs } = assessment;
+  // The headline value is the as-is one, except for a stolen unit, which has only its pre-loss value.
+  const headline = salvageNotInspected(inputs.inspectionStatus) && valuations.asIs.amount === null ? valuations.preLoss : valuations.asIs;
   const repairItems = repairs.parts.map((item) => ({ name: item.description, quantity: item.quantity, unit_price: item.unitPrice,
     line_total: item.total, referenceIds: [...item.referenceIds], appraiserReason: item.appraiserReason, ...(item.estimate ? { estimate: item.estimate } : {}) }));
   const labourItems = repairs.labour.map((item) => ({ task: item.description, hours: item.hours, rate_per_hour: item.rate,
@@ -1085,16 +1119,16 @@ export function projectSalvageAssessmentLegacyFields(assessment: SalvageAssessme
   // The labour rate the lines used: the appraiser's, else the software's estimate.
   const labourRate = inputs.labourRate ?? (repairs.labour.some((line) => line.rateEstimated) ? assessment.softwareEstimates?.labourRate?.amount ?? null : null);
   return {
-    currency: "CAD", year: inputs.year === null ? "" : String(inputs.year), make: inputs.make || "", item_model: inputs.model || "", vin: inputs.vin || "",
+    currency: "CAD", year: inputs.year === null ? "" : String(inputs.year), make: inputs.make || "", item_model: inputs.model || "", vin: inputs.vin || serialNumber(savedVin),
     item_condition: inputs.condition || "", damage_description: inputs.damageDescription || "",
     reported_loss_type: inputs.lossType || "", actual_cash_value: valuations.preLoss.amount,
     // Reserve and replacement cost are different concepts, not aliases for ACV or salvage.
     replacement_cost: null, recommended_reserve: null,
-    valuation: { fairMarketValue: display(valuations.asIs.amount), summary: valuations.asIs.method, confidence_level: assessment.confidence?.level || "Not scored",
+    valuation: { fairMarketValue: display(headline.amount), summary: headline.method, confidence_level: assessment.confidence?.level || "Not scored",
       confidence_reasons: assessment.confidence?.reasons || [],
       pre_loss_market_value: valuations.preLoss.amount, as_is_salvage_value: valuations.asIs.amount,
-      net_auction_recovery: assessment.netRecovery.total, currency: "CAD", price_basis: valuations.asIs.priceBasis,
-      status: valuations.asIs.status, limitations: assessment.limitations.map((item) => item.message) },
+      net_auction_recovery: assessment.netRecovery.total, currency: "CAD", price_basis: headline.priceBasis,
+      status: headline.status, limitations: assessment.limitations.map((item) => item.message) },
     repair_items: repairItems, labour_breakdown: labourItems, labour_rate_default: labourRate,
     parts_subtotal: repairs.partsTotal, labour_total: repairs.labourTotal,
     repair_estimate: { parts: repairs.partsTotal, parts_subtotal: repairs.partsTotal, parts_itemized: true,

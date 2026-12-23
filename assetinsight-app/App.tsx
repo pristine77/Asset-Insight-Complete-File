@@ -100,7 +100,7 @@ function MainApp() {
   const [savedInputToLoad, setSavedInputToLoad] = useState<SavedInputForForm | null>(null);
   const [offlineDraftToLoad, setOfflineDraftToLoad] = useState<{
     id: string;
-    type: OfflineDraftType;
+    type: OfflineDraftType | 'salvage';
   } | null>(null);
   const [openTaskId, setOpenTaskId] = useState<string | null>(null);
   const [crmTaskFilter, setCrmTaskFilter] = useState<CrmDashboardTaskFilter | null>(null);
@@ -338,6 +338,17 @@ function MainApp() {
     }).finally(() => { openingOfflineDraft.current = false; });
   }, []);
 
+  /** From Drafts: a saved Salvage form never uploads in the background, so it opens directly. */
+  const handleContinueDraft = useCallback((draftId: string, type: OfflineDraftType | 'salvage') => {
+    if (type !== 'salvage') {
+      handleContinueOfflineDraft(draftId, type);
+      return;
+    }
+    setSavedInputToLoad(null);
+    setOfflineDraftToLoad({ id: draftId, type });
+    setActiveScreen('dashboard');
+  }, [handleContinueOfflineDraft]);
+
   const renderScreen = () => {
     if (user?.isCrmAgent && crmMode === 'crm' && LISTING_SCREENS.includes(activeScreen)) {
       return <CrmDashboardScreen onOpenDrawer={openDrawer} onOpenTasks={openCrmTasksScreen} />;
@@ -489,7 +500,7 @@ function MainApp() {
             key={user?._id}
             onOpenDrawer={openDrawer}
             onBack={() => setActiveScreen('dashboard')}
-            onContinueDraft={handleContinueOfflineDraft}
+            onContinueDraft={handleContinueDraft}
             onLoadSavedInput={handleLoadSavedInput}
             unreadCount={unreadCount}
             onOpenNotifications={() => setNotificationCenterOpen(true)}
@@ -502,7 +513,7 @@ function MainApp() {
             key={user?._id}
             onOpenDrawer={openDrawer}
             onBack={() => setActiveScreen('dashboard')}
-            onContinueDraft={handleContinueOfflineDraft}
+            onContinueDraft={handleContinueDraft}
             onLoadSavedInput={handleLoadSavedInput}
             unreadCount={unreadCount}
             onOpenNotifications={() => setNotificationCenterOpen(true)}

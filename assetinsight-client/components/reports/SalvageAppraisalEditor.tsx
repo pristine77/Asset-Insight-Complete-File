@@ -3,14 +3,16 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ExternalLink, FileText, ImageIcon, Plus, Trash2, Upload, X } from "lucide-react";
 import {
-  SalvageService, SALVAGE_LOSS_STATUSES, SALVAGE_MAX_ADDITIONAL_UNITS,
+  SalvageService, SALVAGE_INSPECTION_CHOICES, SALVAGE_LOSS_STATUSES, SALVAGE_MAX_ADDITIONAL_UNITS, SALVAGE_NOT_INSPECTED, SALVAGE_NOT_INSPECTED_NOTE,
   type SalvageAppendix, type SalvageDamageMark, type SalvageReport, type SalvageUnit,
 } from "@/services/salvage";
+import { isSalvageAssessmentV2 } from "@/lib/salvageAssessment";
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
 import { salvageBoxEmpty, salvageBoxMark } from "@/lib/salvageRecommendedFields";
 import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal";
 import { marksWithLoops, photoLoops } from "./SalvageDamageLoops";
+import SalvageAssessmentEditor from "./SalvageAssessmentEditor";
 import {
   AcvWorksheetEditor, BoxTag, PhotoCaptionGrid, PreviewCard, PreviewTabs, formatMoney, object, percent, scalar, unitFigures, type Json,
 } from "./SalvagePreviewParts";
@@ -113,6 +115,14 @@ export function UnitIdentityFields({ prefix, unit, change, disabled, omitLabel =
   </>;
 }
 
+/** Whether the unit was inspected (owner 2026-12-23): it changes what the report certifies. */
+export function UnitInspectionField({ id, value, change, disabled }: { id: string; value: unknown; change: Change; disabled: boolean }) {
+  return <>
+    <Choice id={id} label="Inspection" value={value} options={SALVAGE_INSPECTION_CHOICES} onChange={(v) => change("inspection_status", v)} disabled={disabled} blank="Inspected" />
+    {value === SALVAGE_NOT_INSPECTED ? <p className={`${styles.muted} ${styles.wide}`}>{SALVAGE_NOT_INSPECTED_NOTE}</p> : null}
+  </>;
+}
+
 /** Status and the damage notes the inspection adds (Inspection & damage tab). */
 export function UnitConditionFields({ prefix, unit, change, disabled }: Group) {
   return <>
@@ -174,6 +184,8 @@ export function UnitValueFields({ prefix, unit, change, disabled, reserve = true
   </>;
 }
 
+/** A researched unit's identity, condition and damage come from its Research tab, as on unit 1. */
+const RESEARCHED = new Set<string>(["year", "make", "item_model", "vin", "item_condition"]);
 const UNIT_DETAILS = [
   ["item_type", "Type"], ["year", "Year"], ["make", "Make"], ["item_model", "Model"], ["vin", "VIN / serial number"], ["item_condition", "Condition"],
 ] as const;
@@ -211,9 +223,12 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices, num
         const marks: SalvageDamageMark[] = Array.isArray(unit.damage_marks) ? unit.damage_marks : [];
         const figures = unitFigures(unit as Json, number - 1);
         const name = unit.unit_label || [unit.year, unit.make, unit.item_model].filter(Boolean).join(" ") || "New unit";
-        const facts = [unit.loss_status, `${photos.length} photo${photos.length === 1 ? "" : "s"}`, unit.assessment ? "researched" : ""].filter(Boolean).join(" · ");
+        const facts = [unit.loss_status, unit.inspection_status === SALVAGE_NOT_INSPECTED ? "not inspected (stolen)" : "", `${photos.length} photo${photos.length === 1 ? "" : "s"}`, unit.assessment ? "researched" : ""].filter(Boolean).join(" · ");
         const change: Change = (field, value) => set(index, field, value);
         const u = unit as Json;
+        const assessment = isSalvageAssessmentV2(unit.assessment) ? unit.assessment : null;
+        // Research reads only a road vehicle's 17-character VIN; a serial number stays a box here.
+        const inDetails = (field: string) => !assessment || !RESEARCHED.has(field) || (field === "vin" && !assessment.inputs.vin);
         return <div key={key} className={styles.unitPanel}>
           <div className={styles.unitRow}>
             <span className={styles.unitNumber} aria-hidden="true">{number}</span>
@@ -230,20 +245,24 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices, num
           </div>
           <div id={`${prefix}panel`} hidden={!isOpen} className={styles.unitBody}>
             <PreviewTabs id={`${prefix}tabs`} label={`Unit ${number} sections`} tabs={[
-              { key: "details", label: "Details", content: <div className={styles.fields}>
+              { key: "details", label: "Details", content: <>
+                {assessment ? <p className={`${styles.muted} mb-3`}>Year, make, model, condition and damage come from the research; change them in this unit&apos;s Research tab.</p> : null}
+                <div className={styles.fields}>
                 <Text id={`${prefix}unit_label`} label="Unit name" value={unit.unit_label} onChange={(v) => change("unit_label", v)} disabled={disabled} placeholder="Semi Trailer #01 (Lead)" />
-                {UNIT_DETAILS.map(([field, label]) => <Text key={field} id={`${prefix}${field}`} label={label} value={unit[field]} onChange={(v) => change(field, v)} disabled={disabled} recommended={UNIT_RECOMMENDED.has(field)} />)}
+                {UNIT_DETAILS.filter(([field]) => inDetails(field)).map(([field, label]) => <Text key={field} id={`${prefix}${field}`} label={label} value={unit[field]} onChange={(v) => change(field, v)} disabled={disabled} recommended={UNIT_RECOMMENDED.has(field)} />)}
                 <UnitIdentityFields prefix={prefix} unit={u} change={change} disabled={disabled} omitLabel />
-              </div> },
+                </div>
+              </> },
               { key: "damage", label: "Inspection & damage", content: <div className={styles.fields}>
+                <UnitInspectionField id={`${prefix}inspection_status`} value={unit.inspection_status} change={change} disabled={disabled} />
                 <Choice id={`${prefix}is_repairable`} label="Repairable" value={unit.is_repairable} options={REPAIRABLE} onChange={(v) => change("is_repairable", v)} disabled={disabled} />
                 <Text id={`${prefix}repair_facility`} label="Repair facility" value={unit.repair_facility} onChange={(v) => change("repair_facility", v)} disabled={disabled} />
                 <UnitConditionFields prefix={prefix} unit={u} change={change} disabled={disabled} />
-                <Text id={`${prefix}damage_description`} label="Description of damage" value={unit.damage_description} onChange={(v) => change("damage_description", v)} disabled={disabled} wide area recommended />
+                {assessment ? null : <Text id={`${prefix}damage_description`} label="Description of damage" value={unit.damage_description} onChange={(v) => change("damage_description", v)} disabled={disabled} wide area recommended />}
                 <Text id={`${prefix}inspection_comments`} label="Inspection comments" value={unit.inspection_comments} onChange={(v) => change("inspection_comments", v)} disabled={disabled} wide area />
               </div> },
               { key: "estimate", label: "Repair estimate", content: <>
-                {unit.assessment ? <p className={`${styles.muted} mb-3`}>Parts and labour come from this unit&apos;s research.</p> : null}
+                {unit.assessment ? <p className={`${styles.muted} mb-3`}>Parts and labour come from this unit&apos;s research; change them in its Research tab.</p> : null}
                 <div className={styles.fields}><UnitRepairFields prefix={prefix} unit={u} change={change} disabled={disabled} appendices={appendices} repair={unit.assessment ? "extras" : "all"} showRate={Boolean(unit.assessment)} /></div>
               </> },
               { key: "value", label: "Valuation", content: <>
@@ -265,6 +284,10 @@ export function SalvageUnitsPreview({ units, onChange, disabled, appendices, num
                   Research the market for this unit on Research again
                 </label>
               </> },
+              // The unit's own research, as on unit 1 (owner 2026-12-23). Mounted only while the unit is open.
+              ...(assessment ? [{ key: "research", label: "Research", content: isOpen ? <SalvageAssessmentEditor assessment={assessment} unitNumber={number}
+                inputs={unit.assessment_inputs || assessment.inputs} disabled={disabled} onChange={(inputs) => change("assessment_inputs", inputs)} photos={photos}
+                onViewPhoto={(photo) => { if (!disabled) setMarking({ unit: index, photo }); }} /> : null }] : []),
             ]} />
           </div>
         </div>;

@@ -51,6 +51,15 @@ export type SalvageDamageMark = {
  */
 export type SalvageRepairSummary = Partial<Record<"parts" | "labour" | "betterment" | "shop_supplies" | "miscellaneous" | "taxes", number | null>>;
 export const SALVAGE_LOSS_STATUSES = ["Repairable", "Constructive Total Loss", "To Be Determined", "No Damage", "Not Listed on the Policy"] as const;
+/**
+ * Whether a unit was inspected (owner 2026-12-23: two stolen units, appraised
+ * from the insured's photos). Blank is inspected. "Not inspected (stolen)" makes
+ * the certification, limiting conditions and photo headings say so, and no as-is
+ * value or repair estimate is worked out for the unit.
+ */
+export const SALVAGE_NOT_INSPECTED = "not_inspected_stolen";
+export const SALVAGE_INSPECTION_CHOICES = [[SALVAGE_NOT_INSPECTED, "Not inspected (stolen)"]] as const;
+export const SALVAGE_NOT_INSPECTED_NOTE = "The report certifies that this unit was not inspected and calls its photos pre-loss photographs. No salvage value or repair estimate is worked out for it.";
 export const SALVAGE_MAX_ADDITIONAL_UNITS = 9;
 export type SalvageUnitFields = {
   unit_label?: string; licence_plate?: string; limit_of_insurance?: string; coverage?: string; deductible?: string;
@@ -68,6 +77,8 @@ export type SalvageUnitFields = {
     labour, and the repair tax (drafted from the province). Null is blank.
   */
   shop_supplies_rate?: number | null; tax_rate?: number | null;
+  /** Blank, or SALVAGE_NOT_INSPECTED. */
+  inspection_status?: string;
 };
 export type SalvageAcvComponent = { name?: string; replacement_cost?: number | null; annual_rate?: number | null };
 export type SalvageAcvWorksheet = { age_years?: number | null; components?: SalvageAcvComponent[]; basis_notes?: string; rate_support?: string };
@@ -100,6 +111,8 @@ export type SalvageUnit = SalvageUnitFields & {
   photo_count?: number;
   readonly imageUrls?: string[];
   readonly assessment?: SalvageAssessmentV2;
+  /** The unit's Research tab: edited here, checked and recalculated by the server on save. */
+  assessment_inputs?: Partial<SalvageAssessmentInputs>;
   /** What the software drafted for this unit; server-owned, never sent back. */
   readonly software_drafts?: SalvageUnitSoftwareDrafts;
 };
@@ -264,6 +277,8 @@ const EDITABLE_FIELDS = [
   "appraiser_reserve", "salvage_value", "repair_summary", "additional_units",
   // From the owner's sample reports (2026-12-05).
   "inspection_date", "repair_notes", "betterment_rate", "shop_supplies_rate", "tax_rate", "photo_captions", "acv_worksheet", "replacement_cost_references",
+  // "Not inspected (stolen)" for unit 1 (2026-12-23).
+  "inspection_status",
   // The signature drawn in the preview (owner, 2026-12-05); "" clears it.
   "appraiser_signature_data_url",
 ] as const;

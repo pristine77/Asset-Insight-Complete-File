@@ -118,6 +118,21 @@ describe('Salvage direct photo sessions', () => {
     expect(percents.at(-1)).toBe(100);
   });
 
+  // Owner 2026-12-23: each unit of a contract has its own photos on the phone.
+  it("uploads each unit's photos after unit 1's, with each unit's photo count", async () => {
+    const units = { ...details, additional_units: [{ unit_label: 'RTV' }, { unit_label: 'Trailer' }] } as SalvageDetails;
+    const own = (name: string) => ({ uri: `file:///${name}.jpg`, name: `${name}.jpg`, type: 'image/jpeg' });
+    await salvageService.create(units, [own('tractor')], undefined, undefined, [[own('rtv-1'), own('rtv-2')], []]);
+    const payload = jest.mocked(api.post).mock.calls[0][1] as any;
+    expect(payload.details.additional_units).toEqual([{ unit_label: 'RTV', photo_count: 2 }, { unit_label: 'Trailer', photo_count: 0 }]);
+    expect(payload.files.map((file: any) => [file.fieldname, file.name])).toEqual([
+      ['images', 'tractor.jpg'], ['unit_images', 'rtv-1.jpg'], ['unit_images', 'rtv-2.jpg'],
+    ]);
+    // The units' photos count toward the report's one limit, and each belongs to a unit.
+    await expect(salvageService.create(units, photos(499), undefined, undefined, [photos(2)])).rejects.toThrow('up to 500');
+    await expect(salvageService.create(details, photos(1), undefined, undefined, [photos(1)])).rejects.toThrow('belong to a unit');
+  });
+
   it('blocks 501 photos, an unreadable original or a photo over 25 MiB before admission', async () => {
     await expect(salvageService.create(details, photos(501))).rejects.toThrow('up to 500');
     fs.getInfoAsync.mockResolvedValueOnce({ exists: false });

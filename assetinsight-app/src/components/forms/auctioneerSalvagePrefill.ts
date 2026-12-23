@@ -12,7 +12,7 @@
      customer company or name     -> Company name ("Prepared for" on the report)
      customer address             -> Company address
      Schedule A item 1            -> unit 1 (name, year, make, model, VIN, reading)
-     Schedule A items 2 to 10     -> units 2 to 10, without photos
+     Schedule A items 2 to 10     -> units 2 to 10, each with its own photos on the form
 
    Claim, policy, adjuster and insured are typed by the appraiser. Every value
    is cut to the length the server accepts (service/salvageAppraisalFields.ts).
@@ -41,7 +41,7 @@ export interface AuctioneerSalvagePrefill {
   currency: 'CAD' | 'USD';
   /** Schedule A item 1, sent as the report's own unit. */
   unit: SalvageUnitIdentity;
-  /** Schedule A items 2 to 10, sent as units 2 onward without photos. */
+  /** Schedule A items 2 to 10, sent as units 2 onward. */
   units: SalvageUnitIdentity[];
   itemCount: number;
   itemsNotAdded: number;

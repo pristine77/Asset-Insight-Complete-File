@@ -16,7 +16,7 @@ import AppraiserSignaturePad from "./AppraiserSignaturePad";
 import styles from "./SalvagePreviewWorkspace.module.css";
 import ImageAnnotatorModal from "@/components/forms/salvage/ImageAnnotatorModal";
 import { DamageLoopOverlay, marksWithLoops, photoLoops } from "./SalvageDamageLoops";
-import { Choice, LOSS, REPAIRABLE, SalvageAppendicesPanel, SalvageUnitsPreview, UnitRepairFields, UnitValueFields, appendixOptions } from "./SalvageAppraisalEditor";
+import { Choice, LOSS, REPAIRABLE, SalvageAppendicesPanel, SalvageUnitsPreview, UnitInspectionField, UnitRepairFields, UnitValueFields, appendixOptions } from "./SalvageAppraisalEditor";
 import {
   AcvWorksheetEditor, BoxTag, FigureTiles, PhotoCaptionGrid, PreviewCard, PreviewTabs, RepairEstimateEditor, SectionNav,
   amount, formatMoney, money, object, percent, repairTotals, round, rows, scalar, unitFigures, type Json, type NavItem,
@@ -445,11 +445,14 @@ export default function SalvagePreviewWorkspace({ reportId }: { reportId: string
       <div className={styles.fields}>
         {field(["unit_label", "Unit name"])}
         {assessment ? null : fields(ITEM_FIELDS)}
+        {/* Research reads only a road vehicle's 17-character VIN; a machine's serial number is typed here. */}
+        {assessment && !assessment.inputs.vin ? field(["vin", "VIN / serial number"]) : null}
         {fields(IDENTITY_FIELDS)}
         {assessment ? null : field(["item_condition", "Condition", "textarea"])}
       </div>
     </> },
     { key: "damage", label: "Inspection & damage", content: <div className={styles.fields}>
+      <UnitInspectionField id="salvage-inspection_status" value={draft.inspection_status} change={update} disabled={editOff} />
       {select("is_repairable", "Repairable", REPAIRABLE)}
       {select("loss_status", "Status", LOSS)}
       {field(["repair_facility", "Repair facility"])}

@@ -39,12 +39,15 @@ jest.mock('../../services/auctionManagementService', () => ({
   __esModule: true,
   default: { getTasks: jest.fn(), getTask: jest.fn(), markOpened: jest.fn() },
 }));
+const mockSavedSalvage = jest.fn(async (_workItemId: string): Promise<any> => null);
+jest.mock('../../services/salvageDraftStore', () => ({ openAppraisalSalvageDraft: (workItemId: string) => mockSavedSalvage(workItemId) }));
 jest.mock('../forms/SalvageFormSheet', () => {
   const { Text, View, TouchableOpacity } = jest.requireActual('react-native');
   return (props: any) =>
     props.visible ? (
       <View>
         <Text>Salvage form {props.auctioneer.workItemId}</Text>
+        <Text>Saved Salvage form {props.savedDraft?.id || 'none'}</Text>
         <TouchableOpacity
           accessibilityRole="button"
           accessibilityLabel="Salvage upload accepted"
@@ -1111,6 +1114,8 @@ describe('an Appraisal from Auctioneer 2.0', () => {
     const onOpenReport = jest.fn();
     jest.mocked(auctioneerService.getIncoming).mockResolvedValue([mine({ status: 'claimed', selectedReportType: 'salvage', workItemId: 'salvage-work' })]);
     jest.mocked(auctioneerService.getSalvageSetup).mockResolvedValue(salvageSetup);
+    // The form this phone saved for it opens, never an empty one over it (2026-12-23).
+    mockSavedSalvage.mockResolvedValueOnce({ id: 'saved-form' });
     await render(<AuctioneerIncoming onOpenReport={onOpenReport} />);
     expect(await screen.findByText('Open Salvage form')).toBeTruthy();
     expect(screen.queryByText(/Asset Insight website/)).toBeNull();
@@ -1118,6 +1123,8 @@ describe('an Appraisal from Auctioneer 2.0', () => {
     expect(auctioneerService.getSalvageSetup).toHaveBeenCalledWith('salvage-work');
     expect(auctioneerService.getSetup).not.toHaveBeenCalled();
     expect(await screen.findByText('Salvage form salvage-work')).toBeTruthy();
+    expect(mockSavedSalvage).toHaveBeenCalledWith('salvage-work');
+    expect(screen.getByText('Saved Salvage form saved-form')).toBeTruthy();
   });
 
   it('opens the Salvage preview for an Appraisal whose Salvage report is made', async () => {

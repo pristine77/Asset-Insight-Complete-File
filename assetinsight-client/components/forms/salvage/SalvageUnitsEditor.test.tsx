@@ -53,10 +53,14 @@ describe("Salvage form with more units", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add another unit" }));
     const unit2 = within(screen.getByRole("region", { name: "Unit 2" }));
     fireEvent.change(unit2.getByLabelText("Unit name"), { target: { value: "Lead trailer" } });
+    // Owner 2026-12-23: a stolen unit nobody inspected, chosen per unit.
+    fireEvent.change(unit2.getByLabelText("Inspection"), { target: { value: "not_inspected_stolen" } });
+    expect(unit2.getByText(/certifies that this unit was not inspected/)).toBeVisible();
     fireEvent.change(unit2.getByLabelText("Photos for Lead trailer"), { target: { files: [photo("lead-1")] } });
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Create Report" })));
     const [payload, , , unitImages] = create.mock.calls[0];
-    expect(payload).toMatchObject({ licence_plate: "ABC-123", report_number: 1, additional_units: [{ unit_label: "Lead trailer", research: true }] });
+    expect(payload).toMatchObject({ licence_plate: "ABC-123", report_number: 1, additional_units: [{ unit_label: "Lead trailer", research: true, inspection_status: "not_inspected_stolen" }] });
+    expect(payload.inspection_status || "").toBe("");
     expect(unitImages).toEqual([[expect.objectContaining({ name: "lead-1.jpg" })]]);
   });
 });

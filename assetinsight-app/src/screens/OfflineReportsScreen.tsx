@@ -19,6 +19,7 @@ import AutoSaveService, {
 import OfflineQueueService, { OfflineQueueJob } from '../services/offlineQueueService';
 import OfflineCaptureStore from '../services/offlineCaptureStore';
 import OfflineCaptureList from '../components/OfflineCaptureList';
+import SalvageDraftList from '../components/SalvageDraftList';
 import CaptureBackupPanel from '../components/CaptureBackupPanel';
 import UploadContinuationPanel from '../components/UploadContinuationPanel';
 import ListNumberBadge from '../components/ListNumberBadge';
@@ -53,7 +54,7 @@ interface SavedInput {
 interface OfflineReportsScreenProps {
   onOpenDrawer: () => void;
   onBack?: () => void;
-  onContinueDraft: (draftId: string, type: OfflineDraftType) => void;
+  onContinueDraft: (draftId: string, type: OfflineDraftType | 'salvage') => void;
   onLoadSavedInput?: (savedInput: SavedInput) => void;
   unreadCount?: number;
   onOpenNotifications?: () => void;
@@ -416,6 +417,8 @@ const OfflineReportsScreen = ({
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [page, setPage] = useState(0);
   const scrollRef = useRef<ScrollView>(null);
+  // Salvage forms saved on this phone, listed on their own (2026-12-23).
+  const [salvageDrafts, setSalvageDrafts] = useState(0);
   const listTopY = useRef(0);
   useEffect(() => {
     mounted.current = true;
@@ -1492,7 +1495,7 @@ const OfflineReportsScreen = ({
         <View style={styles.summaryCard}>
           <View style={styles.summaryRow}>
             <View style={styles.summaryStats}>
-              {([[totals.total, 'Drafts'], [totals.local, 'Local'], [totals.queued, 'Queued']] as const).map(([value, label]) => (
+              {([[totals.total + salvageDrafts, 'Drafts'], [totals.local + salvageDrafts, 'Local'], [totals.queued, 'Queued']] as const).map(([value, label]) => (
                 <Text key={label} style={styles.summaryValue}>
                   {value}{'\n'}<Text style={styles.summaryLabel}>{label}</Text>
                 </Text>
@@ -1541,11 +1544,12 @@ const OfflineReportsScreen = ({
         <CaptureBackupPanel />
         <UploadContinuationPanel onOpen={onContinueDraft} />
         <OfflineCaptureList onOpen={onContinueDraft} />
+        <SalvageDraftList refreshing={refreshing} onCount={setSalvageDrafts} onOpen={(id) => onContinueDraft(id, 'salvage')} />
         {loading && items.length === 0 ? (
           <View style={styles.loadingState}>
             <ActivityIndicator size="large" color="#E11D48" />
           </View>
-        ) : items.length === 0 ? (
+        ) : items.length === 0 ? salvageDrafts > 0 ? null : (
           <View style={styles.emptyState}>
             <View style={styles.emptyIcon}>
               <Feather name="file-plus" size={30} color="#E11D48" />

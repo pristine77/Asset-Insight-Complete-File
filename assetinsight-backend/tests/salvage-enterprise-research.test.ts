@@ -258,6 +258,31 @@ describe("Enterprise Salvage orchestration", () => {
     const repairRequest = mocks.create.mock.calls.find(([params]) => params.text.format.name === "salvage_repair_source_evidence")![0];
     expect(repairRequest.input).toContain("no Markdown, citation syntax, quotation wrappers");
   });
+  // Owner 2026-12-23: two stolen units appraised from the insured's photos.
+  it("researches only the pre-loss value of a stolen unit nobody inspected", async () => {
+    const original = mocks.create.getMockImplementation()!;
+    mocks.create.mockImplementation(async (params: any) => params.text.format.name === "salvage_photo_observations"
+      ? response({ photos: [{ photoId: "photo-001", caption: "Left side", observations: ["Clean."], facts: [], uncertainties: [] }],
+        repairSuggestions: [{ description: "Replace front bumper", photoIds: ["photo-001"], needsPart: true, quantity: 1, labourTask: "Replace bumper", labourHours: 2 }] })
+      : original(params));
+    const run = async (status: string) => {
+      mocks.create.mockClear();
+      const result = await runEnterpriseSalvageAssessment({ snapshot: { ...(status ? { inspection_status: status } : {}), assessment_inputs: subject }, imageUrls: ["fixture-photo"], onCheckpoint: vi.fn() });
+      const calls = mocks.create.mock.calls.map(([params]) => ({ name: params.text.format.name as string, text: JSON.stringify(params.input) }));
+      return { assessment: result.assessment as any, calls, searches: calls.filter((call) => call.name === "salvage_market_candidates") };
+    };
+    const inspected = await run(""), stolen = await run("not_inspected_stolen");
+    const baskets = (searches: { text: string }[]) => new Set(searches.flatMap((call) => call.text.match(/pre_loss|as_is/g) || []));
+    expect(baskets(inspected.searches)).toContain("as_is");
+    expect(stolen.searches.length).toBeGreaterThan(0);
+    expect(stolen.searches.length).toBeLessThan(inspected.searches.length);
+    expect(stolen.assessment.inputs).toMatchObject({ inspectionStatus: "not_inspected_stolen", repairItems: [], labourItems: [] });
+    expect(stolen.assessment.valuations.asIs.amount).toBeNull();
+    expect(stolen.calls.find((call) => call.name === "salvage_photo_observations")!.text).toContain("nobody has inspected it");
+    // Without the choice, nothing a report sends or saves mentions it.
+    expect(JSON.stringify(inspected.calls)).not.toMatch(/stolen/i);
+    expect(inspected.assessment.inputs).not.toHaveProperty("inspectionStatus");
+  });
   it("isolates unverified model search claims from report limitations and verified references", async () => {
     const original = mocks.create.getMockImplementation()!;
     const claim = "Copart vehicle 555 sold for CAD 4500. ([Copart](https://example.com/555?utm_source=x)) [1]";

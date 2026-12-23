@@ -106,7 +106,7 @@ export function normalizeSalvageReportData(input: unknown): Data {
   // Apply them last on every normalization pass so legacy defaults cannot turn
   // unavailable values into zero or resurrect stale model-generated totals.
   if (isSalvageAssessmentV2(source.assessment)) {
-    const projection = projectSalvageAssessmentLegacyFields(source.assessment);
+    const projection = projectSalvageAssessmentLegacyFields(source.assessment, result.vin);
     Object.assign(result, projection);
     result.aiExtractedDetails = { ...result.aiExtractedDetails, ...projection };
   }

@@ -126,6 +126,21 @@
       .cmp tr.group td { padding: 4px 6px 3px; background: var(--tint); font-weight: 700; }
       .cmp tr.total th, .cmp tr.total td { border-top: 1.5px solid var(--ink); color: var(--ink); font-weight: 700; }
 
+      /* Every comparable side by side, three to a chart, each with its own adjustments. */
+      .cmp.chart { margin-bottom: 8px; font-size: 7.5pt; }
+      .cmp.chart thead th { padding: 3px 4px; font-size: 7pt; letter-spacing: 0.02em; vertical-align: bottom; }
+      .cmp.chart tbody th, .cmp.chart tbody td { padding: 2px 4px; overflow-wrap: anywhere; }
+      .cmp.chart tbody td.amt, .cmp.chart tbody td.adj { overflow-wrap: normal; }
+      .cmp.chart thead th.of, .cmp.chart tbody td.of { border-left: 1px solid var(--rule); }
+      .cmp.chart col.label { width: 15%; }
+      .cmp.chart col.side { width: 19%; }
+      .cmp.chart.n3 col.value { width: 13%; }
+      .cmp.chart.n3 col.adj { width: 9%; }
+      .cmp.chart.n2 col.value { width: 21%; }
+      .cmp.chart.n2 col.adj { width: 12%; }
+      .cmp.chart.n1 col.value { width: 50%; }
+      .cmp.chart.n1 col.adj { width: 16%; }
+
       ul.notes { margin: 2px 0 4px; padding-left: 16px; }
       ul.notes li { margin: 0 0 2px; }
       ol.cert { margin: 4px 0 8px; padding-left: 18px; }
@@ -181,7 +196,7 @@
       {{#each v.figures}}
       <div class="figure{{#if accent}} accent{{/if}}">
         <span class="k">{{label}}</span>
-        <strong>{{#if (eq amount null)}}{{#if count}}{{count}}{{else}}{{../v.labels.notEstablished}}{{/if}}{{else}}{{currencyFormat amount}}{{/if}}</strong>
+        <strong>{{#if (eq amount null)}}{{#if count}}{{count}}{{else}}{{#if text}}{{text}}{{else}}{{../v.labels.notEstablished}}{{/if}}{{/if}}{{else}}{{currencyFormat amount}}{{/if}}</strong>
         {{#if note}}<span class="note">{{note}}</span>{{/if}}
       </div>
       {{/each}}
@@ -261,17 +276,17 @@
         {{#if (isOdd detailsRows.length)}}<th></th><td></td></tr>{{/if}}
       </tbody></table>
 
-      <h3 class="part">{{../v.labels.inspection}}</h3>
+      <h3 class="part">{{inspectionHeading}}</h3>
       <table class="facts"><tbody>{{#each inspectionRows}}<tr><th>{{label}}</th><td class="pre">{{value}}</td></tr>{{/each}}</tbody></table>
 
       <h3 class="part">{{../v.labels.damage}}</h3>
       <table class="facts"><tbody>
         {{#each damageRows}}{{#if @first}}<tr><th>{{label}}</th><td class="pre">{{value}}</td></tr>
-        <tr><th>{{../../v.labels.repairable}}</th><td><div class="choices">
+        <tr><th>{{../../v.labels.repairable}}</th><td>{{#if ../repairableText}}{{../repairableText}}{{else}}<div class="choices">
           <span class="choice{{#if (eq ../repairable "yes")}} on{{/if}}"><span class="box{{#if (eq ../repairable "yes")}} on{{/if}}"></span>{{../../v.labels.yes}}</span>
           <span class="choice{{#if (eq ../repairable "no")}} on{{/if}}"><span class="box{{#if (eq ../repairable "no")}} on{{/if}}"></span>{{../../v.labels.no}}</span>
           <span class="choice{{#if (eq ../repairable "tbd")}} on{{/if}}"><span class="box{{#if (eq ../repairable "tbd")}} on{{/if}}"></span>{{../../v.labels.tbd}}</span>
-        </div></td></tr>{{else}}<tr><th>{{label}}</th><td class="pre">{{value}}</td></tr>{{/if}}{{/each}}
+        </div>{{/if}}</td></tr>{{else}}<tr><th>{{label}}</th><td class="pre">{{value}}</td></tr>{{/if}}{{/each}}
       </tbody></table>
 
       <div class="two" style="margin-top:12px">
@@ -384,6 +399,22 @@
           {{#if confidence.reasons}}<p style="margin:5px 8px">{{confidence.reasons}}</p>{{/if}}
         </section>
         {{/if}}
+        {{#if market.charts.length}}
+        <!-- Every comparable the report lists, side by side (owner, 2026-12-23). -->
+        {{#each market.charts}}
+        <div class="keep">
+        <h4 class="sub">{{heading}}</h4>
+        <table class="cmp chart n{{comparables.length}}">
+          <colgroup><col class="label" /><col class="side" />{{#each comparables}}<col class="value" /><col class="adj" />{{/each}}</colgroup>
+          <thead><tr><th></th><th>{{../market.labels.clientVehicle}}</th>{{#each comparables}}<th class="of">{{heading}}</th><th class="adj">{{../../market.labels.adjustmentShort}}</th>{{/each}}</tr></thead>
+          {{#each groups}}<tbody>
+              <tr class="group"><td colspan="2">{{heading}}</td>{{#each ../comparables}}<td colspan="2"></td>{{/each}}</tr>
+              {{#each rows}}<tr{{#if total}} class="total"{{/if}}><th>{{label}}</th><td>{{client}}</td>{{#each cells}}{{#if (eq amount undefined)}}<td class="of">{{text}}</td>{{else}}<td class="of amt">{{currencyFormat amount}}</td>{{/if}}<td class="adj">{{#if (eq adjustment null)}}{{adjustmentText}}{{else}}{{numberFormat adjustment}}{{/if}}</td>{{/each}}</tr>{{/each}}
+          </tbody>{{/each}}
+        </table>
+        </div>
+        {{/each}}
+        {{else}}
         <table class="cmp">
           <colgroup><col class="label" /><col class="side" /><col class="side" /><col class="adj" /></colgroup>
           <thead><tr><th></th><th>{{market.labels.clientVehicle}}</th><th>{{market.comparableHeading}}</th><th class="adj">{{market.labels.adjustments}}</th></tr></thead>
@@ -394,7 +425,8 @@
             {{/each}}
           </tbody>
         </table>
-        <div class="two" style="margin-top:10px">
+        {{/if}}
+        <div{{#if market.recovery.length}} class="two"{{/if}} style="margin-top:10px">
           <section class="panel">
             <h4>{{market.labels.ledgerHeading}}</h4>
             <table class="ledger"><tbody>
@@ -448,7 +480,7 @@
       {{#each photoPages}}
       <div class="page-break photo-page">
         {{#if @first}}<h3 class="part" style="margin-top:0">{{../../v.labels.photographs}} — {{../../v.labels.unit}} {{../number}}</h3>{{/if}}
-        <div class="photo-head"><span>{{../../v.labels.inspectionPhotographs}}{{#if ../../v.inspectionDate}} / {{../../v.inspectionDate}}{{/if}}</span><span>{{../photoHeader}}</span></div>
+        <div class="photo-head"><span>{{../photoPageHeading}}</span><span>{{../photoHeader}}</span></div>
         <div class="photos">{{#each photos}}<figure><img src="{{src}}" alt="{{../../../v.labels.photo}} {{index}}" /><figcaption><strong>{{../../../v.labels.photo}} {{index}}.</strong>{{#if caption}} {{caption}}{{/if}}</figcaption></figure>{{/each}}</div>
         <p class="photo-count">{{number}} / {{../photoPages.length}}</p>
       </div>

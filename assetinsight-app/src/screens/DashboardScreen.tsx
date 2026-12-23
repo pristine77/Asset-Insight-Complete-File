@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   Image,
   ImageSourcePropType,
@@ -22,6 +23,7 @@ import { FormType } from '../components/BottomSheet';
 import NotificationCenterModal from '../components/NotificationCenterModal';
 import AssetFormSheet from '../components/forms/AssetFormSheet';
 import SalvageFormSheet from '../components/forms/SalvageFormSheet';
+import { openSalvageDraft, type OpenedSalvageDraft } from '../services/salvageDraftStore';
 import RealEstateFormSheet from '../components/forms/RealEstateFormSheet';
 import LotListingFormSheet from '../components/forms/LotListingFormSheet';
 import LotTrendChart, { type LotTrendPoint } from '../components/dashboard/LotTrendChart';
@@ -79,7 +81,7 @@ interface DashboardScreenProps {
   onOpenDrawer: () => void;
   savedInputToLoad?: SavedInputData | null;
   onClearSavedInput?: () => void;
-  offlineDraftToLoad?: { id: string; type: OfflineDraftType } | null;
+  offlineDraftToLoad?: { id: string; type: OfflineDraftType | 'salvage' } | null;
   onClearOfflineDraft?: () => void;
   onOpenSalvagePreview?: (reportId: string) => void;
 }
@@ -237,6 +239,7 @@ const DashboardScreen = ({
   const [notifPanelOpen, setNotifPanelOpen] = useState(false);
   const [assetFormVisible, setAssetFormVisible] = useState(false);
   const [salvageFormVisible, setSalvageFormVisible] = useState(false);
+  const [salvageDraft, setSalvageDraft] = useState<OpenedSalvageDraft | null>(null);
   const [realEstateFormVisible, setRealEstateFormVisible] = useState(false);
   const [lotListingFormVisible, setLotListingFormVisible] = useState(false);
   const [savedInputToLoad, setSavedInputToLoad] = useState<SavedInputData | null>(null);
@@ -321,7 +324,20 @@ const DashboardScreen = ({
 
   useEffect(() => {
     if (!externalOfflineDraft) return;
-    setOfflineDraftToLoad(externalOfflineDraft);
+    if (externalOfflineDraft.type === 'salvage') {
+      // A saved Salvage form (services/salvageDraftStore.ts) is read first, then its form is mounted with it.
+      void openSalvageDraft(externalOfflineDraft.id).catch(() => null).then((draft) => {
+        if (!draft) {
+          Alert.alert('Saved form not found', 'This Salvage form could not be read from this phone. Refresh Drafts and try again.');
+          return;
+        }
+        setSalvageDraft(draft);
+        setSalvageFormVisible(true);
+      });
+      onClearOfflineDraft?.();
+      return;
+    }
+    setOfflineDraftToLoad({ id: externalOfflineDraft.id, type: externalOfflineDraft.type });
     setSavedInputToLoad(null);
     if (externalOfflineDraft.type === 'asset') setAssetFormVisible(true);
     if (externalOfflineDraft.type === 'lotListing') setLotListingFormVisible(true);
@@ -630,8 +646,14 @@ const DashboardScreen = ({
         draftIdToLoad={offlineDraftToLoad?.type === 'asset' ? offlineDraftToLoad.id : null}
       />
       <SalvageFormSheet
+        key={salvageDraft?.id || 'new'}
         visible={salvageFormVisible}
-        onClose={() => setSalvageFormVisible(false)}
+        savedDraft={salvageDraft}
+        auctioneer={salvageDraft?.auctioneer}
+        onClose={() => {
+          setSalvageFormVisible(false);
+          setSalvageDraft(null);
+        }}
         onSuccess={(reportId) => {
           void fetchStats();
           void fetchRecentReports();

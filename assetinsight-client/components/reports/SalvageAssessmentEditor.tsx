@@ -7,6 +7,7 @@ import { formatAssessmentMoney, type SalvageAssessmentInputs, type SalvageAssess
 // "hr" is an hour-meter reading, for equipment such as tractors.
 const USAGE_UNITS: [string, string][] = [["km", "Kilometres"], ["mi", "Miles"], ["hr", "Hours"]];
 import styles from "./SalvagePreviewWorkspace.module.css";
+import { SALVAGE_NOT_INSPECTED } from "@/services/salvage";
 import SalvageVehicleDetails from "./SalvageVehicleDetails";
 import { salvageSystemText } from "@/lib/salvagePresentation";
 import { checkedSoftwareLine, isSoftwareEstimate } from "@/lib/salvageSoftwareDrafts";
@@ -20,6 +21,8 @@ export interface SalvageAssessmentEditorProps {
   onChange: (inputs: Partial<SalvageAssessmentInputs>) => void;
   photos?: string[];
   onViewPhoto?: (index: number) => void;
+  /** Unit 2 on: the market, valuation date and loss type are the claim's, edited on unit 1. */
+  unitNumber?: number;
 }
 type Value = string | number | null | undefined;
 /*
@@ -82,8 +85,12 @@ function PhotoSelection({ label, selected, change, availablePhotos, disabled }: 
 }
 
 /** Edits only canonical inputs; all displayed conclusions remain the saved server values. */
-export default function SalvageAssessmentEditor({ assessment, inputs, disabled, onChange, photos, onViewPhoto }: SalvageAssessmentEditorProps) {
+export default function SalvageAssessmentEditor({ assessment, inputs, disabled, onChange, photos, onViewPhoto, unitNumber }: SalvageAssessmentEditorProps) {
   const prefix = useId();
+  // "Not inspected (stolen)": what is not worked out for the unit reads "Not applicable".
+  const notInspected = assessment.inputs.inspectionStatus === SALVAGE_NOT_INSPECTED;
+  const saved = (amount: number | null, status: string) => notInspected && amount === null ? "not inspected (stolen)" : status.replaceAll("_", " ");
+  const savedAmount = (amount: number | null) => notInspected && amount === null ? "Not applicable" : formatAssessmentMoney(amount);
   const draft: SalvageAssessmentInputs = { ...assessment.inputs, ...inputs,
     sellerCosts: { ...assessment.inputs.sellerCosts, ...inputs.sellerCosts },
     overrides: { ...assessment.inputs.overrides, ...inputs.overrides } };
@@ -166,7 +173,7 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     && (candidate.selected || candidate.eligible || candidate.usable === true));
   const changeComparable = (index: number, value: SalvageComparableEvidence) => update("suppliedComparables", draft.suppliedComparables.map((row, rowIndex) => rowIndex === index ? value : row));
   const addComparable = () => {
-    const newComparable: SalvageComparableEvidence = { id: id(), basket: "as_is", title: "", url: null, sourceName: null, listingId: null, vin: null,
+    const newComparable: SalvageComparableEvidence = { id: id(), basket: notInspected ? "pre_loss" : "as_is", title: "", url: null, sourceName: null, listingId: null, vin: null,
       year: null, make: null, model: null, trim: null, powertrain: null, odometer: null, odometerUnit: null,
       condition: null, brand: null, location: null, province: null, country: "CA", eventDate: null,
       price: null, currency: "CAD", priceBasis: "unknown", verification: "appraiser_supplied", evidence: {}, referenceIds: [],
@@ -174,14 +181,14 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     update("suppliedComparables", [...draft.suppliedComparables, newComparable]);
   };
 
-  return <div className={styles.rows} aria-label="Canadian salvage assessment editor">
+  return <div className={styles.rows} aria-label={unitNumber ? `Unit ${unitNumber} Canadian salvage assessment editor` : "Canadian salvage assessment editor"}>
     <section className={styles.section} aria-label="Saved assessment conclusions"><div className={styles.labelLine}><h2>Saved Canadian assessment</h2><SoftwareDraftTag label="Calculated by software" /></div>
       <p className={`${styles.muted} mb-3`}>CAD · Last calculated from the saved revision. Editing an input does not recalculate these values in your browser or start research. Save to validate and recalculate.</p>
       <dl className={styles.analysis}>
         <dt>Pre-loss market value</dt><dd><output data-testid="saved-pre-loss-value">{formatAssessmentMoney(assessment.valuations.preLoss.amount)}</output> · {assessment.valuations.preLoss.status.replaceAll("_", " ")}</dd>
-        <dt>Repair estimate</dt><dd><output data-testid="saved-repair-value">{formatAssessmentMoney(assessment.repairs.total)}</output> · {assessment.repairs.status}</dd>
-        <dt>As-is salvage value</dt><dd><output data-testid="saved-as-is-value">{formatAssessmentMoney(assessment.valuations.asIs.amount)}</output> · {assessment.valuations.asIs.status.replaceAll("_", " ")}</dd>
-        <dt>Net auction recovery</dt><dd><output data-testid="saved-net-value">{formatAssessmentMoney(assessment.netRecovery.total)}</output> · {assessment.netRecovery.status}</dd>
+        <dt>Repair estimate</dt><dd><output data-testid="saved-repair-value">{savedAmount(assessment.repairs.total)}</output> · {saved(assessment.repairs.total, assessment.repairs.status)}</dd>
+        <dt>As-is salvage value</dt><dd><output data-testid="saved-as-is-value">{savedAmount(assessment.valuations.asIs.amount)}</output> · {saved(assessment.valuations.asIs.amount, assessment.valuations.asIs.status)}</dd>
+        <dt>Net auction recovery</dt><dd><output data-testid="saved-net-value">{savedAmount(assessment.netRecovery.total)}</output> · {saved(assessment.netRecovery.total, assessment.netRecovery.status)}</dd>
         {assessment.confidence ? <><dt>Confidence level</dt><dd><output data-testid="saved-confidence">{assessment.confidence.level}</output></dd></> : null}
       </dl>
       {assessment.confidence && assessment.confidence.level !== "High" ? <ul className={`${styles.muted} mt-2 list-disc pl-5`} aria-label="Why the confidence is not high">
@@ -191,7 +198,8 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
     {vehicleDetails ? <SalvageVehicleDetails details={vehicleDetails}
       overrides={draft.vehicleOverrides} disabled={disabled} onChange={(overrides) => update("vehicleOverrides", overrides)}
       photoCount={photos?.length ?? 0} onViewPhoto={onViewPhoto} /> : null}
-    <section className={styles.section}><h2>Subject and Canadian market</h2>
+    <section className={styles.section}><h2>{unitNumber ? "Subject" : "Subject and Canadian market"}</h2>
+      {unitNumber ? <p className={`${styles.muted} mb-3`}>This unit uses the claim&apos;s market ({[draft.market, draft.province].filter(Boolean).join(", ") || "not set"}), valuation date and loss type. Change them in Unit 1&apos;s Research tab, then choose Research again.</p> : null}
       {!vehicleDetails ? <p className={`${styles.muted} mb-3`}>Legacy vehicle details: saved or user-supplied values, not verified image readings. New photo-evidence fields are available only after an explicit research run.</p> : null}
       <div className={styles.fields}>
       {!vehicleDetails ? <>
@@ -200,10 +208,13 @@ export default function SalvageAssessmentEditor({ assessment, inputs, disabled, 
       {field("Assessment odometer", draft.odometer, (value) => update("odometer", value as number | null), { type: "number", mark: "recommended" })}
       {select("Odometer unit", draft.odometerUnit, USAGE_UNITS, (value) => update("odometerUnit", value as SalvageUsageUnit | null))}
       </> : null}
+      {unitNumber ? null : <>
       {select("Market province", draft.province, PROVINCES.map((value) => [value, value]), (value) => update("province", value), "recommended")}
       {subjectText("market", "Market city / region")}
       {field("Effective valuation date", draft.effectiveDate, (value) => update("effectiveDate", value as string | null), { type: "date" })}
-      {subjectText("lossType", "Assessment loss type")}{subjectText("condition", "Assessment condition", true)}{subjectText("damageDescription", "Assessment damage description", true)}
+      {subjectText("lossType", "Assessment loss type")}
+      </>}
+      {subjectText("condition", "Assessment condition", true)}{subjectText("damageDescription", "Assessment damage description", true)}
       {subjectText("documentedBrand", "Documented vehicle brand")}
       {select("Brand document province", draft.brandProvince, PROVINCES.map((value) => [value, value]), (value) => update("brandProvince", value))}
       {select("Brand document evidence", draft.brandEvidenceRef, draft.suppliedReferences.map((reference) => [reference.id, `${reference.id} — ${reference.title}`]), (value) => update("brandEvidenceRef", value))}

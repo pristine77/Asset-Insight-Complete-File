@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { normalizeSalvageDamageMarks } from "../utils/salvageDamageMarks.js";
 import { refreshReviewedSalvageUnitIdentity } from "./salvageUnitResearch.js";
 import { softwareDrafts } from "./salvageSoftwareDrafts.js";
+import { SALVAGE_NOT_INSPECTED_STOLEN, type SalvageInspectionStatus } from "./salvageInspectionStatus.js";
 
 /**
  * Fields of the full MCD Appraisals Salvage report (owner, 2026-11-01): the
@@ -47,6 +48,8 @@ export const SALVAGE_UNIT_APPRAISAL_FIELDS = [
   // Percentages the report applies when no amount is typed (owner, 2026-12-05):
   // shop supplies as a share of labour, and the repair tax rate (drafted from the province).
   "shop_supplies_rate", "tax_rate",
+  // "Not inspected (stolen)" for this unit (owner 2026-12-23, salvageInspectionStatus.ts).
+  "inspection_status",
 ] as const;
 
 /** One caption per photo, in photo order. */
@@ -71,7 +74,7 @@ const REPAIR_SUMMARY_KEYS = ["parts", "labour", "betterment", "shop_supplies", "
 const UNIT_EDITABLE = [
   ...Object.keys(TEXT_LIMITS).filter((key) => !["cause_of_loss_comments", "follow_up"].includes(key)),
   "appraiser_reserve", "actual_cash_value", "replacement_cost", "value_basis", "repair_summary", "research", "damage_marks",
-  "betterment_rate", "photo_captions", "acv_worksheet", "shop_supplies_rate", "tax_rate",
+  "betterment_rate", "photo_captions", "acv_worksheet", "shop_supplies_rate", "tax_rate", "inspection_status",
 ] as const;
 const PERCENT_FIELDS = new Set(["betterment_rate", "shop_supplies_rate", "tax_rate"]);
 
@@ -109,6 +112,13 @@ export function salvageValueBasis(value: unknown): "" | "acv" | "replacement" {
   if (value === null || value === undefined || value === "") return "";
   if (value === "acv" || value === "replacement") return value;
   throw new SalvageAppraisalFieldError("Invalid value_basis: use acv or replacement.");
+}
+
+/** Blank for an inspected unit, or the one reason a unit was not inspected. */
+export function salvageInspectionStatus(value: unknown): "" | SalvageInspectionStatus {
+  if (value === null || value === undefined || value === "") return "";
+  if (value === SALVAGE_NOT_INSPECTED_STOLEN) return value;
+  throw new SalvageAppraisalFieldError(`Invalid inspection_status: leave it blank or use ${SALVAGE_NOT_INSPECTED_STOLEN}.`);
 }
 
 export function salvageRepairSummary(value: unknown): Record<string, number | null> {
@@ -216,6 +226,7 @@ export function salvageSignatureDataUrl(value: unknown): string {
 export function normalizeSalvageAppraisalField(key: string, value: unknown): unknown {
   if (key === "report_number") return salvageReportNumber(value);
   if (key === "value_basis") return salvageValueBasis(value);
+  if (key === "inspection_status") return salvageInspectionStatus(value);
   if (key === "appraiser_reserve") return salvageAppraisalMoney(key, value);
   if (key === "repair_summary") return salvageRepairSummary(value);
   if (key === "inspection_date") return salvageInspectionDate(value);
@@ -233,6 +244,7 @@ function editableUnitFields(raw: Record<string, any>, photoCount: number): Recor
     if (key === "research") unit.research = value === true;
     else if (key === "damage_marks") unit.damage_marks = normalizeSalvageDamageMarks(value, photoCount);
     else if (key === "value_basis") unit.value_basis = salvageValueBasis(value);
+    else if (key === "inspection_status") unit.inspection_status = salvageInspectionStatus(value);
     else if (key === "repair_summary") unit.repair_summary = salvageRepairSummary(value);
     else if (PERCENT_FIELDS.has(key)) unit[key] = salvageAppraisalPercent(key, value);
     else if (key === "photo_captions") unit.photo_captions = salvagePhotoCaptions(value);

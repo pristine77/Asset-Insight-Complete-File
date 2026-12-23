@@ -484,6 +484,8 @@ export default function SalvageAssessmentEditor({
         }}
       />
     ) : null;
+  // "Not inspected (stolen)": no salvage value, repairs or net recovery are worked out (2026-12-23).
+  const notInspected = assessment.inputs.inspectionStatus === 'not_inspected_stolen';
   return (
     <View style={styles.container}>
       {assessment.vehicleDetails?.schemaVersion === 1 ? (
@@ -508,8 +510,8 @@ export default function SalvageAssessmentEditor({
         ].map(([label, amount, status]) => (
           <View key={String(label)} style={styles.result}>
             <Text style={styles.label}>{String(label)}</Text>
-            <Text style={styles.value}>{formatAssessmentMoney(amount)}</Text>
-            <Text style={styles.muted}>{String(status).replace(/_/g, ' ')}</Text>
+            <Text style={styles.value}>{notInspected && amount === null ? 'Not applicable' : formatAssessmentMoney(amount)}</Text>
+            <Text style={styles.muted}>{notInspected && amount === null ? 'not inspected (stolen)' : String(status).replace(/_/g, ' ')}</Text>
           </View>
         ))}
         {assessment.confidence ? (

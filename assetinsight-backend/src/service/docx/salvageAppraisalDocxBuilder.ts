@@ -86,13 +86,15 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     return out;
   };
   const amountOr = (value: number | null, blank = "") => value === null ? blank : money(value);
+  // A stolen unit nobody inspected says "Not applicable", not "Not established" (salvageInspectionStatus.ts).
+  const salvageOf = (unit: (typeof view.units)[number]) => unit.salvage === null && unit.notInspected ? unit.salvageText : money(unit.salvage);
   heading(L.reportSummary, "salvage-summary");
-  body.push(table(view.figures.map((figure) => [figure.label, figure.count !== undefined ? String(figure.count) : money(figure.amount), figure.note || ""])));
+  body.push(table(view.figures.map((figure) => [figure.label, figure.count !== undefined ? String(figure.count) : figure.text || money(figure.amount), figure.note || ""])));
   if (view.reportRows.length) body.push(p(L.reportDetails, true), table(pairs(view.reportRows)));
   body.push(p(L.assignment, true), table(assignmentPairs), p(L.opinion, true), rows([{ label: L.type, value: view.opinion.type }, { label: L.comments, value: view.opinion.comments }]),
     p(L.units, true), table([["#", L.unit, L.status, view.totalValueLabel, L.reserve, L.salvage],
-      ...view.units.map((unit) => [unit.number, [unit.label, unit.name].filter(Boolean).join(" — "), unit.status, money(unit.valueAmount), money(unit.reserve), money(unit.salvage)]),
-      ["", L.total, "", money(view.totals.value), money(view.totals.reserve), money(view.totals.salvage)]], true, [5, 31, 13, 17, 17, 17]));
+      ...view.units.map((unit) => [unit.number, [unit.label, unit.name].filter(Boolean).join(" — "), unit.status, money(unit.valueAmount), money(unit.reserve), salvageOf(unit)]),
+      ["", L.total, "", money(view.totals.value), money(view.totals.reserve), view.units.every((unit) => unit.notInspected) && view.totals.salvage === null ? L.notApplicable : money(view.totals.salvage)]], true, [5, 31, 13, 17, 17, 17]));
   // Several units: one line each, as the company's bin list (owner's samples, 2026-12-05).
   if (view.schedule) {
     body.push(p(L.unitSchedule, true), table([["#", L.unit, L.year, L.make, L.model, L.serial, L.repairCost, L.limit, L.replacement, L.acv],
@@ -106,12 +108,12 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
   profile();
   for (const [index, unit] of view.units.entries()) {
     heading(unit.heading, unit.anchor, true);
-    body.push(p(unit.name, true), p(L.unitDetails, true), rows(unit.detailsRows), p(L.inspection, true), rows(unit.inspectionRows), p(L.damage, true), rows(unit.damageRows),
-      p(`${L.repairable}: ${unit.repairable === "yes" ? L.yes : unit.repairable === "no" ? L.no : L.tbd}`),
-      p(L.repairEstimate, true), table(unit.repairLines.map((line) => [line.label, money(line.amount)])), p(unit.repairNote),
+    body.push(p(unit.name, true), p(L.unitDetails, true), rows(unit.detailsRows), p(unit.inspectionHeading, true), rows(unit.inspectionRows), p(L.damage, true), rows(unit.damageRows),
+      p(`${L.repairable}: ${unit.repairableText ? unit.repairableText : unit.repairable === "yes" ? L.yes : unit.repairable === "no" ? L.no : L.tbd}`),
+      p(L.repairEstimate, true), table(unit.repairLines.map((line) => [line.label, unit.notInspected && line.amount === null && line.text ? line.text : money(line.amount)])), p(unit.repairNote),
       p(L.valuation, true), rows([{ label: unit.valueBasis === "replacement" ? L.replacement : L.acv, value: money(unit.valueAmount) },
         ...(unit.otherValue ? [{ label: unit.otherValue.label, value: money(unit.otherValue.amount) }] : []),
-        { label: L.references, value: unit.references }, { label: L.reserve, value: money(unit.reserve) }, { label: L.salvage, value: money(unit.salvage) }]));
+        { label: L.references, value: unit.references }, { label: L.reserve, value: money(unit.reserve) }, { label: L.salvage, value: salvageOf(unit) }]));
     // The itemized repair estimate and the ACV worksheet (owner's samples, 2026-12-05).
     const itemized = unit.itemized;
     if (itemized) {
@@ -148,11 +150,20 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     }
     if (unit.researched) {
       body.push(p(L.marketAnalysis, true));
-      for (const group of market.groups) body.push(p(group.heading, true), table([[market.labels.description, market.labels.clientVehicle, market.comparableHeading, market.labels.adjustments], ...group.rows.map((row) => [row.label, row.client,
+      // Every comparable side by side when the report lists more than one (salvageMarketView.ts).
+      for (const chart of market.charts) {
+        const count = chart.comparables.length;
+        const weights = [15, 19, ...chart.comparables.flatMap(() => [(66 / count) * 0.6, (66 / count) * 0.4])];
+        body.push(p(chart.heading, true), table([["", market.labels.clientVehicle, ...chart.comparables.flatMap((comp) => [comp.heading, market.labels.adjustmentShort])],
+          ...chart.groups.flatMap((group) => group.rows.map((row) => [row.label, row.client, ...row.cells.flatMap((item) => [
+            item.amount === undefined ? item.text : item.amount === null ? "—" : money(item.amount),
+            item.adjustment === null ? item.adjustmentText || "" : money(item.adjustment)])]))], true, weights, true));
+      }
+      if (!market.charts.length) for (const group of market.groups) body.push(p(group.heading, true), table([[market.labels.description, market.labels.clientVehicle, market.comparableHeading, market.labels.adjustments], ...group.rows.map((row) => [row.label, row.client,
         row.comparableAmount === undefined ? row.comparable : row.comparableAmount === null ? "—" : money(row.comparableAmount),
         row.adjustment === null ? row.adjustmentText || "—" : money(row.adjustment)])], true));
       body.push(p(market.labels.ledgerHeading, true), table(market.ledger.map((line) => [line.label, line.detail || "", line.amount === null ? line.text || L.notEstablished : money(line.amount)])),
-        p(market.labels.recoveryHeading, true), table(market.recovery.map((line) => [line.label, line.detail || "", line.amount === null ? line.text || L.notEstablished : money(line.amount)])));
+        ...(market.recovery.length || !unit.notInspected ? [p(market.labels.recoveryHeading, true), table(market.recovery.map((line) => [line.label, line.detail || "", line.amount === null ? line.text || L.notEstablished : money(line.amount)]))] : []));
       if (market.comparables.length) body.push(p(market.labels.comparables, true), table([[market.labels.vehicle, market.labels.price, market.labels.adjusted, market.labels.location, market.labels.status], ...market.comparables.map((comp) => [comp.title, money(comp.price), money(comp.adjustedPrice), comp.location, comp.verification])], true));
       for (const comp of market.comparables) if (comp.url) body.push(p(comp.title), link(comp.url));
       for (const [label, paragraphs] of [[market.labels.special, market.notes.special], [market.labels.providedBy, market.notes.providedBy], [market.labels.process, market.notes.process], [market.labels.general, market.notes.general]] as [string, string[]][]) {
@@ -173,7 +184,7 @@ export async function generateSalvageAppraisalDocx(report: Json): Promise<Buffer
     if (photos[index].length) {
       heading(`${L.photographs} — ${L.unit} ${index + 1}`, undefined, true);
       // The company's photo-page header and a caption per photo (owner's samples, 2026-12-05).
-      body.push(p(`${L.inspectionPhotographs}${view.inspectionDate ? ` / ${view.inspectionDate}` : ""}${unit.photoHeader ? ` · ${unit.photoHeader}` : ""}`));
+      body.push(p(`${unit.photoPageHeading}${unit.photoHeader ? ` · ${unit.photoHeader}` : ""}`));
       for (const [photoIndex, photo] of photos[index].entries()) {
         const caption = unit.photoCaptions[photoIndex];
         body.push(new Paragraph({ keepNext: true, children: [new TextRun({ text: `${L.photo} ${photoIndex + 1} / ${photos[index].length}`, bold: true }),

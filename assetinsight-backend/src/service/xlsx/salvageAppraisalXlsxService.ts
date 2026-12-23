@@ -69,21 +69,37 @@ export async function generateSalvageAppraisalXlsx(report: Json): Promise<Buffer
   for (const [index, unit] of view.units.entries()) {
     const ws = sheet(`Unit ${index + 1}`, [38, 64, 38, 28]);
     ws.addRow([unit.heading, unit.name, view.currency]);
-    for (const [title, rows] of [[L.unitDetails, unit.detailsRows], [L.inspection, unit.inspectionRows], [L.damage, unit.damageRows]] as const) {
+    for (const [title, rows] of [[L.unitDetails, unit.detailsRows], [unit.inspectionHeading, unit.inspectionRows], [L.damage, unit.damageRows]] as const) {
       heading(ws, title); for (const row of rows) textRow(ws, row.label, row.value);
     }
     textRow(ws, L.status, unit.status); heading(ws, L.repairEstimate);
-    for (const line of unit.repairLines) moneyRow(ws, line.label, line.amount);
+    for (const line of unit.repairLines) if (unit.notInspected && line.amount === null && line.text) textRow(ws, line.label, line.text); else moneyRow(ws, line.label, line.amount);
     textRow(ws, L.repairEstimate, unit.repairNote);
     heading(ws, L.valuation); moneyRow(ws, unit.valueBasis === "replacement" ? L.replacement : L.acv, unit.valueAmount);
-    moneyRow(ws, L.reserve, unit.reserve); moneyRow(ws, L.salvage, unit.salvage); textRow(ws, L.references, unit.references);
+    moneyRow(ws, L.reserve, unit.reserve);
+    if (unit.notInspected && unit.salvage === null) textRow(ws, L.salvage, unit.salvageText); else moneyRow(ws, L.salvage, unit.salvage);
+    textRow(ws, L.references, unit.references);
     const market = unit.market;
     heading(ws, L.marketAnalysis);
-    for (const group of market.groups) {
+    // Every comparable side by side when the report lists more than one (salvageMarketView.ts).
+    for (const chart of market.charts) {
+      heading(ws, chart.heading);
+      ws.addRow([market.labels.description, market.labels.clientVehicle, ...chart.comparables.flatMap((comp) => [comp.heading, market.labels.adjustments])]).font = { bold: true };
+      chart.comparables.forEach((_, index) => { ws.getColumn(3 + index * 2).width = 38; ws.getColumn(4 + index * 2).width = 28; });
+      for (const group of chart.groups) {
+        heading(ws, group.heading);
+        for (const row of group.rows) {
+          const added = ws.addRow([row.label, row.client, ...row.cells.flatMap((item) => [item.amount === undefined ? item.text : item.amount, item.adjustment ?? item.adjustmentText ?? null])]);
+          for (let column = 3; column < 3 + row.cells.length * 2; column++) if (typeof added.getCell(column).value === "number") added.getCell(column).numFmt = format;
+        }
+      }
+    }
+    if (!market.charts.length) for (const group of market.groups) {
       heading(ws, group.heading); ws.addRow([market.labels.description, market.labels.clientVehicle, market.comparableHeading, market.labels.adjustments]);
       for (const row of group.rows) { const added = ws.addRow([row.label, row.client, row.comparable, row.adjustment]); added.getCell(4).numFmt = format; }
     }
     for (const [title, lines] of [[market.labels.ledgerHeading, market.ledger], [market.labels.recoveryHeading, market.recovery]] as const) {
+      if (!lines.length && unit.notInspected) continue;
       heading(ws, title); for (const line of lines) { moneyRow(ws, line.label, line.amount); if (line.detail || line.text) textRow(ws, line.label, line.detail || line.text); }
     }
     for (const comp of market.comparables) {

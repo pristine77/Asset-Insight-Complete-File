@@ -280,3 +280,30 @@ describe("canonical Canadian salvage review editor", () => {
     expect(document.querySelector("script")).toBeNull();
   });
 });
+
+// Owner 2026-12-23: a stolen unit nobody inspected, and a Research tab for units 2 on.
+describe("a stolen unit's research", () => {
+  const stolen = () => {
+    const saved = assessment();
+    saved.inputs.inspectionStatus = "not_inspected_stolen";
+    saved.valuations.asIs = { ...saved.valuations.asIs, amount: null, status: "insufficient_evidence" };
+    return saved;
+  };
+  it("says the salvage value, repairs and net recovery do not apply", () => {
+    setup(stolen());
+    expect(screen.getByTestId("saved-pre-loss-value")).toHaveTextContent("25,000.00");
+    for (const id of ["saved-repair-value", "saved-as-is-value", "saved-net-value"]) expect(screen.getByTestId(id)).toHaveTextContent("Not applicable");
+  });
+  it("shows a value the appraiser entered instead of hiding it", () => {
+    const saved = stolen();
+    saved.valuations.asIs = { ...saved.valuations.asIs, amount: 500, status: "appraiser_override" };
+    setup(saved);
+    expect(screen.getByTestId("saved-as-is-value")).toHaveTextContent("500.00");
+  });
+  it("keeps the claim's market, date and loss type on unit 1", () => {
+    render(<SalvageAssessmentEditor assessment={assessment()} inputs={emptyInputs} disabled={false} onChange={vi.fn()} unitNumber={2} />);
+    for (const label of ["Market province", "Market city / region", "Effective valuation date", "Assessment loss type"]) expect(screen.queryByLabelText(label)).toBeNull();
+    expect(screen.getByLabelText("Assessment make")).toHaveValue("Ford");
+    expect(screen.getByText(/claim's market \(Toronto, ON\)/)).toBeVisible();
+  });
+});

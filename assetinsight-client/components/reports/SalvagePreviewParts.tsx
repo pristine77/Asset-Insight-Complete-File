@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowRight, Calculator, Check, ChevronDown, ChevronUp, Lasso, MousePointerClick, Plus, Trash2 } from "lucide-react";
-import { salvageAcvWorksheetTotals, type SalvageAcvComponent, type SalvageAcvWorksheet, type SalvageDamageMark } from "@/services/salvage";
+import { SALVAGE_NOT_INSPECTED, salvageAcvWorksheetTotals, type SalvageAcvComponent, type SalvageAcvWorksheet, type SalvageDamageMark } from "@/services/salvage";
 import { isSoftwareDraft } from "@/lib/salvageSoftwareDrafts";
 import type { SalvageBoxMark } from "@/lib/salvageRecommendedFields";
 import { photoLoops } from "./SalvageDamageLoops";
@@ -120,7 +120,8 @@ export function unitFigures(unit: Json, index: number) {
   return {
     basis, acv, replacement, value: basis === "replacement" ? replacement : acv,
     reserve: money(unit.appraiser_reserve) ?? entered(unit.recommended_reserve),
-    salvage: money(unit.salvage_value) ?? asIs,
+    // A stolen unit nobody inspected has none unless the appraiser enters it.
+    salvage: money(unit.salvage_value) ?? (unit.inspection_status === SALVAGE_NOT_INSPECTED && object(valuations.asIs).status !== "appraiser_override" ? null : asIs),
   };
 }
 

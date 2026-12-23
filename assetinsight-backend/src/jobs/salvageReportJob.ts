@@ -155,7 +155,7 @@ export const runSalvagePreviewJob: ReportJobHandler = async (job, context) => {
     assessment_inputs: result.assessment_inputs || facts.assessment_inputs,
     currency: result.assessment ? "CAD" : result.currency || facts.currency || "CAD", imageUrls,
     software_drafts: report.preview_data?.software_drafts }, drafted, [...SALVAGE_REPORT_DRAFT_FIELDS, ...SALVAGE_UNIT_DRAFT_FIELDS]));
-  if (isSalvageAssessmentV2(snapshot.assessment)) Object.assign(snapshot, projectSalvageAssessmentLegacyFields(snapshot.assessment));
+  if (isSalvageAssessmentV2(snapshot.assessment)) Object.assign(snapshot, projectSalvageAssessmentLegacyFields(snapshot.assessment, snapshot.vin));
   // The units as this run saved and researched them, never the stale copy in the facts.
   if (units.length) snapshot.additional_units = units; else delete snapshot.additional_units;
   await guardedUpdate({ ...filter, revision: startingRevision }, context, { $set: { ...editableSalvageData(snapshot), imageUrls,

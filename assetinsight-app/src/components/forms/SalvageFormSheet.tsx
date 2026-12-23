@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   Modal,
   Alert,
   ActivityIndicator,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Image,
@@ -21,13 +22,19 @@ import * as ImagePicker from 'expo-image-picker';
 import DatePickerButton, { isoDate, parseDate } from './DatePickerButton';
 import { TEXT_BOX_BORDER, textBoxDepth } from './textBoxStyle';
 import { useAuth } from '../../context/AuthContext';
-import salvageService, { SalvageDetails, SalvageAssessmentInputs } from '../../services/salvageService';
+import salvageService, { SALVAGE_NOT_INSPECTED, SalvageDetails, SalvageAssessmentInputs, type SalvagePhoto } from '../../services/salvageService';
 import { SALVAGE_IMAGE_LIMIT, remainingImageSlots } from '../../services/reportUploadPolicy';
 import { getAuthOperationEpoch } from '../../services/authSessionOperation';
 import { pollAcceptedReport } from '../../services/reportProgressPolling';
 import { salvageDisplayText } from '../../utils/salvageDisplayText';
 import type { AuctioneerSalvageSetup } from '../../services/auctioneerService';
+import {
+  canSaveSalvageDrafts, keepSalvagePhotos, newSalvageDraftId, removeSalvageDraft, saveSalvageDraft,
+  type OpenedSalvageDraft, type SalvageDraftForm,
+} from '../../services/salvageDraftStore';
+import OfflineCaptureStore from '../../services/offlineCaptureStore';
 import { auctioneerSalvagePrefill } from './auctioneerSalvagePrefill';
+import CameraCapture, { type MixedLot } from './CameraCapture';
 
 interface SalvageFormSheetProps {
   visible: boolean;
@@ -39,6 +46,8 @@ interface SalvageFormSheetProps {
    * is made for that work item.
    */
   auctioneer?: AuctioneerSalvageSetup;
+  /** A form saved on this phone, opened again. Read once: mount a new form for another one. */
+  savedDraft?: OpenedSalvageDraft | null;
 }
 
 type FeatherName = React.ComponentProps<typeof Feather>['name'];
@@ -84,6 +93,82 @@ const FieldLabel = ({ label, required, optional, recommended, empty }: { label: 
 const RECOMMENDED_KEYS = new Set<string>(['province', 'market', 'lossType', 'damageDescription']);
 const wantsValue = (value: unknown) => !String(value ?? '').trim();
 
+/** Whether a unit was inspected (owner 2026-12-23): a stolen unit is appraised from the insured's photos. */
+const InspectionChoice = ({ unit, stolen, disabled, onChange }: { unit?: string; stolen: boolean; disabled: boolean; onChange: (stolen: boolean) => void }) => (
+  <View style={styles.fieldContainer}>
+    <FieldLabel label="Inspection" optional />
+    <View style={styles.languageRow}>
+      {([[false, 'Inspected'], [true, 'Not inspected (stolen)']] as const).map(([value, label]) => (
+        <TouchableOpacity
+          key={label}
+          style={[styles.langButton, stolen === value && styles.langButtonActive]}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: stolen === value, disabled }}
+          accessibilityLabel={unit ? `${unit}: ${label}` : label}
+          disabled={disabled}
+          onPress={() => onChange(value)}>
+          <Text style={[styles.langText, styles.choiceText, stolen === value && styles.langTextActive]}>{label}</Text>
+        </TouchableOpacity>
+      ))}
+    </View>
+    {stolen ? (
+      <Text style={styles.choiceHint}>The report will say this unit was not inspected and call its photos pre-loss photographs. It gets no salvage value or repair estimate.</Text>
+    ) : null}
+  </View>
+);
+
+/** One unit's photos: the buttons that take or add them, and their thumbnails in upload order. */
+const UnitPhotos = ({ unit, photos, buttonText, error, full, disabled, onTake, onAdd, onRemove }: {
+  unit?: string; photos: SalvagePhoto[]; buttonText: string; error?: string; full: boolean; disabled: boolean;
+  onTake: () => void; onAdd: () => void; onRemove: (index: number) => void;
+}) => (
+  <>
+    <TouchableOpacity
+      style={[styles.addImageButton, styles.takePhotoButton, full && styles.addImageButtonFull]}
+      accessibilityRole="button"
+      disabled={disabled || full}
+      onPress={onTake}>
+      <Feather name="camera" size={24} color="#DC2626" />
+      <Text style={styles.addImageText}>{unit ? `Take ${unit} photos` : 'Take photos'}</Text>
+    </TouchableOpacity>
+    <TouchableOpacity
+      style={[styles.addImageButton, error && styles.addImageButtonError, full && styles.addImageButtonFull]}
+      accessibilityRole="button"
+      disabled={disabled || full}
+      onPress={onAdd}>
+      <Feather name="image" size={24} color="#DC2626" />
+      <Text style={styles.addImageText}>{buttonText}</Text>
+    </TouchableOpacity>
+    {error ? <Text style={styles.errorText}>{error}</Text> : null}
+    {photos.length > 0 && (
+      <FlatList
+        horizontal
+        data={photos}
+        keyExtractor={(item, index) => `${index}-${item.uri}`}
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={3}
+        getItemLayout={(_, index) => ({ index, length: 88, offset: 88 * index })}
+        style={styles.imagePreviewScroll}
+        renderItem={({ item, index }) => (
+          <View style={styles.imagePreviewContainer}>
+            <Image source={{ uri: item.uri }} resizeMethod="resize" style={styles.imagePreview} />
+            <TouchableOpacity
+              style={styles.removeImageButton}
+              accessibilityRole="button"
+              accessibilityLabel={unit ? `Remove ${unit} photo ${index + 1}` : `Remove photo ${index + 1}`}
+              hitSlop={8}
+              disabled={disabled}
+              onPress={() => onRemove(index)}>
+              <Feather name="x" size={14} color="#fff" />
+            </TouchableOpacity>
+          </View>
+        )}
+      />
+    )}
+  </>
+);
+
 const DateField = ({
   label,
   value,
@@ -118,7 +203,11 @@ const initialAssessment = (): Partial<SalvageAssessmentInputs> => ({ province: n
   effectiveDate: isoDate(new Date()), lossType: null, documentedBrand: null, brandProvince: null,
   condition: null, damageDescription: null, currency: 'CAD' });
 
-const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, onSuccess, auctioneer }) => {
+/** The camera's places, one per unit and always the same ones; it hands back only what this session took. */
+const cameraUnits = (count: number): MixedLot[] => Array.from({ length: count }, (_, index) => (
+  { id: `unit-${index + 1}`, mode: 'single_lot', files: [], extraFiles: [], coverIndex: 0 }));
+
+const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, onSuccess, auctioneer, savedDraft }) => {
   const { user } = useAuth();
   const [prefill] = useState(() => auctioneerSalvagePrefill(auctioneer));
   const { width, fontScale } = useWindowDimensions();
@@ -128,26 +217,39 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   const pairStart = compactFields ? undefined : styles.pairStart;
   const pairEnd = compactFields ? undefined : styles.pairEnd;
 
-  // Form fields
-  const [reportDate, setReportDate] = useState(isoDate(new Date()));
-  const [fileNumber, setFileNumber] = useState('');
-  const [dateReceived, setDateReceived] = useState(isoDate(new Date()));
-  const [claimNumber, setClaimNumber] = useState('');
-  const [policyNumber, setPolicyNumber] = useState('');
-  const [appraiserName, setAppraiserName] = useState('');
-  const [appraiserPhone, setAppraiserPhone] = useState('');
-  const [appraiserEmail, setAppraiserEmail] = useState('');
-  const [adjusterName, setAdjusterName] = useState('');
-  const [insuredName, setInsuredName] = useState('');
-  const [companyName, setCompanyName] = useState('');
-  const [companyAddress, setCompanyAddress] = useState('');
-  const [appraiserComments, setAppraiserComments] = useState('');
-  const [nextReportDue, setNextReportDue] = useState(isoDate(new Date()));
-  const [language, setLanguage] = useState<'en' | 'fr' | 'es'>('en');
-  const [assessmentInputs, setAssessmentInputs] = useState<Partial<SalvageAssessmentInputs>>(initialAssessment);
+  // Form fields, as they were left when this is a form saved on this phone.
+  const [opened] = useState(savedDraft || null);
+  const saved = opened?.form;
+  const [reportDate, setReportDate] = useState(saved?.reportDate || isoDate(new Date()));
+  const [fileNumber, setFileNumber] = useState(saved?.fileNumber || '');
+  const [dateReceived, setDateReceived] = useState(saved?.dateReceived || isoDate(new Date()));
+  const [claimNumber, setClaimNumber] = useState(saved?.claimNumber || '');
+  const [policyNumber, setPolicyNumber] = useState(saved?.policyNumber || '');
+  const [appraiserName, setAppraiserName] = useState(saved?.appraiserName || '');
+  const [appraiserPhone, setAppraiserPhone] = useState(saved?.appraiserPhone || '');
+  const [appraiserEmail, setAppraiserEmail] = useState(saved?.appraiserEmail || '');
+  const [adjusterName, setAdjusterName] = useState(saved?.adjusterName || '');
+  const [insuredName, setInsuredName] = useState(saved?.insuredName || '');
+  const [companyName, setCompanyName] = useState(saved?.companyName || '');
+  const [companyAddress, setCompanyAddress] = useState(saved?.companyAddress || '');
+  const [appraiserComments, setAppraiserComments] = useState(saved?.appraiserComments || '');
+  const [nextReportDue, setNextReportDue] = useState(saved?.nextReportDue || isoDate(new Date()));
+  const [language, setLanguage] = useState<'en' | 'fr' | 'es'>(saved?.language || 'en');
+  const [assessmentInputs, setAssessmentInputs] = useState<Partial<SalvageAssessmentInputs>>(() => ({ ...initialAssessment(), ...saved?.assessmentInputs }));
 
-  // Images state
-  const [images, setImages] = useState<Array<{ uri: string; name: string; type: string }>>([]);
+  // One entry per unit, unit 1 first: an Appraisal's units each have their own
+  // photos and inspection choice (owner 2026-12-23), as on the website.
+  const unitCount = 1 + (prefill?.units.length || 0);
+  // Photos of a unit the contract no longer lists stay with the last unit, never dropped; the note says to check them.
+  const [photos, setPhotos] = useState<SalvagePhoto[][]>(() => Array.from({ length: unitCount }, (_, index) =>
+    (index === unitCount - 1 ? opened?.photos.slice(index).flat() : opened?.photos[index]) || []));
+  const [stolen, setStolen] = useState<boolean[]>(() => Array.from({ length: unitCount }, (_, index) => opened?.stolen[index] === true));
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
+  const unitsChanged = Boolean(opened?.auctioneer) &&
+    JSON.stringify(auctioneerSalvagePrefill(opened?.auctioneer)?.itemLines) !== JSON.stringify(prefill?.itemLines);
+  const openedPhotos = opened ? opened.photos.flat().length : 0;
+  const photoTotal = photos.reduce((sum, list) => sum + list.length, 0);
 
   // Submission state
   const [submitting, setSubmitting] = useState(false);
@@ -159,15 +261,34 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   const [picking, setPicking] = useState(false);
   const formEpoch = useRef(0);
   const stopPollingRef = useRef<(() => void) | null>(null);
-  const submissionIdRef = useRef<string | null>(null);
+  const submissionIdRef = useRef<string | null>(opened?.submissionId || null);
   const acceptedReportIdRef = useRef<string | undefined>(undefined);
   const uploadAbortRef = useRef<AbortController | null>(null);
+
+  // Kept on this phone while it is filled in (owner 2026-12-23, services/salvageDraftStore.ts).
+  const [draftId, setDraftId] = useState(() => opened?.id || newSalvageDraftId());
+  const [saving, setSaving] = useState(false);
+  // The form just uploaded, discarded or saved for later: a late save must not touch it again.
+  const closedDraftRef = useRef<string | null>(null);
+  // Whose form this is: read when it opens, as the dashboard mounts it early.
+  const ownerRef = useRef<string | null>(null);
+  if (!visible) ownerRef.current = null;
+  else ownerRef.current ||= OfflineCaptureStore.getOwnerId();
+
+  // The app's own camera (owner 2026-12-23), one fixed place per unit.
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraUnit, setCameraUnit] = useState(0);
+  const [cameraLots, setCameraLotsState] = useState<MixedLot[]>(() => cameraUnits(unitCount));
+  const cameraLotsRef = useRef(cameraLots);
+  /** Each unit's photos when the camera opened; the camera's own come after them. */
+  const photosBeforeCamera = useRef<SalvagePhoto[][] | null>(null);
 
   // Pre-fill user data
   // Filled once each time the sheet opens: the profile, then an Appraisal's
   // details over it (the report is prepared for its customer). A profile
   // refresh while the sheet is open keeps what the person typed (2026-12-19).
   const filledForOpen = useRef(false);
+  const restoredRef = useRef(Boolean(opened));
   useEffect(() => {
     if (!visible) {
       filledForOpen.current = false;
@@ -175,6 +296,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     }
     if (filledForOpen.current || (!user && !prefill)) return;
     filledForOpen.current = true;
+    if (restoredRef.current) return; // A saved form opens as it was left.
     if (user) {
       setAppraiserName((user as any)?.username || '');
       setAppraiserEmail((user as any)?.email || '');
@@ -236,14 +358,15 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     if (!appraiserComments.trim()) newErrors.appraiserComments = 'Required';
     if ([assessmentInputs.province, assessmentInputs.brandProvince].some((province) => province && !PROVINCES.includes(province))) newErrors.assessment = 'Use a valid Canadian province / territory code, or leave it blank.';
     if (assessmentInputs.effectiveDate && (!/^\d{4}-\d{2}-\d{2}$/.test(assessmentInputs.effectiveDate) || !Number.isFinite(Date.parse(assessmentInputs.effectiveDate)) || isoDate(parseDate(assessmentInputs.effectiveDate)) !== assessmentInputs.effectiveDate)) newErrors.assessment = 'Use YYYY-MM-DD for the valuation date, or leave it blank.';
-    if (images.length === 0) newErrors.images = 'At least one image required';
+    if (photos[0].length === 0) newErrors.images = unitCount > 1 ? 'Add at least one photo of Unit 1' : 'At least one image required';
+    else if (photoTotal > SALVAGE_IMAGE_LIMIT) newErrors.images = `Remove ${photoTotal - SALVAGE_IMAGE_LIMIT} photos: a Salvage report holds ${SALVAGE_IMAGE_LIMIT}.`;
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  const pickImages = async () => {
-    const remaining = remainingImageSlots(images.length, SALVAGE_IMAGE_LIMIT);
+  const pickImages = async (unit: number) => {
+    const remaining = remainingImageSlots(photoTotal, SALVAGE_IMAGE_LIMIT);
     if (!remaining || pickingRef.current || submissionRef.current) return;
     const auth = getAuthOperationEpoch();
     const epoch = formEpoch.current;
@@ -269,14 +392,15 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
           Alert.alert('Photo limit', `Choose up to ${remaining} more photos. No photos were added.`);
           return;
         }
-        const newImages = result.assets.map((asset) => ({
+        const newImages = await keepSalvagePhotos(draftId, result.assets.map((asset) => ({
           uri: asset.uri,
           name: asset.fileName || '',
           type: asset.mimeType || '',
-        }));
+        })));
+        if (!active()) return;
         submissionIdRef.current = null; // A different ordered photo set needs a fresh session.
-        setImages((prev) => [...prev, ...newImages]);
-        clearError('images');
+        setPhotos((prev) => prev.map((list, i) => (i === unit ? [...list, ...newImages] : list)));
+        if (unit === 0) clearError('images');
       }
     } catch (error) {
       if (active()) Alert.alert('Error', 'Failed to pick images. Try selecting a smaller group.');
@@ -286,10 +410,106 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     }
   };
 
-  const removeImage = (index: number) => {
+  const removeImage = (unit: number, index: number) => {
     if (pickingRef.current || submissionRef.current) return;
     submissionIdRef.current = null;
-    setImages((prev) => prev.filter((_, i) => i !== index));
+    setPhotos((prev) => prev.map((list, i) => (i === unit ? list.filter((_, position) => position !== index) : list)));
+  };
+
+  const form = useMemo<SalvageDraftForm>(() => ({
+    reportDate, fileNumber, dateReceived, claimNumber, policyNumber, appraiserName, appraiserPhone, appraiserEmail, adjusterName,
+    insuredName, companyName, companyAddress, appraiserComments, nextReportDue, language, assessmentInputs,
+  }), [reportDate, fileNumber, dateReceived, claimNumber, policyNumber, appraiserName, appraiserPhone, appraiserEmail, adjusterName,
+    insuredName, companyName, companyAddress, appraiserComments, nextReportDue, language, assessmentInputs]);
+
+  /** Keep the form on this phone as it is now. */
+  const saveDraft = async (list = photosRef.current) => {
+    if (closedDraftRef.current === draftId) return;
+    if (!ownerRef.current || ownerRef.current !== OfflineCaptureStore.getOwnerId()) throw new Error('The signed-in account changed. Sign in again to save this form.');
+    await saveSalvageDraft({ id: draftId, form, photos: list, stolen, submissionId: submissionIdRef.current, ...(auctioneer ? { auctioneer } : {}) });
+  };
+  const saveDraftRef = useRef(saveDraft);
+  saveDraftRef.current = saveDraft;
+  const worthKeeping = visible && hasOwnInput();
+  const worthKeepingRef = useRef(worthKeeping);
+  worthKeepingRef.current = worthKeeping;
+
+  // Saved a moment after each change, and at once when the app is left (a call, another app).
+  useEffect(() => {
+    if (!worthKeeping || !canSaveSalvageDrafts()) return;
+    const timer = setTimeout(() => {
+      void saveDraftRef.current().catch((error) => console.warn('[Salvage] The form could not be saved on this phone:', error));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [worthKeeping, form, photos, stolen]);
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' && worthKeepingRef.current && canSaveSalvageDrafts()) void saveDraftRef.current().catch(() => undefined);
+    });
+    return () => listener.remove();
+  }, []);
+
+  const setCameraLots: React.Dispatch<React.SetStateAction<MixedLot[]>> = (change) => {
+    cameraLotsRef.current = typeof change === 'function' ? change(cameraLotsRef.current) : change;
+    setCameraLotsState(cameraLotsRef.current);
+  };
+
+  /** Put the camera's photos after the ones each unit had when it opened. Safe to repeat: a photo is never added twice. */
+  const addCameraPhotos = (lots: MixedLot[]): SalvagePhoto[][] => {
+    const before = photosBeforeCamera.current || photosRef.current;
+    const next = before.map((list, index) => {
+      const lot = lots.find((item) => item.id === `unit-${index + 1}`);
+      const have = new Set(list.map((photo) => photo.uri));
+      const taken = lot ? [...lot.files, ...lot.extraFiles].filter((photo) => !have.has(photo.uri)) : [];
+      return taken.length ? [...list, ...taken.map(({ uri, name, type }) => ({ uri, name, type }))] : list;
+    });
+    if (JSON.stringify(next) !== JSON.stringify(photosRef.current)) submissionIdRef.current = null; // A different photo set needs a fresh session.
+    photosRef.current = next;
+    setPhotos(next);
+    if (next[0].length) clearError('images');
+    return next;
+  };
+
+  const openCamera = async (unit: number) => {
+    if (!remainingImageSlots(photoTotal, SALVAGE_IMAGE_LIMIT) || pickingRef.current || submissionRef.current || cameraOpen) return;
+    pickingRef.current = true;
+    setPicking(true);
+    // Saved first: if Android closes the app while the camera is open, this form offers its photos back.
+    if (canSaveSalvageDrafts()) await saveDraft().catch(() => undefined);
+    photosBeforeCamera.current = photosRef.current;
+    setCameraLots(cameraUnits(unitCount));
+    setCameraUnit(unit);
+    setCameraOpen(true);
+  };
+
+  /** Also called without the camera open, with photos from a session Android interrupted. */
+  const keepCameraPhotos = async (lots?: MixedLot[]) => {
+    const next = addCameraPhotos(lots || cameraLotsRef.current);
+    if (!photosBeforeCamera.current) setCameraLots(cameraUnits(unitCount));
+    if (canSaveSalvageDrafts()) await saveDraft(next);
+  };
+
+  const closeCamera = async () => {
+    const before = photosBeforeCamera.current;
+    const next = addCameraPhotos(cameraLotsRef.current);
+    photosBeforeCamera.current = null;
+    setCameraLots(cameraUnits(unitCount));
+    setCameraOpen(false);
+    try {
+      // Android's camera photos already have a permanent place; an iPhone's get one here.
+      const kept: SalvagePhoto[][] = [];
+      for (const [index, list] of next.entries()) {
+        const had = before?.[index].length || 0;
+        kept.push([...list.slice(0, had), ...await keepSalvagePhotos(draftId, list.slice(had), { copy: true })]);
+      }
+      if (JSON.stringify(kept) !== JSON.stringify(next)) {
+        photosRef.current = kept;
+        setPhotos(kept);
+      }
+    } finally {
+      pickingRef.current = false;
+      setPicking(false);
+    }
   };
 
   const startPolling = (id: string) => {
@@ -323,7 +543,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     if (submissionRef.current || pickingRef.current) return;
     if (acceptedReportIdRef.current) { finishAcceptedReport(); return; }
     if (!validateForm()) {
-      Alert.alert('Error', 'Please fill all required fields');
+      Alert.alert('Not ready to upload', `${photos[0].length ? 'Check the boxes marked in red.' : `Fill the boxes marked in red and add at least one photo${unitCount > 1 ? ' of Unit 1' : ''}.`} To stop here and keep what you entered, tap Save for later.`);
       return;
     }
 
@@ -337,6 +557,9 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     const epoch = formEpoch.current;
+    // The submission id is kept with the form, so trying again after the app closes makes no second report.
+    if (canSaveSalvageDrafts()) await saveDraft().catch(() => undefined);
+    if (formEpoch.current !== epoch) return;
 
     try {
       const details: SalvageDetails = {
@@ -360,18 +583,22 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
         currency: 'CAD',
         assessment_inputs: assessmentInputs,
         client_submission_id: submissionIdRef.current,
+        ...(stolen[0] ? { inspection_status: SALVAGE_NOT_INSPECTED } : {}),
         ...(prefill && auctioneer
           ? {
               auctioneer_work_item_id: auctioneer.workItemId,
               ...prefill.unit,
-              ...(prefill.units.length ? { additional_units: prefill.units } : {}),
+              ...(prefill.units.length
+                ? { additional_units: prefill.units.map((unit, index) => ({ ...unit, ...(stolen[index + 1] ? { inspection_status: SALVAGE_NOT_INSPECTED } : {}) })) }
+                : {}),
             }
           : {}),
       };
 
+      const [images, ...unitImages] = photos;
       const response = await salvageService.create(details, images, (progress) => {
         if (formEpoch.current === epoch) setUploadProgress(progress);
-      }, controller.signal);
+      }, controller.signal, unitImages);
       if (formEpoch.current !== epoch) return;
       uploadAbortRef.current = null;
       acceptedReportIdRef.current = response.reportId;
@@ -403,9 +630,35 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   const finishAcceptedReport = () => {
     stopPollingRef.current?.();
     const reportId = acceptedReportIdRef.current;
+    dropDraft();
     resetForm();
     onClose();
     onSuccess?.(reportId);
+  };
+
+  /** The report is on the server, or the person discarded it: nothing stays saved on this phone. */
+  const dropDraft = () => {
+    closedDraftRef.current = draftId;
+    if (canSaveSalvageDrafts()) void removeSalvageDraft(draftId).catch((error) => console.warn('[Salvage] The saved form could not be removed:', error));
+  };
+
+  const saveForLater = async () => {
+    if (submissionRef.current || pickingRef.current || saving) return;
+    setSaving(true);
+    try {
+      await saveDraft();
+    } catch (error: any) {
+      setSaving(false);
+      Alert.alert('Not saved', `${error?.message || 'This form could not be saved.'} Keep this form open, free some storage on the phone if it is full, and try again.`);
+      return;
+    }
+    setSaving(false);
+    closedDraftRef.current = draftId; // The saved copy stands as it is.
+    resetForm();
+    onClose();
+    Alert.alert('Saved on this phone', auctioneer
+      ? 'Open this Appraisal again from Incoming, or from Drafts, to add photos and upload it.'
+      : 'Open it again from Drafts to add photos and upload it.');
   };
 
   const continueInBackground = () => {
@@ -414,24 +667,36 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   };
 
   /** True once the person has typed or added something of their own (not the profile's or the contract's details). */
-  const hasOwnInput = () => images.length > 0 ||
+  function hasOwnInput() { return Boolean(opened && restoredRef.current) || photoTotal > 0 || stolen.some(Boolean) ||
+    fileNumber.trim() !== (prefill?.fileNumber || '').trim() ||
     [claimNumber, policyNumber, adjusterName, insuredName, appraiserComments].some((value) => value.trim()) ||
-    Object.entries(assessmentInputs).some(([key, value]) => key !== 'currency' && key !== 'effectiveDate' && value !== null && value !== undefined && String(value).trim() !== '');
+    Object.entries(assessmentInputs).some(([key, value]) => key !== 'currency' && key !== 'effectiveDate' && value !== null && value !== undefined && String(value).trim() !== ''); }
 
   const requestClose = () => {
-    if (submissionRef.current) return;
-    // Closing loses everything typed and every photo: ask first, as the website does (2026-12-19).
+    if (submissionRef.current || pickingRef.current || saving) return;
     if (!hasOwnInput()) {
+      // Opening the camera saves the form first: an empty one is not left in Drafts.
+      dropDraft();
+      resetForm();
       onClose();
       return;
     }
-    Alert.alert('Discard this report?', 'What you entered and the photos you added will be lost.', [
+    // Ask first (2026-12-19); since 2026-12-23 the form can also be kept for later.
+    Alert.alert('Save this report for later?', 'It stays on this phone with its photos. Discard removes what you entered; photos in your gallery are not deleted.', [
       { text: 'Keep editing', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: () => onClose() },
+      { text: 'Discard', style: 'destructive', onPress: () => { dropDraft(); resetForm(); onClose(); } },
+      { text: 'Save for later', onPress: () => { void saveForLater(); } },
     ]);
   };
 
   const resetForm = () => {
+    // The dashboard keeps this form mounted: the next one starts blank, under its own saved copy.
+    restoredRef.current = false;
+    setDraftId(newSalvageDraftId());
+    setReportDate(isoDate(new Date()));
+    setDateReceived(isoDate(new Date()));
+    setNextReportDue(isoDate(new Date()));
+    setLanguage('en');
     setFileNumber('');
     setClaimNumber('');
     setPolicyNumber('');
@@ -439,7 +704,8 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     setInsuredName('');
     setAppraiserComments('');
     setAssessmentInputs(initialAssessment());
-    setImages([]);
+    setPhotos((prev) => prev.map(() => []));
+    setStolen((prev) => prev.map(() => false));
     setProgressPhase('idle');
     setUploadProgress(0);
     submissionRef.current = false;
@@ -503,6 +769,25 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
             contentContainerStyle={styles.formContent}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}>
+            {opened && restoredRef.current ? (
+              <View style={styles.infoNote} testID="salvage-restored-note">
+                <Feather name="save" size={16} color="#1E40AF" style={styles.infoNoteIcon} />
+                <View style={styles.infoNoteBody}>
+                  <Text style={[styles.infoNoteText, styles.infoNoteTitle]}>Your saved form · {new Date(opened.savedAt).toLocaleString()}</Text>
+                  <Text style={styles.infoNoteText}>Everything is as you left it, with {openedPhotos} {openedPhotos === 1 ? 'photo' : 'photos'}.</Text>
+                  {opened.missingPhotos ? (
+                    <Text style={[styles.infoNoteText, styles.infoNoteGap]}>
+                      {opened.missingPhotos} saved {opened.missingPhotos === 1 ? 'photo is' : 'photos are'} no longer on this phone. Add {opened.missingPhotos === 1 ? 'it' : 'them'} again.
+                    </Text>
+                  ) : null}
+                  {unitsChanged ? (
+                    <Text style={[styles.infoNoteText, styles.infoNoteGap]}>
+                      The contract&apos;s items changed since you saved. Check that each unit has its own photos.
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
             {prefill ? (
               <View style={styles.infoNote} testID="salvage-appraisal-note">
                 <Feather name="briefcase" size={16} color="#1E40AF" style={styles.infoNoteIcon} />
@@ -518,7 +803,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                   ))}
                   {prefill.units.length ? (
                     <Text style={[styles.infoNoteText, styles.infoNoteGap]}>
-                      All the photos you add here go with Unit 1; the other units are listed without photos. To give each unit its own photos, open this Appraisal on the website instead.
+                      Each unit has its own place for photos below. A unit without photos is listed in the report without comparable sales.
                     </Text>
                   ) : null}
                   {prefill.currency === 'USD' ? (
@@ -830,53 +1115,29 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
               <SectionTitle icon="camera" title="Photos" />
               <Text style={styles.sectionHint}>Include the VIN / serial plate, engine label and odometer, plus every side of the damage. Add photos in groups if needed, up to 25 MiB each.</Text>
 
-              <TouchableOpacity
-                style={[
-                  styles.addImageButton,
-                  errors.images && styles.addImageButtonError,
-                  images.length >= SALVAGE_IMAGE_LIMIT && styles.addImageButtonFull,
-                ]}
-                accessibilityRole="button"
-                disabled={submitting || picking || images.length >= SALVAGE_IMAGE_LIMIT}
-                onPress={pickImages}>
-                <Feather name="image" size={24} color="#DC2626" />
-                <Text style={styles.addImageText}>Add Images ({images.length}/{SALVAGE_IMAGE_LIMIT})</Text>
-              </TouchableOpacity>
-              {errors.images && <Text style={styles.errorText}>{errors.images}</Text>}
-
-              {images.length > 0 && (
-                <FlatList
-                  horizontal
-                  data={images}
-                  keyExtractor={(item, index) => `${index}-${item.uri}`}
-                  initialNumToRender={6}
-                  maxToRenderPerBatch={6}
-                  windowSize={3}
-                  getItemLayout={(_, index) => ({ index, length: 88, offset: 88 * index })}
-                  style={styles.imagePreviewScroll}
-                  renderItem={({ item, index }) => (
-                    <View style={styles.imagePreviewContainer}>
-                      <Image source={{ uri: item.uri }} resizeMethod="resize" style={styles.imagePreview} />
-                      <TouchableOpacity
-                        style={styles.removeImageButton}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove photo ${index + 1}`}
-                        hitSlop={8}
-                        disabled={picking || submitting}
-                        onPress={() => removeImage(index)}>
-                        <Feather name="x" size={14} color="#fff" />
-                      </TouchableOpacity>
-                    </View>
-                  )}
-                />
-              )}
+              {photos.map((list, index) => {
+                const unit = unitCount > 1 ? `Unit ${index + 1}` : undefined;
+                const name = unit ? prefill?.itemLines[index] : undefined;
+                return (
+                  <View key={index} testID={`salvage-unit-photos-${index + 1}`} style={unit ? styles.unitPhotos : undefined}>
+                    {unit ? <Text style={styles.unitTitle}>{unit}{name ? ` · ${name}` : ''}</Text> : null}
+                    <InspectionChoice unit={unit} stolen={stolen[index]} disabled={submitting}
+                      onChange={(value) => setStolen((prev) => prev.map((current, i) => (i === index ? value : current)))} />
+                    <UnitPhotos unit={unit} photos={list} error={index === 0 ? errors.images : undefined}
+                      buttonText={unit ? `Add ${unit} photos (${list.length})` : `Add Images (${list.length}/${SALVAGE_IMAGE_LIMIT})`}
+                      full={photoTotal >= SALVAGE_IMAGE_LIMIT} disabled={submitting || picking || saving}
+                      onTake={() => { void openCamera(index); }} onAdd={() => pickImages(index)} onRemove={(photo) => removeImage(index, photo)} />
+                  </View>
+                );
+              })}
+              {unitCount > 1 ? <Text style={styles.photoTotal}>{photoTotal}/{SALVAGE_IMAGE_LIMIT} photos across all units</Text> : null}
             </View>
 
             {/* Submit Button */}
             <TouchableOpacity
               style={[styles.submitButton, submitting && styles.submitButtonDisabled]}
               onPress={handleSubmit}
-              disabled={submitting || picking}>
+              disabled={submitting || picking || saving}>
               {submitting || picking ? (
                 <ActivityIndicator size="small" color="#fff" />
               ) : (
@@ -886,8 +1147,34 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 </>
               )}
             </TouchableOpacity>
+
+            {/* Owner 2026-12-23: the details can be kept before there are any photos. */}
+            <TouchableOpacity
+              style={[styles.saveButton, (submitting || picking || saving) && styles.submitButtonDisabled]}
+              accessibilityRole="button"
+              onPress={() => { void saveForLater(); }}
+              disabled={submitting || picking || saving}>
+              {saving ? <ActivityIndicator size="small" color="#DC2626" /> : <Feather name="save" size={18} color="#DC2626" />}
+              <Text style={styles.saveButtonText}>Save for later</Text>
+            </TouchableOpacity>
+            <Text style={styles.saveHint}>Keeps this form on your phone. You can add photos and upload it another time.</Text>
           </ScrollView>
         </KeyboardAvoidingView>
+
+        <CameraCapture
+          captureContext={ownerRef.current ? { ownerId: ownerRef.current, draftId, sessionId: draftId } : undefined}
+          manualSubmissionRequired
+          visible={cameraOpen}
+          lockedStructure
+          allowVideo={false}
+          sourceLabels={cameraLots.map((_, index) => (unitCount > 1 ? `Unit ${index + 1}` : 'Salvage'))}
+          onClose={() => { void closeCamera(); }}
+          lots={cameraLots}
+          setLots={setCameraLots}
+          activeLotIdx={cameraUnit}
+          setActiveLotIdx={setCameraUnit}
+          onAutoSave={keepCameraPhotos}
+        />
       </SafeAreaView>
     </Modal>
   );
@@ -1118,6 +1405,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#FEF2F2',
     gap: 8,
   },
+  takePhotoButton: {
+    borderStyle: 'solid',
+    marginBottom: 10,
+  },
   addImageButtonError: {
     borderColor: '#EF4444',
   },
@@ -1128,6 +1419,31 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: '#DC2626',
+  },
+  choiceText: {
+    textAlign: 'center',
+  },
+  choiceHint: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#6B7280',
+    marginTop: 6,
+  },
+  unitPhotos: {
+    marginBottom: 14,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E5E7EB',
+  },
+  unitTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#1F2937',
+    marginBottom: 10,
+  },
+  photoTotal: {
+    fontSize: 13,
+    color: '#6B7280',
   },
   imagePreviewScroll: {
     marginTop: 12,
@@ -1169,6 +1485,30 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
     color: '#fff',
+  },
+  saveButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#DC2626',
+    backgroundColor: '#fff',
+    gap: 8,
+    marginTop: 12,
+  },
+  saveButtonText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#DC2626',
+  },
+  saveHint: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#6B7280',
+    textAlign: 'center',
+    marginTop: 8,
   },
   progressOverlay: {
     ...StyleSheet.absoluteFillObject,

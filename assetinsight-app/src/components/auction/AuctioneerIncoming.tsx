@@ -32,6 +32,7 @@ import auctioneerService, {
 import AssetFormSheet from '../forms/AssetFormSheet';
 import LotListingFormSheet from '../forms/LotListingFormSheet';
 import SalvageFormSheet from '../forms/SalvageFormSheet';
+import { openAppraisalSalvageDraft, type OpenedSalvageDraft } from '../../services/salvageDraftStore';
 import AuctioneerReopenAction from './AuctioneerReopenAction';
 import {
   alsoWithText,
@@ -148,6 +149,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   const [opening, setOpening] = useState<string | null>(null);
   const [setup, setSetup] = useState<AuctioneerWorkItemSetup | null>(null);
   const [salvageSetup, setSalvageSetup] = useState<AuctioneerSalvageSetup | null>(null);
+  const [salvageDraft, setSalvageDraft] = useState<OpenedSalvageDraft | null>(null);
   const [draftId, setDraftId] = useState<string>();
   const readRevision = useRef(0);
   const mounted = useRef(true);
@@ -295,7 +297,15 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
             throw new Error(
               'This work is no longer available for a new capture. Refresh Incoming to check its report.'
             );
-          } else setSalvageSetup(salvage);
+          } else {
+            // The form this phone saved for the same Appraisal, never an empty one over it (2026-12-23).
+            const saved = await openAppraisalSalvageDraft(salvage.workItemId).catch(() => {
+              throw new Error('The form saved on this phone could not be read. Close the app, open it again and retry.');
+            });
+            if (!isCurrent()) return;
+            setSalvageDraft(saved);
+            setSalvageSetup(salvage);
+          }
           return;
         }
         const next = ownsWork && item.workItemId
@@ -564,6 +574,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
   }, [load]);
   const closeSalvage = useCallback(() => {
     setSalvageSetup(null);
+    setSalvageDraft(null);
     void load(true, false);
   }, [load]);
   const closeArrival = useCallback(() => {
@@ -1163,6 +1174,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
         <SalvageFormSheet
           visible
           auctioneer={salvageSetup}
+          savedDraft={salvageDraft}
           onClose={closeSalvage}
           onSuccess={(reportId) => {
             closeSalvage();
