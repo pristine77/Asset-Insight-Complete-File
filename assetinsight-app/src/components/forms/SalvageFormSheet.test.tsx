@@ -422,9 +422,10 @@ describe('camera and saving for later', () => {
     await fireEvent.press(screen.getByText('Add Unit 2 photos (0)'));
 
     await fireEvent.press(screen.getByText('Take Unit 2 photos'));
-    // One fixed place per unit, no video, and it starts empty at the unit that was tapped.
-    expect(mockCamera).toMatchObject({ lockedStructure: true, allowVideo: false, sourceLabels: ['Unit 1', 'Unit 2'], activeLotIdx: 1 });
-    expect(mockCamera.lots.map((lot: any) => [lot.id, lot.files.length])).toEqual([['unit-1', 0], ['unit-2', 0]]);
+    // One place per unit a report can hold, no video, and it starts empty at the unit that was tapped.
+    expect(mockCamera).toMatchObject({ lockedStructure: true, allowVideo: false, activeLotIdx: 1 });
+    expect(mockCamera.lots.map((lot: any) => [lot.id, lot.files.length])).toEqual(Array.from({ length: 10 }, (_, index) => [`unit-${index + 1}`, 0]));
+    expect(mockCamera.sourceLabels).toEqual(Array.from({ length: 10 }, (_, index) => `Unit ${index + 1}`));
     expect(mockCamera.captureContext).toMatchObject({ ownerId: 'owner-1', draftId: lastSave().id });
     await takePhotos([shot('1')], [shot('2'), shot('3')]);
     expect(screen.getByText('Add Unit 1 photos (1)')).toBeTruthy();
@@ -544,6 +545,95 @@ describe('camera and saving for later', () => {
     // Unit 2's photo is kept, not dropped with the unit.
     expect(screen.getByText('Add Images (2/500)')).toBeTruthy();
     expect(screen.getByText(/items changed since you saved/)).toBeTruthy();
+  });
+
+  /*
+    Owner 2026-12-23: "Add another Salvage unit which should be triggered by the
+    Next button just like lotting", "and previous", "if i need to go back to
+    previous lot to add more images".
+  */
+  it('adds a unit for each one photographed after Next, and more photos to one gone back to', async () => {
+    mockOwner = 'owner-1';
+    jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'added' });
+    await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+    await fillForm();
+    expect(screen.getByText(/Tap Next in the camera/)).toBeTruthy();
+    const { sourceLabels } = mockCamera;
+    await fireEvent.press(screen.getByText('Take photos'));
+    await takePhotos([shot('1')], [shot('2'), shot('3')]);
+    // Names that change under an open camera would make it drop its result.
+    expect(mockCamera.sourceLabels).toBe(sourceLabels);
+    expect(screen.getByText('Unit 2')).toBeTruthy();
+    expect(screen.getByText('Add Unit 1 photos (2)')).toBeTruthy();
+    expect(screen.getByText('Add Unit 2 photos (2)')).toBeTruthy();
+    expect(lastSave()).toMatchObject({ photos: [[{ uri: 'file:///test.jpg' }, shot('1')], [shot('2'), shot('3')]], stolen: [false, false] });
+
+    // Back to Unit 1 for one more photo, then on to a third unit.
+    await fireEvent.press(screen.getByText('Take Unit 1 photos'));
+    await takePhotos([shot('4')], [], [shot('5')]);
+    await fireEvent.press(screen.getByLabelText('Unit 3: Not inspected (stolen)'));
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+    const [details, images, , , unitImages] = jest.mocked(salvageService.create).mock.calls[0];
+    expect(details.additional_units).toEqual([{}, { inspection_status: 'not_inspected_stolen' }]);
+    expect(details).not.toHaveProperty('inspection_status');
+    expect(images.map((image) => image.uri)).toEqual(['file:///test.jpg', shot('1').uri, shot('4').uri]);
+    expect(unitImages).toEqual([[shot('2'), shot('3')], [shot('5')]]);
+    // The dashboard keeps the form mounted: the next report starts with one unit.
+    expect(screen.getByText('Add Images (0/500)')).toBeTruthy();
+  });
+
+  it('keeps the number the camera showed, and leaves an added unit without photos out of the report', async () => {
+    jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'skipped' });
+    await render(<SalvageFormSheet visible onClose={jest.fn()} />);
+    await fillForm();
+    await fireEvent.press(screen.getByText('Take photos'));
+    await takePhotos([], [], [shot('3')]);
+    expect(screen.getByText('Add Unit 2 photos (0)')).toBeTruthy();
+    expect(screen.getByText('Add Unit 3 photos (1)')).toBeTruthy();
+    expect(screen.getAllByText('No photos yet, so this unit is left out of the report.')).toHaveLength(1);
+    await fireEvent.press(screen.getByLabelText('Unit 3: Not inspected (stolen)'));
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+    const [details, , , , unitImages] = jest.mocked(salvageService.create).mock.calls[0];
+    expect(details.additional_units).toEqual([{ inspection_status: 'not_inspected_stolen' }]);
+    expect(unitImages).toEqual([[shot('3')]]);
+  });
+
+  it("adds units after a contract's own, which stay in the report without photos", async () => {
+    mockOwner = 'owner-1';
+    jest.mocked(salvageService.create).mockResolvedValue({ message: 'Accepted', reportId: 'contract-and-added' });
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={auctioneer} savedDraft={savedDraft({ auctioneer, photos: [[shot('1')], []], stolen: [false, false] })} />);
+    await fireEvent.press(screen.getByText('Take Unit 1 photos'));
+    await takePhotos([], [], [shot('3')]);
+    expect(screen.queryByText(/left out of the report/)).toBeNull();
+    await fireEvent.press(screen.getByText('Upload & prepare preview'));
+    const [details, , , , unitImages] = jest.mocked(salvageService.create).mock.calls[0];
+    expect(details.additional_units).toEqual([expect.objectContaining({ item_model: 'RTV-X1140' }), {}]);
+    expect(unitImages).toEqual([[], [shot('3')]]);
+  });
+
+  it('opens a saved form with its added units, also when the contract lists fewer or more now', async () => {
+    mockOwner = 'owner-1';
+    const three = [[shot('1')], [shot('2')], [shot('3')]];
+    const counts = () => screen.getAllByText(/^Add Unit \d+ photos/).map((node) => node.props.children);
+    const first = await render(<SalvageFormSheet visible onClose={jest.fn()} savedDraft={savedDraft({ photos: three, stolen: [false, false, true] })} />);
+    expect(counts()).toEqual(['Add Unit 1 photos (1)', 'Add Unit 2 photos (1)', 'Add Unit 3 photos (1)']);
+    expect(screen.getByLabelText('Unit 3: Not inspected (stolen)').props.accessibilityState.checked).toBe(true);
+    await first.unmount();
+
+    // Two contract units and one added; the contract lists one now. The added unit stays its own.
+    const items = auctioneer.salvageAppraisal.items;
+    const withItems = (list: typeof items) => ({ ...auctioneer, salvageAppraisal: { ...auctioneer.salvageAppraisal, items: list } });
+    const second = await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={withItems(items.slice(0, 1))} savedDraft={savedDraft({ auctioneer, photos: three, stolen: [false, false, true] })} />);
+    expect(counts()).toEqual(['Add Unit 1 photos (2)', 'Add Unit 2 photos (1)']);
+    expect(screen.getByLabelText('Unit 2: Not inspected (stolen)').props.accessibilityState.checked).toBe(true);
+    await second.unmount();
+
+    // Ten contract units leave no room: the added unit's photo goes to the last one instead of being lost.
+    const ten = Array.from({ length: 10 }, (_, index) => ({ ...items[0], id: `t${index}`, itemNumber: index + 1 }));
+    await render(<SalvageFormSheet visible onClose={jest.fn()} auctioneer={withItems(ten)} savedDraft={savedDraft({ auctioneer, photos: three, stolen: [false, false, false] })} />);
+    expect(counts()).toHaveLength(10);
+    expect(counts()[9]).toBe('Add Unit 10 photos (1)');
+    expect(screen.queryByText(/Tap Next in the camera/)).toBeNull();
   });
 
   it('saves by itself a moment after a change, and removes the copy when the form is discarded', async () => {

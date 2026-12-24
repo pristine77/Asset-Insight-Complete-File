@@ -33,7 +33,7 @@ import {
   type OpenedSalvageDraft, type SalvageDraftForm,
 } from '../../services/salvageDraftStore';
 import OfflineCaptureStore from '../../services/offlineCaptureStore';
-import { auctioneerSalvagePrefill } from './auctioneerSalvagePrefill';
+import { auctioneerSalvagePrefill, SALVAGE_MAX_ADDITIONAL_UNITS } from './auctioneerSalvagePrefill';
 import CameraCapture, { type MixedLot } from './CameraCapture';
 
 interface SalvageFormSheetProps {
@@ -203,9 +203,35 @@ const initialAssessment = (): Partial<SalvageAssessmentInputs> => ({ province: n
   effectiveDate: isoDate(new Date()), lossType: null, documentedBrand: null, brandProvince: null,
   condition: null, damageDescription: null, currency: 'CAD' });
 
-/** The camera's places, one per unit and always the same ones; it hands back only what this session took. */
-const cameraUnits = (count: number): MixedLot[] => Array.from({ length: count }, (_, index) => (
+/** A report's units: unit 1 and those after it. */
+const MAX_UNITS = SALVAGE_MAX_ADDITIONAL_UNITS + 1;
+/**
+ * The camera's places, one per unit a report can hold and always the same ones,
+ * so its Next button starts another unit as it starts another lot in Lot
+ * Listing (owner 2026-12-23). It hands back only what this session took.
+ */
+const cameraUnits = (): MixedLot[] => Array.from({ length: MAX_UNITS }, (_, index) => (
   { id: `unit-${index + 1}`, mode: 'single_lot', files: [], extraFiles: [], coverIndex: 0 }));
+const CAMERA_LABELS = Array.from({ length: MAX_UNITS }, (_, index) => `Unit ${index + 1}`);
+
+/** The units a contract lists; a form without one starts with unit 1 only. */
+const contractUnitCount = (setup?: AuctioneerSalvageSetup) => 1 + (auctioneerSalvagePrefill(setup)?.units.length || 0);
+
+/**
+ * A form's units: the contract's, then those added with Next in the camera.
+ * Photos of a unit the contract no longer lists stay with its last unit, and
+ * those past the limit with the last one, never dropped; the note says to check them.
+ */
+function openedUnits(opened: OpenedSalvageDraft | null, contractUnits: number): { photos: SalvagePhoto[]; stolen: boolean }[] {
+  const saved = (opened?.photos || []).map((photos, index) => ({ photos, stolen: opened?.stolen[index] === true }));
+  const listed = opened ? contractUnitCount(opened.auctioneer) : 0;
+  const into = (units: typeof saved, count: number) => Array.from({ length: count }, (_, index) => ({
+    photos: (index === count - 1 ? units.slice(index) : units.slice(index, index + 1)).flatMap((unit) => unit.photos),
+    stolen: units[index]?.stolen === true,
+  }));
+  const units = [...into(saved.slice(0, listed), contractUnits), ...saved.slice(listed)];
+  return into(units, Math.min(units.length, MAX_UNITS));
+}
 
 const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, onSuccess, auctioneer, savedDraft }) => {
   const { user } = useAuth();
@@ -237,13 +263,16 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   const [language, setLanguage] = useState<'en' | 'fr' | 'es'>(saved?.language || 'en');
   const [assessmentInputs, setAssessmentInputs] = useState<Partial<SalvageAssessmentInputs>>(() => ({ ...initialAssessment(), ...saved?.assessmentInputs }));
 
-  // One entry per unit, unit 1 first: an Appraisal's units each have their own
-  // photos and inspection choice (owner 2026-12-23), as on the website.
-  const unitCount = 1 + (prefill?.units.length || 0);
-  // Photos of a unit the contract no longer lists stay with the last unit, never dropped; the note says to check them.
-  const [photos, setPhotos] = useState<SalvagePhoto[][]>(() => Array.from({ length: unitCount }, (_, index) =>
-    (index === unitCount - 1 ? opened?.photos.slice(index).flat() : opened?.photos[index]) || []));
-  const [stolen, setStolen] = useState<boolean[]>(() => Array.from({ length: unitCount }, (_, index) => opened?.stolen[index] === true));
+  // One entry per unit, unit 1 first: each has its own photos and inspection
+  // choice (owner 2026-12-23), as on the website. The contract's units come
+  // first; Next in the camera adds more after them.
+  const contractUnits = 1 + (prefill?.units.length || 0);
+  const [startUnits] = useState(() => openedUnits(opened, contractUnits));
+  const [photos, setPhotos] = useState<SalvagePhoto[][]>(() => startUnits.map((unit) => unit.photos));
+  const [stolen, setStolen] = useState<boolean[]>(() => startUnits.map((unit) => unit.stolen));
+  const unitCount = photos.length;
+  /** An added unit is known only by its photos, so without any it is not part of the report. */
+  const leftOut = (index: number) => index >= contractUnits && !photos[index].length;
   const photosRef = useRef(photos);
   photosRef.current = photos;
   const unitsChanged = Boolean(opened?.auctioneer) &&
@@ -275,10 +304,10 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   if (!visible) ownerRef.current = null;
   else ownerRef.current ||= OfflineCaptureStore.getOwnerId();
 
-  // The app's own camera (owner 2026-12-23), one fixed place per unit.
+  // The app's own camera (owner 2026-12-23), one place per unit.
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraUnit, setCameraUnit] = useState(0);
-  const [cameraLots, setCameraLotsState] = useState<MixedLot[]>(() => cameraUnits(unitCount));
+  const [cameraLots, setCameraLotsState] = useState<MixedLot[]>(cameraUnits);
   const cameraLotsRef = useRef(cameraLots);
   /** Each unit's photos when the camera opened; the camera's own come after them. */
   const photosBeforeCamera = useRef<SalvagePhoto[][] | null>(null);
@@ -426,7 +455,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   const saveDraft = async (list = photosRef.current) => {
     if (closedDraftRef.current === draftId) return;
     if (!ownerRef.current || ownerRef.current !== OfflineCaptureStore.getOwnerId()) throw new Error('The signed-in account changed. Sign in again to save this form.');
-    await saveSalvageDraft({ id: draftId, form, photos: list, stolen, submissionId: submissionIdRef.current, ...(auctioneer ? { auctioneer } : {}) });
+    await saveSalvageDraft({ id: draftId, form, photos: list, stolen: list.map((_, index) => stolen[index] === true), submissionId: submissionIdRef.current, ...(auctioneer ? { auctioneer } : {}) });
   };
   const saveDraftRef = useRef(saveDraft);
   saveDraftRef.current = saveDraft;
@@ -454,11 +483,18 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     setCameraLotsState(cameraLotsRef.current);
   };
 
-  /** Put the camera's photos after the ones each unit had when it opened. Safe to repeat: a photo is never added twice. */
+  /**
+   * Put the camera's photos after the ones each unit had when it opened, up to
+   * the last unit photographed: a unit keeps the number the camera showed.
+   * Safe to repeat: a photo is never added twice.
+   */
   const addCameraPhotos = (lots: MixedLot[]): SalvagePhoto[][] => {
     const before = photosBeforeCamera.current || photosRef.current;
-    const next = before.map((list, index) => {
-      const lot = lots.find((item) => item.id === `unit-${index + 1}`);
+    const places = cameraUnits().map((place) => lots.find((item) => item.id === place.id));
+    const used = places.reduce((last, lot, index) => (lot && lot.files.length + lot.extraFiles.length ? index + 1 : last), 0);
+    const next = Array.from({ length: Math.max(before.length, used) }, (_, index) => {
+      const list = before[index] || [];
+      const lot = places[index];
       const have = new Set(list.map((photo) => photo.uri));
       const taken = lot ? [...lot.files, ...lot.extraFiles].filter((photo) => !have.has(photo.uri)) : [];
       return taken.length ? [...list, ...taken.map(({ uri, name, type }) => ({ uri, name, type }))] : list;
@@ -477,7 +513,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     // Saved first: if Android closes the app while the camera is open, this form offers its photos back.
     if (canSaveSalvageDrafts()) await saveDraft().catch(() => undefined);
     photosBeforeCamera.current = photosRef.current;
-    setCameraLots(cameraUnits(unitCount));
+    setCameraLots(cameraUnits());
     setCameraUnit(unit);
     setCameraOpen(true);
   };
@@ -485,7 +521,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
   /** Also called without the camera open, with photos from a session Android interrupted. */
   const keepCameraPhotos = async (lots?: MixedLot[]) => {
     const next = addCameraPhotos(lots || cameraLotsRef.current);
-    if (!photosBeforeCamera.current) setCameraLots(cameraUnits(unitCount));
+    if (!photosBeforeCamera.current) setCameraLots(cameraUnits());
     if (canSaveSalvageDrafts()) await saveDraft(next);
   };
 
@@ -493,13 +529,13 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     const before = photosBeforeCamera.current;
     const next = addCameraPhotos(cameraLotsRef.current);
     photosBeforeCamera.current = null;
-    setCameraLots(cameraUnits(unitCount));
+    setCameraLots(cameraUnits());
     setCameraOpen(false);
     try {
       // Android's camera photos already have a permanent place; an iPhone's get one here.
       const kept: SalvagePhoto[][] = [];
       for (const [index, list] of next.entries()) {
-        const had = before?.[index].length || 0;
+        const had = before?.[index]?.length || 0;
         kept.push([...list.slice(0, had), ...await keepSalvagePhotos(draftId, list.slice(had), { copy: true })]);
       }
       if (JSON.stringify(kept) !== JSON.stringify(next)) {
@@ -562,6 +598,8 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     if (formEpoch.current !== epoch) return;
 
     try {
+      const [images] = photos;
+      const extraUnits = photos.map((_, index) => index).slice(1).filter((index) => !leftOut(index));
       const details: SalvageDetails = {
         report_date: reportDate,
         file_number: fileNumber,
@@ -588,17 +626,17 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
           ? {
               auctioneer_work_item_id: auctioneer.workItemId,
               ...prefill.unit,
-              ...(prefill.units.length
-                ? { additional_units: prefill.units.map((unit, index) => ({ ...unit, ...(stolen[index + 1] ? { inspection_status: SALVAGE_NOT_INSPECTED } : {}) })) }
-                : {}),
             }
+          : {}),
+        // An added unit has no details yet: the software reads them from its photos, as for unit 1.
+        ...(extraUnits.length
+          ? { additional_units: extraUnits.map((index) => ({ ...prefill?.units[index - 1], ...(stolen[index] ? { inspection_status: SALVAGE_NOT_INSPECTED } : {}) })) }
           : {}),
       };
 
-      const [images, ...unitImages] = photos;
       const response = await salvageService.create(details, images, (progress) => {
         if (formEpoch.current === epoch) setUploadProgress(progress);
-      }, controller.signal, unitImages);
+      }, controller.signal, extraUnits.map((index) => photos[index]));
       if (formEpoch.current !== epoch) return;
       uploadAbortRef.current = null;
       acceptedReportIdRef.current = response.reportId;
@@ -704,8 +742,8 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
     setInsuredName('');
     setAppraiserComments('');
     setAssessmentInputs(initialAssessment());
-    setPhotos((prev) => prev.map(() => []));
-    setStolen((prev) => prev.map(() => false));
+    setPhotos(Array.from({ length: contractUnits }, () => []));
+    setStolen([]);
     setProgressPhase('idle');
     setUploadProgress(0);
     submissionRef.current = false;
@@ -1114,6 +1152,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
             <View style={styles.section}>
               <SectionTitle icon="camera" title="Photos" />
               <Text style={styles.sectionHint}>Include the VIN / serial plate, engine label and odometer, plus every side of the damage. Add photos in groups if needed, up to 25 MiB each.</Text>
+              {unitCount < MAX_UNITS ? <Text style={styles.sectionHint}>More than one unit? Tap Next in the camera to start the next one.</Text> : null}
 
               {photos.map((list, index) => {
                 const unit = unitCount > 1 ? `Unit ${index + 1}` : undefined;
@@ -1121,8 +1160,9 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
                 return (
                   <View key={index} testID={`salvage-unit-photos-${index + 1}`} style={unit ? styles.unitPhotos : undefined}>
                     {unit ? <Text style={styles.unitTitle}>{unit}{name ? ` · ${name}` : ''}</Text> : null}
-                    <InspectionChoice unit={unit} stolen={stolen[index]} disabled={submitting}
-                      onChange={(value) => setStolen((prev) => prev.map((current, i) => (i === index ? value : current)))} />
+                    {leftOut(index) ? <Text style={styles.sectionHint}>No photos yet, so this unit is left out of the report.</Text> : null}
+                    <InspectionChoice unit={unit} stolen={stolen[index] === true} disabled={submitting}
+                      onChange={(value) => setStolen((prev) => photos.map((_, i) => (i === index ? value : prev[i] === true)))} />
                     <UnitPhotos unit={unit} photos={list} error={index === 0 ? errors.images : undefined}
                       buttonText={unit ? `Add ${unit} photos (${list.length})` : `Add Images (${list.length}/${SALVAGE_IMAGE_LIMIT})`}
                       full={photoTotal >= SALVAGE_IMAGE_LIMIT} disabled={submitting || picking || saving}
@@ -1167,7 +1207,7 @@ const SalvageFormSheet: React.FC<SalvageFormSheetProps> = ({ visible, onClose, o
           visible={cameraOpen}
           lockedStructure
           allowVideo={false}
-          sourceLabels={cameraLots.map((_, index) => (unitCount > 1 ? `Unit ${index + 1}` : 'Salvage'))}
+          sourceLabels={CAMERA_LABELS}
           onClose={() => { void closeCamera(); }}
           lots={cameraLots}
           setLots={setCameraLots}

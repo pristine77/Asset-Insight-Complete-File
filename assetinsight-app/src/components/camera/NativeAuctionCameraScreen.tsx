@@ -396,7 +396,8 @@ const NativeAuctionCameraScreen: React.FC<CameraScreenProps> = (props) => {
       const count = recovered.reduce((total, lot) => total + lot.files.length + lot.extraFiles.length, 0);
       const videos = recovered.reduce((total, lot) => total + (lot.videoFile ? 1 : 0), 0);
       if (!count && !videos) return;
-      Alert.alert(videos ? 'Recover camera media?' : 'Recover camera photos?', `${count} photos${videos ? ` and ${videos} video${videos === 1 ? '' : 's'}` : ''} in ${recovered.length} lots were saved by an interrupted camera session. Recovering restores that media layout; your report details are kept.`, [
+      const used = recovered.filter((lot) => lot.files.length + lot.extraFiles.length > 0 || lot.videoFile).length;
+      Alert.alert(videos ? 'Recover camera media?' : 'Recover camera photos?', `${count} photos${videos ? ` and ${videos} video${videos === 1 ? '' : 's'}` : ''} in ${used} ${used === 1 ? 'lot' : 'lots'} were saved by an interrupted camera session. Recovering restores that media layout; your report details are kept.`, [
         { text: 'Not now', style: 'cancel' },
         { text: videos ? 'Recover media' : 'Recover photos', onPress: () => {
           void (async () => {
