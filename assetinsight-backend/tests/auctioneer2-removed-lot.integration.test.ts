@@ -292,6 +292,24 @@ describe.sequential("the office pushes a deleted lot again", () => {
     expect((await saved(workItemId))?.status).toBe("sent");
   });
 
+  it.each([["still in Incoming", false], ["removed from Incoming", true]])("comes back as a new lot when its report was deleted (%s)", async (_name, removedFirst) => {
+    const { userId, workItemId, reportId } = await sentToDeletedLot();
+    await LotListing.deleteOne({ _id: reportId });
+    if (removedFirst) await integration.removeDeletedLotFromIncoming(workItemId, userId);
+    upstream.listIncomingTasks.mockResolvedValue([push(userId, "lot-2")]);
+    const rows = await list(userId);
+    expect(rows.some((row) => "lotPushedAgain" in row)).toBe(false);
+    const fresh = rows.filter((row) => row.status === "available");
+    expect(fresh).toHaveLength(1);
+    // And it can be started from the beginning.
+    const claim = await integration.claimAuctioneerIncoming(fresh[0].cycleKey, userId, "lotListing");
+    expect(claim.workItemId).not.toBe(workItemId);
+    expect((await saved(claim.workItemId))?.snapshot.lots[0].lotId).toBe("lot-2");
+    // The old one can still be cleared.
+    if (!removedFirst) await integration.removeDeletedLotFromIncoming(workItemId, userId);
+    expect(await list(userId)).toEqual([expect.objectContaining({ workItemId: claim.workItemId, status: "claimed" })]);
+  });
+
   it("sends all the photos again when the old lot had some of them", async () => {
     const userId = await createUser();
     const { workItemId } = await finishedReport(userId);

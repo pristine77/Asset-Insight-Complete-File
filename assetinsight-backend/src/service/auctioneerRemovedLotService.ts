@@ -22,6 +22,8 @@
    the same item; otherwise the VIN or serial number says it is the same one.
 */
 import { Types } from "mongoose";
+import AssetReport from "../models/asset.model.js";
+import LotListing from "../models/lotListing.model.js";
 import AuctioneerWorkItem, {
   type IAuctioneerDeliveryLotCheckpoint,
   type IAuctioneerSourceLot,
@@ -104,6 +106,8 @@ type WaitingSend = {
   cycleKey: string;
   contractAccessRevision?: string | number;
   contract: { id: string };
+  linkedReportId?: Types.ObjectId;
+  linkedReportModel?: string;
   snapshot: { tasks?: Array<Record<string, unknown>>; lots: IAuctioneerSourceLot[] };
   delivery: {
     lots: IAuctioneerDeliveryLotCheckpoint[];
@@ -141,6 +145,11 @@ async function moveToNewLots(send: WaitingSend, userId: string, assigned: readon
     _id: { $ne: send._id },
     $or: [{ cycleKey: { $in: [...moves.values()].map((entry) => entry.cycleKey) } }, { "snapshot.lots.lotId": { $in: newLotIds } }],
   })) return;
+
+  // Its person deleted the report: the lot comes back as a new one to capture.
+  const report = { _id: send.linkedReportId };
+  if (!send.linkedReportId || !(send.linkedReportModel === "AssetReport"
+    ? await AssetReport.exists(report) : await LotListing.exists(report))) return;
 
   const at = new Date();
   const lots = send.delivery.lots.map((lot): IAuctioneerDeliveryLotCheckpoint => {
@@ -202,7 +211,7 @@ export async function moveReportsToLotsPushedAgain(userId: string, assignedLots:
       // Tied to one verified lot (auctioneerReportRecovery.ts).
       reportRecovery: { $exists: false },
     })
-      .select("updatedAt cycleKey contractAccessRevision contract.id snapshot.tasks snapshot.lots delivery.lots " +
+      .select("updatedAt cycleKey contractAccessRevision contract.id linkedReportId linkedReportModel snapshot.tasks snapshot.lots delivery.lots " +
         "delivery.manifest.previewData.lots.serial_number")
       .lean() as unknown as WaitingSend[];
     if (!waiting.length) return;
