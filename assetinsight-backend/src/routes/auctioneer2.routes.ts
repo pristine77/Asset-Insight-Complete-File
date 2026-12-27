@@ -17,6 +17,7 @@ import {
   markAuctioneerProposalItemsNotFoundController,
   mergeReceivedController,
   reconcileAuctioneerDeliveryController,
+  removeAuctioneerDeletedLotController,
   sendToOriginatorController,
   takeBackFromOriginatorController,
   retryAuctioneerSalvageReturnController,
@@ -74,6 +75,8 @@ router.get("/work-items/:id/setup", getAuctioneerSetup);
 router.post("/work-items/:id/continue", continueAuctioneerWork);
 router.post("/work-items/:id/continue-upload", continueQueuedAuctioneerWork);
 router.delete("/work-items/:id/claim", deleteAuctioneerClaim);
+// Take a report whose lot the office deleted out of Incoming (owner 2026-12-26).
+router.post("/work-items/:id/remove-from-incoming", removeAuctioneerDeletedLotController);
 // Change report type (owner, 2026-12-09): Asset report <-> Lot Listing until Send.
 router.post("/work-items/:id/report-type", changeAuctioneerReportTypeController);
 // A Proposal list's items the user could not find go back as not found (owner 2026-10-28).

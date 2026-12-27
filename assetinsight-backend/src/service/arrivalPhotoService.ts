@@ -12,6 +12,7 @@ import {
   type CompletedArrivalPhotoRequestRecord,
   type Auctioneer2Photo,
 } from "./auctioneer2Client.js";
+import { photoBatchSender } from "./auctioneerSmallerPhotos.js";
 import { processImageWithLogo } from "../utils/imageProcessing.js";
 import ArrivalPhotoTransfer from "../models/arrivalPhotoTransfer.model.js";
 
@@ -72,6 +73,7 @@ export async function sendArrivalPhotos(userId: string, requestId: string, files
   try {
     let start = receipt.nextIndex;
     let pending: Auctioneer2Photo | undefined;
+    const sendBatch = photoBatchSender((photos) => uploadArrivalPhotos(requestId, userId, photos));
     while (start < files.length) {
       const batch: Auctioneer2Photo[] = [];
       let batchBytes = 0;
@@ -91,7 +93,7 @@ export async function sendArrivalPhotos(userId: string, requestId: string, files
       }
       externalWritePending = true;
       externalWriteAttempted = true;
-      const result = await uploadArrivalPhotos(requestId, userId, batch);
+      const result = await sendBatch(batch);
       if (result.photoCount < receipt.stored + result.stored) throw new Auctioneer2ClientError("Auctioneer did not confirm the complete arrival photo count.", { statusCode: 502, upstreamStatus: 201, code: "auctioneer2_invalid_arrival_receipt", ambiguousWrite: true });
       const nextIndex = start + batch.length;
       // Do not admit another batch until its predecessor's receipt is durable.

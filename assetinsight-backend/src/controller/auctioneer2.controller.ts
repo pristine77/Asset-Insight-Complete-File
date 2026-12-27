@@ -21,6 +21,7 @@ import {
   queueAuctioneerDelivery,
   reconcileAuctioneerDelivery,
   releaseAuctioneerClaim,
+  removeDeletedLotFromIncoming,
   clearAuctioneer2IncomingCacheForUser,
 } from "../service/auctioneer2IntegrationService.js";
 import {
@@ -242,6 +243,16 @@ export async function mergeReceivedController(req: AuthRequest, res: Response) {
 export async function deleteAuctioneerClaim(req: AuthRequest, res: Response) {
   try {
     const data = await releaseAuctioneerClaim(req.params.id, requireUserId(req));
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendIntegrationError(res, error);
+  }
+}
+
+/** The user takes a report whose lot was deleted in Auctioneer out of their Incoming (owner 2026-12-26). */
+export async function removeAuctioneerDeletedLotController(req: AuthRequest, res: Response) {
+  try {
+    const data = await removeDeletedLotFromIncoming(String(req.params.id), requireUserId(req));
     return res.json({ success: true, data });
   } catch (error) {
     return sendIntegrationError(res, error);

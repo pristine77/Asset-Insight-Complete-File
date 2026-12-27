@@ -57,6 +57,10 @@ export interface AuctioneerDeliverySummary {
   partLeftOpen?: boolean;
   /** What went differently so the send could go through. Sent reports only. */
   notes?: string[];
+  /** owner 2026-12-26: the office deleted the lot in Auctioneer; `error` says so. Nothing to retry. */
+  lotRemoved?: true;
+  /** The office pushed that lot again: the failed send is ready to go to the new one. */
+  lotPushedAgain?: true;
 }
 
 /** Auctioneer's answer to Close my part. */
@@ -245,6 +249,8 @@ export function parseAuctioneerDelivery(value: unknown): AuctioneerDeliverySumma
   }
   // owner 2026-12-19: optional, and a malformed value is dropped.
   if (result.state === 'sent' && value.partLeftOpen === true) result.partLeftOpen = true;
+  if (result.state === 'failed' && record(value.lotRemoved)) result.lotRemoved = true;
+  if (result.state === 'failed' && value.lotPushedAgain === true) result.lotPushedAgain = true;
   if (result.state === 'sent' && Array.isArray(value.notes)) {
     const notes = value.notes
       .filter((note): note is string => typeof note === 'string' && Boolean(note.trim()) && note.length <= 600)

@@ -87,6 +87,17 @@ it('keeps notes and the open part only on a sent delivery', () => {
   expect(parseAuctioneerDelivery({ ...fixture({ state: 'sent', canSend: false }), notes: 'not a list' }).notes).toBeUndefined();
 });
 
+// owner 2026-12-26: a lot the office deleted in Auctioneer, or pushed again.
+it('keeps a deleted or pushed-again lot only on a failed delivery', () => {
+  const failed = fixture({ state: 'failed', canSend: false });
+  expect(parseAuctioneerDelivery({ ...failed, lotRemoved: { inIncoming: true } }).lotRemoved).toBe(true);
+  expect(parseAuctioneerDelivery({ ...failed, canSend: true, lotPushedAgain: true }).lotPushedAgain).toBe(true);
+  for (const value of [{ ...failed, lotRemoved: 'yes', lotPushedAgain: 1 }, { ...fixture({ state: 'sent', canSend: false }), lotRemoved: {}, lotPushedAgain: true }]) {
+    expect(parseAuctioneerDelivery(value)).not.toHaveProperty('lotRemoved');
+    expect(parseAuctioneerDelivery(value)).not.toHaveProperty('lotPushedAgain');
+  }
+});
+
 it('gets a fresh status through the encoded protected path and validates its immutable context', async () => {
   jest.mocked(api.get).mockResolvedValue(envelope(fixture({ state: 'sent', canSend: false })));
   await expect(service.getDelivery('work/1', fixture())).resolves.toMatchObject({ state: 'sent' });

@@ -28,6 +28,7 @@
 import { Types } from "mongoose";
 import AuctioneerWorkItem, { type IAuctioneerDeliveryLotCheckpoint } from "../models/auctioneerWorkItem.model.js";
 import { AUCTIONEER2_INCOMING_CONTRACT_STATUS, getLot, type Auctioneer2Record } from "./auctioneer2Client.js";
+import { isLotNotFound, onlyRemovedLotsLeft, removedLotsMessage } from "./auctioneerRemovedLotService.js";
 
 /** auctioneerSalvageAppraisalService.ts, which has its own return to Auctioneer; named here so sending does not load it. */
 const APPRAISAL_KIND = "salvageAppraisal";
@@ -67,10 +68,11 @@ type FailedSend = {
   kind?: string;
   snapshot?: { contract?: { status?: unknown } };
   delivery: {
+    status: string;
     completeContract?: boolean;
     contractCompletedAt?: Date;
     lots?: IAuctioneerDeliveryLotCheckpoint[];
-    manifest?: { previewData?: { lots?: Array<{ auctioneer_source_parent_key?: unknown }> } };
+    manifest?: { previewData?: { lots?: Array<{ auctioneer_source_parent_key?: unknown; lot_number?: unknown }> } };
   };
 };
 
@@ -88,21 +90,39 @@ function auctioneerLotId(send: FailedSend, index: number): string {
     ? clean(checkpoint?.sourceLotId) : "";
 }
 
-/** Finishes this send if every lot still to go is online or sold. One that is not ends the check. */
+/**
+ * Finishes this send if every lot still to go is online or sold. If the rest
+ * were deleted it stays failed and says so (A LOT DELETED IN AUCTIONEER,
+ * auctioneerRemovedLotService.ts). A lot that is neither ends the check.
+ */
 async function finishIfOnline(send: FailedSend, userId: string): Promise<void> {
   const lots = send.delivery.lots || [];
   const finished: Array<[index: number, status: string]> = [];
+  const removed = new Set<number>();
   for (const [index, lot] of lots.entries()) {
     if (lot.status === "sent") continue;
-    const status = onlineOrSoldStatus(await getLot(auctioneerLotId(send, index)));
+    let remote: Auctioneer2Record;
+    try {
+      remote = await getLot(auctioneerLotId(send, index));
+    } catch (error) {
+      if (!isLotNotFound(error)) throw error;
+      removed.add(index);
+      continue;
+    }
+    const status = onlineOrSoldStatus(remote);
     if (!status) return;
     finished.push([index, status]);
   }
   const at = new Date();
-  const set: Record<string, unknown> = { status: "sent", "delivery.status": "sent", "delivery.completedAt": at };
-  const unset: Record<string, 1> = {
+  const set: Record<string, unknown> = removed.size
+    ? { "delivery.lastError": removedLotsMessage(lots.map((_lot, index) => ({
+      lotNumber: send.delivery.manifest?.previewData?.lots?.[index]?.lot_number, removed: removed.has(index),
+    }))) }
+    : { status: "sent", "delivery.status": "sent", "delivery.completedAt": at };
+  const unset: Record<string, 1> = removed.size ? {} : {
     activeContractKey: 1, "delivery.failedAt": 1, "delivery.lastError": 1, "delivery.retryAt": 1,
   };
+  for (const index of removed) set[`delivery.lots.${index}.removedInAuctioneer`] = at;
   for (const [index, status] of finished) {
     const lot = `delivery.lots.${index}`;
     set[`${lot}.status`] = "sent";
@@ -111,17 +131,19 @@ async function finishIfOnline(send: FailedSend, userId: string): Promise<void> {
     unset[`${lot}.lastError`] = 1;
   }
   // Nothing is written to Auctioneer here, so a close the send was to make is left to the user.
-  if (send.delivery.completeContract && !send.delivery.contractCompletedAt) {
+  if (!removed.size && send.delivery.completeContract && !send.delivery.contractCompletedAt) {
     set["delivery.closeLeftOpen"] = { reason: "This lot was finished in Auctioneer, not by this send.", at };
   }
   // Only the send exactly as it was read: a Retry pressed meanwhile wins.
   const saved = await AuctioneerWorkItem.updateOne(
     { _id: send._id, claimedBy: userId, status: "report_created", "delivery.status": "failed", updatedAt: send.updatedAt },
-    { $set: set, $unset: unset }
+    { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) }
   );
   if (saved.modifiedCount) {
-    console.info("[Auctioneer2] failed send finished: its lots are already online", {
-      workItemId: String(send._id), statuses: finished.map(([, status]) => status),
+    console.info(removed.size
+      ? "[Auctioneer2] failed send: its lots were deleted in Auctioneer"
+      : "[Auctioneer2] failed send finished: its lots are already online", {
+      workItemId: String(send._id), statuses: finished.map(([, status]) => status), removedLots: removed.size,
     });
   }
 }
@@ -139,10 +161,12 @@ async function settle(userId: string, assignedLotIds: ReadonlySet<string>, force
     proposalList: { $exists: false },
     reportRecovery: { $exists: false },
   })
-    .select("updatedAt kind snapshot.contract.status delivery.completeContract delivery.contractCompletedAt delivery.lots " +
-      "delivery.manifest.previewData.lots.auctioneer_source_parent_key")
+    .select("updatedAt kind snapshot.contract.status delivery.status delivery.completeContract delivery.contractCompletedAt delivery.lots " +
+      "delivery.manifest.previewData.lots.auctioneer_source_parent_key delivery.manifest.previewData.lots.lot_number")
     .lean() as unknown as FailedSend[];
   const due = failed
+    // A deleted lot never comes back; the office pushes a new one.
+    .filter((send) => !onlyRemovedLotsLeft(send))
     .filter((send) => statusKey(send.snapshot?.contract?.status) !== statusKey(AUCTIONEER2_INCOMING_CONTRACT_STATUS))
     .filter((send) => {
       const left = (send.delivery.lots || [])
@@ -158,7 +182,7 @@ async function settle(userId: string, assignedLotIds: ReadonlySet<string>, force
     try {
       await finishIfOnline(send, userId);
     } catch (error) {
-      console.warn("[Auctioneer2] could not check whether a failed send's lot is online; it stays in Incoming", {
+      console.warn("[Auctioneer2] could not check where a failed send's lot is; it stays in Incoming", {
         workItemId: String(send._id), message: error instanceof Error ? error.message : "unexpected",
       });
     }

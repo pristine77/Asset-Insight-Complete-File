@@ -150,6 +150,13 @@ export interface IAuctioneerDeliveryLotCheckpoint {
    * there was changed (owner 2026-12-22, auctioneerOnlineLotService.ts).
    */
   finishedInAuctioneer?: { status: string; at: Date };
+  /**
+   * The office deleted the lot in Auctioneer, so this part of the send has
+   * nowhere to go (owner 2026-12-26, auctioneerRemovedLotService.ts).
+   */
+  removedInAuctioneer?: Date;
+  /** The office pushed a deleted lot again, and the report was moved to the new one. */
+  pushedAgain?: { previousLotId: string; at: Date };
 }
 
 /**
@@ -534,6 +541,11 @@ const DeliveryLotCheckpointSchema = new Schema<IAuctioneerDeliveryLotCheckpoint>
     },
     finishedInAuctioneer: {
       type: new Schema({ status: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
+      default: undefined,
+    },
+    removedInAuctioneer: { type: Date },
+    pushedAgain: {
+      type: new Schema({ previousLotId: { type: String, required: true }, at: { type: Date, required: true } }, { _id: false }),
       default: undefined,
     },
   },

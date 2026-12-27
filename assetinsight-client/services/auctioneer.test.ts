@@ -820,6 +820,45 @@ describe("AuctioneerService notes on a send that went through", () => {
   });
 });
 
+// Owner 2026-12-26: the office deleted the lot in Auctioneer, or pushed it again.
+describe("AuctioneerService on a lot deleted in Auctioneer", () => {
+  beforeEach(() => {
+    vi.mocked(API.get).mockReset();
+    vi.mocked(API.post).mockReset();
+  });
+
+  it("reads it on Incoming rows and on failed deliveries only", async () => {
+    const message = "This lot was removed in Auctioneer. Ask the office to push it again.";
+    vi.mocked(API.get).mockResolvedValueOnce({ data: { success: true, data: [
+      { cycleKey: "a", status: "report_created", lotRemoved: { message } },
+      { cycleKey: "b", status: "report_created", lotPushedAgain: true },
+      { cycleKey: "c", status: "report_created", lotRemoved: {}, lotPushedAgain: "yes" },
+    ] } });
+    const [removed, again, plain] = await AuctioneerService.getIncoming();
+    expect(removed.lotRemoved).toEqual({ message });
+    expect(again.lotPushedAgain).toBe(true);
+    expect(plain).not.toHaveProperty("lotRemoved");
+    expect(plain).not.toHaveProperty("lotPushedAgain");
+
+    vi.mocked(API.get).mockResolvedValueOnce({ data: { success: true, data: [
+      { workItemId: "a", state: "failed", canSend: false, error: message, lotRemoved: { inIncoming: true } },
+      { workItemId: "b", state: "failed", canSend: true, lotPushedAgain: true },
+      { workItemId: "c", state: "sent", lotRemoved: { inIncoming: true }, lotPushedAgain: true },
+    ] } });
+    const [first, second, sent] = await AuctioneerService.getDeliveries();
+    expect(first).toMatchObject({ lotRemoved: true, canSend: false, error: message });
+    expect(second).toMatchObject({ lotPushedAgain: true, canSend: true });
+    expect(sent).not.toHaveProperty("lotRemoved");
+    expect(sent).not.toHaveProperty("lotPushedAgain");
+  });
+
+  it("asks the server to take one out of Incoming", async () => {
+    vi.mocked(API.post).mockResolvedValueOnce({ data: { success: true, data: {} } });
+    await AuctioneerService.removeFromIncoming("work/1");
+    expect(API.post).toHaveBeenCalledExactlyOnceWith("/auctioneer/work-items/work%2F1/remove-from-incoming");
+  });
+});
+
 describe("Change report type", () => {
   beforeEach(() => {
     vi.mocked(API.post).mockReset();

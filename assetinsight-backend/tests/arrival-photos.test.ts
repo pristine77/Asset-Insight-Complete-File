@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
+import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ upload: vi.fn(), watermark: vi.fn() }));
 vi.mock("../src/service/auctioneer2Client.js", async original => ({
@@ -29,6 +31,13 @@ describe("bounded arrival transfer and durable receipts",()=>{
     expect(mocks.upload.mock.calls.map(call=>call[2].length)).toEqual(Array(12).fill(5));
     expect(mocks.upload.mock.calls.flatMap(call=>call[2].map((p:any)=>p.order))).toEqual(Array.from({length:60},(_,i)=>i));
     expect(mocks.watermark).toHaveBeenCalledTimes(60);
+  });
+  it("resends arrival photos smaller when Auctioneer cannot read the large ones",async()=>{
+    const large=await sharp(randomBytes(1600*1250*3),{raw:{width:1600,height:1250,channels:3}}).png().toBuffer();
+    mocks.watermark.mockResolvedValue({buffer:large,format:"jpeg"});
+    mocks.upload.mockRejectedValueOnce(new Auctioneer2ClientError("Refused",{statusCode:400,upstreamStatus:400,code:"auctioneer2_upstream_error",upstreamReason:"Maximum call stack size exceeded"}));
+    expect(await sendArrivalPhotos("u","r",[photo("front.jpg")])).toEqual({sent:1,stored:1,skipped:0,photoCount:1});
+    expect(mocks.upload.mock.calls.map(call=>call[2][0].buffer.length<=2*1024*1024)).toEqual([false,true]);
   });
   it("does not watermark all originals before the first batch is sent",async()=>{
     mocks.upload.mockImplementation(async(_r,_u,photos)=>{expect(mocks.watermark.mock.calls.length).toBeLessThanOrEqual(5);return {stored:photos.length,skipped:0,photoCount:photos.length};});

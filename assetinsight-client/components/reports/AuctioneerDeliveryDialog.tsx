@@ -315,15 +315,16 @@ export default function AuctioneerDeliveryDialog({
           </p>
 
           {delivery?.error ? (
-            <Notice tone={needsReconciliation ? "warning" : "error"}>
+            <Notice tone={needsReconciliation ? "warning" : delivery.lotPushedAgain ? "info" : "error"}>
               {delivery.error}
             </Notice>
           ) : null}
           {error ? <Notice tone="error">{error}</Notice> : null}
           {retrying ? (
             <Notice>
-              Retry resumes the saved lot checkpoints using the original
-              destination and contract-completion settings.
+              {delivery.lotPushedAgain
+                ? "It goes to the new lot with the choices you made before."
+                : "Retry resumes the saved lot checkpoints using the original destination and contract-completion settings."}
             </Notice>
           ) : null}
 
@@ -533,7 +534,7 @@ export default function AuctioneerDeliveryDialog({
             )}
             {busy
               ? "Queuing…"
-              : delivery?.state === "failed"
+              : delivery?.state === "failed" && !delivery.lotPushedAgain
                 ? "Retry delivery"
                 : "Send report"}
           </button>

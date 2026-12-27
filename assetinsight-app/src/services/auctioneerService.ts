@@ -189,6 +189,13 @@ export interface AuctioneerIncomingItem {
    */
   heldBy?: { name: string };
   /**
+   * The office deleted the lot in Auctioneer after its report was made (owner
+   * 2026-12-26), so it cannot be sent. The user may take it out of Incoming.
+   */
+  lotRemoved?: { message: string };
+  /** The office pushed that lot again: the report is ready to send to it. */
+  lotPushedAgain?: true;
+  /**
    * A whole-contract Proposal pushed to several people that has an Originator
    * (owner 2026-12-11): the salesperson named on it, who merges everyone's
    * reports into one and sends that one to Auctioneer 2.0.
@@ -998,6 +1005,8 @@ class AuctioneerService {
       alsoWith: rawAlsoWith,
       heldBy: rawHeldBy,
       sharedProposal: rawShared,
+      lotRemoved: rawRemoved,
+      lotPushedAgain,
       ...row
     }) => {
       const appraisal = row.kind === 'salvageAppraisal';
@@ -1007,6 +1016,7 @@ class AuctioneerService {
       const heldByName = record(rawHeldBy) && id(rawHeldBy.name) && rawHeldBy.name.length <= 200
         ? rawHeldBy.name.trim()
         : undefined;
+      const removedMessage = record(rawRemoved) && text(rawRemoved.message) ? String(rawRemoved.message).trim() : '';
       // Only a whole-contract Proposal has an Originator: never an Appraisal or a Proposal list.
       const sharedProposal = appraisal || proposalList === true ? undefined : parseSharedProposal(rawShared);
       return {
@@ -1020,9 +1030,25 @@ class AuctioneerService {
         ...(salvageReturn ? { salvageReturn } : {}),
         ...(alsoWith ? { alsoWith } : {}),
         ...(heldByName ? { heldBy: { name: heldByName } } : {}),
+        ...(removedMessage ? { lotRemoved: { message: removedMessage } } : {}),
+        ...(lotPushedAgain === true ? { lotPushedAgain: true } : {}),
         ...(sharedProposal ? { sharedProposal } : {}),
       };
     }) as AuctioneerIncomingItem[];
+  }
+
+  /** Takes a report whose lot the office deleted out of Incoming; it stays in My Reports. */
+  async removeFromIncoming(workItemId: string): Promise<void> {
+    if (!id(workItemId)) throw new Error('Refresh Incoming to check this lot.');
+    const assertCurrent = captureAuthOperation();
+    const response = await api.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/remove-from-incoming`,
+      {}
+    );
+    assertCurrent();
+    if (response.data?.success !== true || response.data.data?.workItemId !== workItemId) {
+      throw new Error('Removing this lot was not confirmed. Refresh Incoming to check it.');
+    }
   }
 
   /**

@@ -56,8 +56,10 @@ type ChipTone = 'info' | 'warning' | 'violet' | 'success' | 'neutral';
 const TAB_WEIGHT = { outstanding: 12, completed: 10, arrival: 12 } as const;
 
 /** The status chip on a contract card: blue to start, amber in progress, violet report, green sent. */
-function statusChip(status: AuctioneerIncomingItem['status']): { label: string; tone: ChipTone } {
-  switch (status) {
+function statusChip(item: AuctioneerIncomingItem): { label: string; tone: ChipTone } {
+  if (item.lotRemoved) return { label: 'Removed in Auctioneer', tone: 'warning' };
+  if (item.lotPushedAgain) return { label: 'Ready to send', tone: 'success' };
+  switch (item.status) {
     case 'sent':
       return { label: 'Sent to Auctioneer', tone: 'success' };
     case 'available':
@@ -507,6 +509,38 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
     );
   }, [handOver]);
 
+  /** A report whose lot the office deleted (owner 2026-12-26). It leaves Incoming only when the user asks. */
+  const removeFromIncoming = useCallback(async (item: AuctioneerIncomingItem) => {
+    const owner = OfflineCaptureStore.getOwnerId();
+    if (claimLock.current || !item.workItemId || !item.lotRemoved || !isOwnIncomingWork(item, owner)) return;
+    claimLock.current = true;
+    const epoch = getAuthOperationEpoch();
+    const isCurrent = () => mounted.current && owner === OfflineCaptureStore.getOwnerId() && epoch === getAuthOperationEpoch();
+    setOpening(item.cycleKey);
+    setNotice('');
+    setError('');
+    try {
+      await auctioneerService.removeFromIncoming(item.workItemId);
+      if (!isCurrent()) return;
+      setItems((current) => current.filter((row) => row.workItemId !== item.workItemId));
+      setNotice(`Contract ${item.contractNo} was removed from Incoming. Its report is in My Reports.`);
+      await load(true, false);
+    } catch (cause) {
+      if (isCurrent()) setError(auctioneerErrorMessage(cause, 'This lot could not be removed from Incoming. Please try again.'));
+    } finally {
+      claimLock.current = false;
+      if (isCurrent()) setOpening(null);
+    }
+  }, [load]);
+
+  const confirmRemoveFromIncoming = useCallback((item: AuctioneerIncomingItem) => {
+    if (claimLock.current) return;
+    Alert.alert('Remove from Incoming?', 'Your report and photos stay in My Reports.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', onPress: () => void removeFromIncoming(item) },
+    ]);
+  }, [removeFromIncoming]);
+
   /*
     The Originator merges their own report, if they captured one, with every
     report sent to them. Merging needs their own work item: when they have not
@@ -672,7 +706,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
       const claimedElsewhere =
         item.status !== 'available' && !isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId());
       const unavailable = claimedElsewhere || item.status === 'abandoned';
-      const status = statusChip(item.status);
+      const status = statusChip(item);
       const appraisal = isAppraisal(item);
       const mine = isOwnIncomingWork(item, OfflineCaptureStore.getOwnerId());
       const salvage = appraisal && item.selectedReportType === 'salvage';
@@ -753,6 +787,19 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
               </View>
             ))}
           </View>
+          {item.lotRemoved ? (
+            <View style={[styles.lotNotice, styles.warningChip]} testID="lot-removed">
+              <Feather name="alert-triangle" size={16} color={colors.warning} style={styles.detailIcon} />
+              <Text style={styles.lotNoticeText}>{item.lotRemoved.message}</Text>
+            </View>
+          ) : item.lotPushedAgain ? (
+            <View style={[styles.lotNotice, styles.infoChip]} testID="lot-pushed-again">
+              <Feather name="send" size={16} color={colors.info} style={styles.detailIcon} />
+              <Text style={styles.lotNoticeText}>
+                The office pushed this lot again. Send your report from My Reports.
+              </Text>
+            </View>
+          ) : null}
           {unavailable ? (
             // owner 2026-12-08: say who has it, e.g. a Proposal shared by adding a person.
             <Text style={styles.unavailable}>
@@ -802,6 +849,18 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
                   </Text>
                 </TouchableOpacity>
               )}
+              {item.lotRemoved ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove contract ${item.contractNo} from Incoming`}
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  style={[styles.button, styles.removeButton, busy && styles.disabled]}
+                  onPress={() => confirmRemoveFromIncoming(item)}>
+                  <Feather name="x" size={16} color={colors.text} />
+                  <Text style={[styles.buttonText, styles.removeButtonText]}>Remove from Incoming</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
           {/* A person's card on a shared Proposal: Send to the Originator, or Take back. */}
@@ -928,7 +987,7 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
             </View>
           ) : null}
           {/* Re-Open is for lot capture; an Appraisal has no lots (as on the website). */}
-          {appraisal ? null : (
+          {appraisal || item.lotRemoved ? null : (
             <AuctioneerReopenAction
               key={`${item.contractId}:${permissionRevision}`}
               contractId={item.contractId}
@@ -945,8 +1004,12 @@ export default function AuctioneerIncoming({ refreshVersion = 0, onOpenReport }:
     [
       colors.accent,
       colors.accentText,
+      colors.info,
       colors.success,
+      colors.text,
       colors.textMuted,
+      colors.warning,
+      confirmRemoveFromIncoming,
       confirmSendToOriginator,
       handOver,
       mergeReceived,
@@ -1418,6 +1481,11 @@ const createStyles = (colors: AppThemeColors, isDark = false) =>
     },
     choiceButtonText: { flexShrink: 1, fontSize: 14, fontWeight: '700', color: colors.accent },
     disabled: { opacity: 0.55 },
+    // The office deleted the lot, or pushed it again (owner 2026-12-26).
+    lotNotice: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 6, padding: 10, borderRadius: 10 },
+    lotNoticeText: { flex: 1, fontSize: 14, lineHeight: 20, fontWeight: '600', color: colors.text },
+    removeButton: { borderWidth: 1.5, borderColor: colors.border, backgroundColor: colors.surface },
+    removeButtonText: { color: colors.text },
     // An Appraisal's report on its way back to Auctioneer 2.0 (Send / Retry).
     appraisalReturn: { gap: 8, marginTop: 6, padding: 10, borderRadius: 10, backgroundColor: colors.surfaceMuted },
     appraisalReturnFailed: { backgroundColor: colors.dangerSoft },

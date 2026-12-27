@@ -78,6 +78,27 @@ it('keeps the name of whoever else holds a contract, and drops anything else in 
   expect(text).not.toHaveProperty('heldBy');
 });
 
+// Owner 2026-12-26: a lot the office deleted in Auctioneer, or pushed again.
+it('keeps what the server says about a deleted lot, and asks it to take one out of Incoming', async () => {
+  const row = { cycleKey: 'cycle', contractId: 'contract', contractNo: '826154', kind: 'scheduleA', lotCount: 1, status: 'report_created', claimedByMe: true };
+  jest.mocked(api.get).mockResolvedValue({ data: { data: [
+    { ...row, lotRemoved: { message: ' This lot was removed in Auctioneer. ' } },
+    { ...row, cycleKey: 'again', lotPushedAgain: true },
+    { ...row, cycleKey: 'plain', lotRemoved: 'yes', lotPushedAgain: 'yes' },
+  ] } });
+  const [removed, again, plain] = await auctioneerService.getIncoming();
+  expect(removed.lotRemoved).toEqual({ message: 'This lot was removed in Auctioneer.' });
+  expect(again.lotPushedAgain).toBe(true);
+  expect(plain).not.toHaveProperty('lotRemoved');
+  expect(plain).not.toHaveProperty('lotPushedAgain');
+
+  jest.mocked(api.post).mockResolvedValueOnce({ data: { success: true, data: { workItemId: 'work/1' } } });
+  await auctioneerService.removeFromIncoming('work/1');
+  expect(api.post).toHaveBeenLastCalledWith('/auctioneer/work-items/work%2F1/remove-from-incoming', {});
+  jest.mocked(api.post).mockResolvedValueOnce({ data: { success: true, data: { workItemId: 'another' } } });
+  await expect(auctioneerService.removeFromIncoming('work/1')).rejects.toThrow('Removing this lot was not confirmed.');
+});
+
 it('rejects malformed metadata instead of rendering an incomplete queue as success', async () => {
   jest
     .mocked(api.get)

@@ -66,6 +66,9 @@ function statusText(delivery: AuctioneerDeliverySummary) {
     case 'sending':
       return 'Sending to Auctioneer. You can continue working.';
     case 'failed':
+      // owner 2026-12-26: the office deleted the lot, or pushed it again. The
+      // server's one sentence says it all.
+      if ((delivery.lotRemoved || delivery.lotPushedAgain) && delivery.error) return delivery.error;
       return delivery.canSend === true
         ? 'Delivery did not finish. Retry continues the same delivery.'
         : 'Delivery needs attention. Refresh Reports to check readiness and your assignment.';
@@ -158,6 +161,8 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
   }, []);
 
   const retrying = delivery.state === 'failed';
+  // Sent to a lot the office pushed again: a Send to the user, with the saved choices.
+  const showsRetry = retrying && !delivery.lotPushedAgain;
   const eligible = !!ownerId && canSend(delivery);
   const visible =
     open &&
@@ -340,17 +345,17 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
           ))
         : null}
       {(delivery.state === 'failed' || delivery.state === 'needs_reconciliation') &&
-      delivery.error ? (
+      delivery.error && !delivery.lotRemoved && !delivery.lotPushedAgain ? (
         <Text style={[styles.copy, { color: colors.danger }]}>
           {auctioneerDeliveryErrorMessage({ response: { data: { message: delivery.error } } })}
         </Text>
       ) : null}
       {delivery.state === 'ready' ||
-      delivery.state === 'failed' ||
+      (delivery.state === 'failed' && !delivery.lotRemoved) ||
       delivery.state === 'not_ready' ? (
         <TouchableOpacity
           accessibilityRole="button"
-          accessibilityLabel={retrying ? 'Retry Auctioneer delivery' : 'Send to Auctioneer'}
+          accessibilityLabel={showsRetry ? 'Retry Auctioneer delivery' : 'Send to Auctioneer'}
           accessibilityState={{ disabled: !eligible || busy }}
           disabled={!eligible || busy}
           onPress={openConfirmation}
@@ -359,7 +364,7 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
             { backgroundColor: colors.accent, opacity: !eligible || busy ? 0.5 : 1 },
           ]}>
           <Text style={[styles.buttonText, { color: colors.accentText }]}>
-            {retrying ? 'Retry delivery' : 'Send to Auctioneer'}
+            {showsRetry ? 'Retry delivery' : 'Send to Auctioneer'}
           </Text>
         </TouchableOpacity>
       ) : null}
@@ -393,7 +398,7 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
           <SafeAreaView style={styles.modal}>
             <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
               <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-                {retrying ? 'Retry Auctioneer delivery' : 'Send to Auctioneer'}
+                {showsRetry ? 'Retry Auctioneer delivery' : 'Send to Auctioneer'}
               </Text>
               <Text style={[styles.copy, { color: colors.textSecondary }]}>
                 Contract {delivery.contractNo || 'report'} sends final listing data and photos.
@@ -401,8 +406,9 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
               </Text>
               {retrying ? (
                 <Text style={[styles.copy, { color: colors.textSecondary }]}>
-                  A retry keeps the original destination, note and contract-close choice. It
-                  continues the same delivery.
+                  {showsRetry
+                    ? 'A retry keeps the original destination, note and contract-close choice. It continues the same delivery.'
+                    : 'It goes to the new lot with the choices you made before.'}
                 </Text>
               ) : null}
               {(['LottingBoard', 'OpToDoBoard'] as const).map((choice) => (
@@ -517,7 +523,7 @@ export default function AuctioneerDeliveryAction({ delivery, onUpdated }: Props)
                   { backgroundColor: colors.accent, opacity: busy ? 0.5 : 1 },
                 ]}>
                 <Text style={[styles.buttonText, { color: colors.accentText }]}>
-                  {busy ? 'Checking delivery…' : retrying ? 'Confirm retry' : 'Confirm send'}
+                  {busy ? 'Checking delivery…' : showsRetry ? 'Confirm retry' : 'Confirm send'}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity

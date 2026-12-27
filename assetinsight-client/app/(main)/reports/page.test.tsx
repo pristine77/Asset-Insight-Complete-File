@@ -544,6 +544,38 @@ describe("My Reports thumbnails", () => {
     });
   });
 
+  // Owner 2026-12-26: a lot the office deleted in Auctioneer, and the same lot pushed again.
+  describe("a lot deleted in Auctioneer", () => {
+    const failed = {
+      workItemId: "delivery-work-item",
+      reportId: reportWithThumbnail._id,
+      reportModel: "AssetReport",
+      reportType: "asset",
+      contractNo: reportWithThumbnail.contract_no,
+      state: "failed",
+    };
+    const row = async () =>
+      within(await screen.findByRole("table", { name: "Generated reports" })).getByRole("row", { name: /CV-THUMB-100/i });
+
+    it("says so, with no Retry to press", async () => {
+      const error = "This lot was removed in Auctioneer. Ask the office to push it again.";
+      mocks.getDeliveries.mockResolvedValue([{ ...failed, canSend: false, lotRemoved: true, error }]);
+      render(<ReportsPage />);
+      expect(await within(await row()).findByText(error)).toBeInTheDocument();
+      expect(within(await row()).getAllByText(/removed in Auctioneer/i)).toHaveLength(1);
+      expect(within(await row()).queryByRole("button", { name: /^(Retry delivery|Send|Sending|Resolve)/i })).not.toBeInTheDocument();
+    });
+
+    it("offers Send again once the office pushed it", async () => {
+      const error = "The office pushed this lot again. Press Send to finish.";
+      mocks.getDeliveries.mockResolvedValue([{ ...failed, canSend: true, lotPushedAgain: true, error }]);
+      render(<ReportsPage />);
+      expect(await within(await row()).findByText(error)).toBeInTheDocument();
+      expect(within(await row()).getByRole("button", { name: /^Send for Asset/i })).toBeEnabled();
+      expect(within(await row()).queryByText(/failed/i)).not.toBeInTheDocument();
+    });
+  });
+
   it("keeps report files aligned and exposes every row action without an overflow menu", async () => {
     mocks.getDeliveries.mockResolvedValue([
       {

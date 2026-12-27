@@ -101,6 +101,13 @@ import {
   type SentLot,
 } from "./auctioneerPushedBackLotService.js";
 import {
+  LOT_REMOVED_CODE,
+  moveReportsToLotsPushedAgain,
+  onlyRemovedLotsLeft,
+  waitsToBeSentAgain,
+  type AssignedLot,
+} from "./auctioneerRemovedLotService.js";
+import {
   AUCTIONEER_LOT_REASSIGNED,
   type AuctioneerHandOverCandidate,
   auctioneerLotReassignedMessage,
@@ -2105,6 +2112,27 @@ function sentLotRows(rows: readonly IncomingCycle[], workItems: readonly any[]):
   });
 }
 
+/** The lots Auctioneer lists as this user's, for a report whose own lot was deleted. */
+function assignedLots(tasks: readonly Auctioneer2Record[], userId: string): AssignedLot[] {
+  return tasks.flatMap((raw) => {
+    const task = normalizeTask(raw);
+    if (!task.lotId || !task.contractId || (task.assignedUserId && !userIdsMatch(String(task.assignedUserId), userId))) return [];
+    return [{
+      cycleKey: taskCycleKeyFor(task.contractId, task),
+      contractId: task.contractId,
+      lot: normalizeAuctioneer2Lot({ ...raw, ...(task.embeddedLot || {}) },
+        { sourceKey: "", lotId: task.lotId, submissionId: task.submissionId }),
+      task: raw,
+    }];
+  });
+}
+
+/** What Incoming says about a report whose lot was deleted, or deleted and pushed again. */
+function removedLotRowFields(workItem: any) {
+  if (onlyRemovedLotsLeft(workItem)) return { lotRemoved: { message: String(workItem.delivery.lastError || "") } };
+  return waitsToBeSentAgain(workItem) ? { lotPushedAgain: true as const } : {};
+}
+
 async function buildAuctioneerIncoming(
   force: boolean,
   userId: string,
@@ -2136,6 +2164,8 @@ async function buildAuctioneerIncoming(
     // A failed send whose lot the office has since put online (owner 2026-12-22, 826110).
     await finishFailedSendsAlreadyOnline(
       userId, new Set(source.tasks.map((raw) => String(normalizeTask(raw).lotId || "")).filter(Boolean)), force);
+    // A report whose lot was deleted and pushed again as a new one (owner 2026-12-26).
+    await moveReportsToLotsPushedAgain(userId, () => assignedLots(source.tasks, userId));
   }
   const contracts = source.contracts.map(normalizeAuctioneer2Contract).filter((c): c is NormalizedContract => Boolean(c));
   const captureStates = await AuctioneerContractClose.find({ user: userId, contractId: { $in: contracts.map(c => c.id) } }).lean();
@@ -2364,6 +2394,7 @@ async function buildAuctioneerIncoming(
         ...(belongsToCurrentUser && workItem?.selectedReportType
           ? { selectedReportType: workItem.selectedReportType as AuctioneerReportType }
           : {}),
+        ...(ownedWorkItem ? removedLotRowFields(ownedWorkItem) : {}),
       };
     }
   );
@@ -2413,6 +2444,7 @@ async function buildAuctioneerIncoming(
         ...(claimedBy ? { claimedBy } : {}),
         workItemId: String(workItem._id),
         selectedReportType: workItem.selectedReportType as AuctioneerReportType,
+        ...removedLotRowFields(workItem),
       };
     });
   // A Proposal shared by several people names its Originator, and what each
@@ -3920,6 +3952,32 @@ export async function releaseAuctioneerClaim(workItemId: string, userId: string)
   return { released: true as const, workItemId };
 }
 
+/**
+ * Takes a report whose lot was deleted in Auctioneer out of its person's
+ * Incoming (auctioneerRemovedLotService.ts). The report and its photos stay in
+ * Reports, and nothing in Auctioneer changes. If the office pushes the lot
+ * again, the report comes back to Incoming for the new one.
+ */
+export async function removeDeletedLotFromIncoming(workItemId: string, userId: string) {
+  const work = Types.ObjectId.isValid(workItemId)
+    ? await AuctioneerWorkItem.findOne({ _id: workItemId, claimedBy: userId, linkedReportId: { $exists: true } })
+      .select("status updatedAt delivery.status delivery.lots").lean()
+    : null;
+  if (!work) throw new Auctioneer2ServiceError("Work item not found.", 404, "work_item_not_found");
+  if (work.status !== "abandoned") {
+    // Only as it was read: a report moved to a lot pushed again meanwhile stays.
+    const removed = work.status === "report_created" && onlyRemovedLotsLeft(work) && (await AuctioneerWorkItem.updateOne(
+      { _id: work._id, claimedBy: userId, status: "report_created", "delivery.status": "failed", updatedAt: work.updatedAt },
+      { $set: { status: "abandoned" }, $unset: { activeContractKey: 1 } }
+    )).modifiedCount === 1;
+    if (!removed) {
+      throw new Auctioneer2ServiceError("This lot can still be sent. Refresh Incoming to see it.", 409, "auctioneer_lot_not_removed");
+    }
+    clearAuctioneer2IncomingCache(userId);
+  }
+  return getAuctioneerDeliverySummary(workItemId, userId);
+}
+
 export async function resolveAuctioneerWorkItemForSubmission(input: {
   workItemId: string;
   userId: string;
@@ -4091,6 +4149,8 @@ function unsentReportsBesides(
     other.contract?.id === workItem.contract?.id &&
     String(revisionOf(other) ?? "") === opening &&
     other.status !== "abandoned" &&
+    // Its lot was deleted, so it cannot be sent and holds nothing up.
+    !onlyRemovedLotsLeft(other) &&
     other.delivery?.status !== "sent" &&
     Boolean(report));
   const lotNumbers = [...new Set(unsent.flatMap(({ report }) => reportLotNumbers(report)))];
@@ -4165,6 +4225,7 @@ function publicDeliverySummary(
     : reportedCaptureRevision(workItem, captureState);
   const readiness = linkedReportEligibility(workItem.selectedReportType, report);
   const state = effectiveDeliveryState(workItem, readiness.eligible);
+  const lotRemoved = onlyRemovedLotsLeft(workItem);
   const closeWaitsForOtherReports = Boolean(unsentReports?.count) &&
     !(state === "failed" && workItem.delivery?.completeContract === true);
   /*
@@ -4190,7 +4251,11 @@ function publicDeliverySummary(
     contractNo: workItem.contract.contractNo,
     state,
     canSend:
-      readiness.eligible && (state === "ready" || state === "failed"),
+      readiness.eligible && !lotRemoved && (state === "ready" || state === "failed"),
+    // The report's lot was deleted in Auctioneer (auctioneerRemovedLotService.ts):
+    // whether it is still in Incoming, or the office has pushed it again.
+    ...(lotRemoved ? { lotRemoved: { inIncoming: Boolean(workItem.activeContractKey) } } : {}),
+    ...(waitsToBeSentAgain(workItem) ? { lotPushedAgain: true } : {}),
     reportStatus: readiness.reportStatus,
     releaseStatus: readiness.releaseStatus,
     filesReady: readiness.filesReady,
@@ -4423,6 +4488,9 @@ async function queueAuctioneerDeliveryLocked(
       409,
       "delivery_needs_reconciliation"
     );
+  }
+  if (onlyRemovedLotsLeft(initial)) {
+    throw new Auctioneer2ServiceError(String(initial.delivery.lastError), 409, LOT_REMOVED_CODE);
   }
   // A Proposal shared by several people goes back once, as the Originator's
   // merged report (owner 2026-12-11).

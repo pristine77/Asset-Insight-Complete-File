@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
+import sharp from "sharp";
 import {
   afterAll,
   beforeAll,
@@ -1301,6 +1303,34 @@ describe.sequential("Auctioneer 2.0 delivery worker", () => {
     await runAuctioneerDeliveryJob(String(workItem._id));
 
     expect(upstream.setLotVideo).not.toHaveBeenCalled();
+  });
+
+  it("sends large photos smaller when Auctioneer cannot read them, so the lot still goes through", async () => {
+    const user = await createUser();
+    const lots = [{
+      lot_id: "report-large-photo", auctioneer_source_key: "source-large-photo", title: "Loader", description: "Large photo",
+      image_urls: ["https://images.sellsnap.store/large.jpg"],
+    }];
+    const report = await createReport(user._id, lots);
+    const workItem = await createLinkedScheduleAWorkItem({
+      userId: user._id, reportId: report._id, reportType: "asset", lots, cycleKey: "cycle-large-photo", deliveryStatus: "queued",
+    });
+    // Random pixels: a 6 MB PNG.
+    const large = await sharp(randomBytes(1600 * 1250 * 3), { raw: { width: 1600, height: 1250, channels: 3 } }).png().toBuffer();
+    photoSource.loadAuctioneerPhoto.mockResolvedValue({
+      buffer: large, contentType: "image/png", filename: "lot-001-photo-001.png", sourceUrl: lots[0].image_urls[0],
+    });
+    upstream.uploadLotPhotos.mockRejectedValueOnce(new Auctioneer2ClientError("Refused", {
+      statusCode: 400, code: "auctioneer2_upstream_error", upstreamStatus: 400, upstreamReason: "Maximum call stack size exceeded",
+    }));
+
+    await runAuctioneerDeliveryJob(String(workItem._id));
+
+    expect(upstream.uploadLotPhotos.mock.calls.map(([, photos]) => photos[0].filename))
+      .toEqual(["lot-001-photo-001.png", "lot-001-photo-001.jpg"]);
+    expect(upstream.uploadLotPhotos.mock.calls[1][1][0].buffer.byteLength).toBeLessThan(2 * 1024 * 1024);
+    const saved = await AuctioneerWorkItem.findById(workItem._id).lean();
+    expect(saved?.delivery.lots[0]).toMatchObject({ status: "sent", step: "sent" });
   });
 
   it("partitions Base64 photo delivery by file-count and decoded-byte limits", async () => {

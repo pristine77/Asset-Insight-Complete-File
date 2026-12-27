@@ -53,6 +53,8 @@ import {
   resolveAuctioneerLotNumber,
 } from "./auctioneer2PayloadMapper.js";
 import { collectApprovedPhotoUrls, loadAuctioneerPhoto, trustedPhotoSource } from "./auctioneer2PhotoService.js";
+import { photoBatchSender } from "./auctioneerSmallerPhotos.js";
+import { refusedBecauseLotRemoved, removedLotsMessage } from "./auctioneerRemovedLotService.js";
 import { createLotPhotoResolver, firstReportImageManifest } from "../utils/lotPhotoOrder.js";
 import {
   AUCTIONEER_CONTRACT_WAIT_DELAYS_MS,
@@ -521,6 +523,7 @@ async function uploadApprovedPhotos(input: {
     }
   }
 
+  const sendBatch = photoBatchSender((photos) => uploadLotPhotos(lotId, photos));
   while (offset < urls.length) {
     // Load only the next bounded JSON/Base64 batch. The provider limit is based
     // on decoded bytes, so the worker must partition by both image count and
@@ -559,8 +562,7 @@ async function uploadApprovedPhotos(input: {
     await persistDelivery(workItem);
 
     assertSuccessfulResponse(
-      await uploadLotPhotos(
-        lotId,
+      await sendBatch(
         photos.map(({ buffer, filename, contentType, order }) => ({
           buffer,
           filename,
@@ -1728,6 +1730,7 @@ export async function runAuctioneerDeliveryJob(
       if (checkpoint.status === "sent") continue;
       checkpoint.status = "processing";
       checkpoint.lastError = undefined;
+      checkpoint.removedInAuctioneer = undefined;
       await persistDelivery(workItem);
 
       const source = resolveSourceLot(workItem, lots[index], index);
@@ -1739,27 +1742,27 @@ export async function runAuctioneerDeliveryJob(
          patch the same lot with the last one winning and nothing reporting it.
       */
       const splitParentKey = clean((lots[index] as any)?.auctioneer_source_parent_key);
-      if (workItem.kind === "scheduleA" && !splitParentKey) {
-        if (!source) {
-          throw new AuctioneerDeliveryError(
-            "A locked Schedule A source lot could not be resolved."
-          );
-        }
-        await deliverScheduleALot({
-          workItem,
-          checkpoint,
-          report,
-          manifest,
-          lot: lots[index],
-          source,
-          lotIndex: index,
-          destination,
-          opTaskDescription: opTaskDescription || undefined,
-          completedBy,
-          retrying,
-        });
-      } else {
-        try {
+      try {
+        if (workItem.kind === "scheduleA" && !splitParentKey) {
+          if (!source) {
+            throw new AuctioneerDeliveryError(
+              "A locked Schedule A source lot could not be resolved."
+            );
+          }
+          await deliverScheduleALot({
+            workItem,
+            checkpoint,
+            report,
+            manifest,
+            lot: lots[index],
+            source,
+            lotIndex: index,
+            destination,
+            opTaskDescription: opTaskDescription || undefined,
+            completedBy,
+            retrying,
+          });
+        } else {
           await deliverUnknownLot({
             workItem,
             checkpoint,
@@ -1773,15 +1776,34 @@ export async function runAuctioneerDeliveryJob(
             completedBy,
             retrying,
           });
-        } catch (error) {
-          if (!(error instanceof ProposalHeldForReview)) throw error;
+        }
+      } catch (error) {
+        if (error instanceof ProposalHeldForReview) {
           // Auctioneer held the lot for a Proposal's review: send them all
           // there together, with their photos.
           activeCheckpoint = undefined;
           await returnProposalLots({ workItem, report, manifest, lots, completedBy });
           returnedForReview = true;
+          continue;
         }
+        // A LOT DELETED IN AUCTIONEER (auctioneerRemovedLotService.ts): it, or
+        // for an extra lot not made yet the one it is split from. The other
+        // lots of the report still go.
+        const lotId = clean(checkpoint.createdLotId) || (workItem.kind === "scheduleA" ? clean(source?.lotId) : "");
+        if (!(await refusedBecauseLotRemoved(error, lotId))) throw error;
+        checkpoint.removedInAuctioneer = new Date();
+        checkpoint.status = "failed";
+        checkpoint.lastError = safeDeliveryError(error);
+        await persistDelivery(workItem);
       }
+    }
+
+    if (workItem.delivery.lots.some((lot) => lot.removedInAuctioneer && lot.status !== "sent")) {
+      activeCheckpoint = undefined;
+      throw new AuctioneerDeliveryError(removedLotsMessage(lots.map((lot, index) => ({
+        lotNumber: lot?.lot_number,
+        removed: Boolean(workItem.delivery.lots[index].removedInAuctioneer),
+      }))));
     }
 
     const completeContract =

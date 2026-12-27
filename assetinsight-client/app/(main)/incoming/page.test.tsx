@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   claim: vi.fn(),
   getSetup: vi.fn(),
   releaseClaim: vi.fn(),
+  removeFromIncoming: vi.fn(),
   getCapturePermission: vi.fn(),
   reopenContractPart: vi.fn(),
   sendToOriginator: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock("@/services/auctioneer", async (importOriginal) => {
     claim: mocks.claim,
     getSetup: mocks.getSetup,
     releaseClaim: mocks.releaseClaim,
+    removeFromIncoming: mocks.removeFromIncoming,
     getCapturePermission: mocks.getCapturePermission,
     reopenContractPart: mocks.reopenContractPart,
     sendToOriginator: mocks.sendToOriginator,
@@ -865,6 +867,60 @@ describe("Incoming", () => {
       expect(mocks.releaseClaim).toHaveBeenCalledWith("work-claimed")
     );
     expect(mocks.getIncoming.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // Owner 2026-12-26: the office deleted the lot after its report was made.
+  describe("a lot deleted in Auctioneer", () => {
+    const message = "This lot was removed in Auctioneer. Ask the office to push it again.";
+    const removedItem = { ...claimedItem, status: "report_created" as const, lotRemoved: { message } };
+
+    it("says so, and leaves Incoming only when the user presses Remove", async () => {
+      mocks.getIncoming.mockResolvedValue([removedItem]);
+      mocks.removeFromIncoming.mockReset().mockImplementation(async () => { mocks.getIncoming.mockResolvedValue([]); });
+      renderIncoming();
+      const panel = await selectContract("CV-200");
+
+      expect(within(panel).getByText(message)).toBeInTheDocument();
+      expect(within(panel).getByText(/Your report and photos stay in My Reports/)).toBeInTheDocument();
+      expect(screen.getByText("Removed in Auctioneer")).toBeInTheDocument();
+      expect(within(panel).getByRole("button", { name: "Open report" })).toBeEnabled();
+      expect(mocks.getCapturePermission).not.toHaveBeenCalled();
+      expect(mocks.removeFromIncoming).not.toHaveBeenCalled();
+
+      fireEvent.click(within(panel).getByRole("button", { name: "Remove from Incoming" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Review CV-200" })).not.toBeInTheDocument());
+      expect(mocks.removeFromIncoming).toHaveBeenCalledExactlyOnceWith("work-claimed");
+    });
+
+    it("keeps the row and gives the reason when it cannot be removed", async () => {
+      mocks.getIncoming.mockResolvedValue([removedItem]);
+      mocks.removeFromIncoming.mockReset().mockRejectedValue({
+        response: { status: 409, data: { message: "This lot can still be sent. Refresh Incoming to see it." } },
+      });
+      renderIncoming();
+      const panel = await selectContract("CV-200");
+      fireEvent.click(within(panel).getByRole("button", { name: "Remove from Incoming" }));
+      expect(await screen.findByText("This lot can still be sent. Refresh Incoming to see it.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Review CV-200" })).toBeInTheDocument();
+    });
+
+    it("says to send the report once the office pushed it again", async () => {
+      mocks.getIncoming.mockResolvedValue([{ ...claimedItem, status: "report_created", lotPushedAgain: true }]);
+      renderIncoming();
+      const panel = await selectContract("CV-200");
+      expect(within(panel).getByText("The office pushed this lot again. Send your report from My Reports.")).toBeInTheDocument();
+      expect(screen.getByText("Ready to send")).toBeInTheDocument();
+      expect(within(panel).queryByRole("button", { name: "Remove from Incoming" })).not.toBeInTheDocument();
+      fireEvent.click(within(panel).getByRole("button", { name: "Open report" }));
+      expect(mocks.routerPush).toHaveBeenCalledWith("/reports?search=CV-200");
+    });
+
+    it("offers Remove for nothing else", async () => {
+      mocks.getIncoming.mockResolvedValue([{ ...claimedItem, status: "report_created" }]);
+      renderIncoming();
+      const panel = await selectContract("CV-200");
+      expect(within(panel).queryByRole("button", { name: "Remove from Incoming" })).not.toBeInTheDocument();
+    });
   });
 
   it("opens an existing report rather than recreating it", async () => {

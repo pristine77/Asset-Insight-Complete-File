@@ -544,3 +544,27 @@ describe('Close my part on the last report', () => {
     expect(screen.queryByRole('button', { name: /Close my part/ })).toBeNull();
   });
 });
+
+// Owner 2026-12-26: the office deleted the lot in Auctioneer, or pushed it again.
+it('says a lot was removed in Auctioneer, with nothing to press', async () => {
+  const error = 'This lot was removed in Auctioneer. Ask the office to push it again.';
+  await mount({ ...ready, state: 'failed', canSend: false, lotRemoved: true, error });
+  expect(screen.getAllByText(error)).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: /Auctioneer/ })).toBeNull();
+});
+
+it('sends to a lot the office pushed again with the saved choices, called Send', async () => {
+  const again: AuctioneerDeliverySummary = {
+    ...ready, state: 'failed', lotPushedAgain: true, destination: 'LottingBoard', completeContract: false,
+    error: 'The office pushed this lot again. Press Send to finish.',
+  };
+  jest.mocked(auctioneerDeliveryService.getDelivery).mockResolvedValue(again);
+  await mount(again);
+  expect(screen.getAllByText('The office pushed this lot again. Press Send to finish.')).toHaveLength(1);
+  expect(screen.queryByText(/retry/i)).toBeNull();
+  await open();
+  expect(screen.getByText('It goes to the new lot with the choices you made before.')).toBeTruthy();
+  expect(screen.queryByText(/retry/i)).toBeNull();
+  await confirm();
+  expect(auctioneerDeliveryService.sendDelivery).toHaveBeenCalledWith(again, { destination: 'LottingBoard', completeContract: false });
+});

@@ -33,7 +33,7 @@ jest.mock('../../services/auctioneerService', () => ({
   isOwnIncomingWork: jest.requireActual('../../services/auctioneerService').isOwnIncomingWork,
   isAppraisal: jest.requireActual('../../services/auctioneerService').isAppraisal,
   isEditableSalvageSetup: jest.requireActual('../../services/auctioneerService').isEditableSalvageSetup,
-  default: { getStatus: jest.fn(), getIncoming: jest.fn(), getArrivalPhotoRequests: jest.fn(), getCompletedArrivalPhotoRequests: jest.fn(), getSetup: jest.fn(), claim: jest.fn(), claimSalvage: jest.fn(), getSalvageSetup: jest.fn(), getCapturePermission: jest.fn(), reopenContract: jest.fn(), sendAppraisalReport: jest.fn(), sendToOriginator: jest.fn(), takeBackFromOriginator: jest.fn(), mergeReceivedReports: jest.fn() },
+  default: { getStatus: jest.fn(), getIncoming: jest.fn(), getArrivalPhotoRequests: jest.fn(), getCompletedArrivalPhotoRequests: jest.fn(), getSetup: jest.fn(), claim: jest.fn(), claimSalvage: jest.fn(), getSalvageSetup: jest.fn(), getCapturePermission: jest.fn(), reopenContract: jest.fn(), sendAppraisalReport: jest.fn(), sendToOriginator: jest.fn(), takeBackFromOriginator: jest.fn(), mergeReceivedReports: jest.fn(), removeFromIncoming: jest.fn() },
 }));
 jest.mock('../../services/auctionManagementService', () => ({
   __esModule: true,
@@ -1377,5 +1377,60 @@ describe('a shared Proposal and its Originator', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Open the merged report for contract 826202' }));
     expect(onOpenReport).toHaveBeenCalledWith('r-merged', 'asset');
     expect(screen.queryByRole('button', { name: 'Open the merged report for contract 826200' })).toBeNull();
+  });
+});
+
+// Owner 2026-12-26: the office deleted the lot after its report was made, or pushed it again.
+describe('a lot deleted in Auctioneer', () => {
+  const message = 'This lot was removed in Auctioneer. Ask the office to push it again.';
+  const removed: AuctioneerIncomingItem = {
+    ...available, status: 'report_created', workItemId: 'work-1', claimedByMe: true, selectedReportType: 'lotListing', lotRemoved: { message },
+  };
+  const press = async (label: string) => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await fireEvent.press(screen.getByRole('button', { name: 'Remove contract 93530 from Incoming' }));
+    const [title, body, buttons] = alert.mock.calls[0];
+    alert.mockRestore();
+    expect([title, body]).toEqual(['Remove from Incoming?', 'Your report and photos stay in My Reports.']);
+    await act(async () => { buttons!.find((button) => button.text === label)!.onPress?.(); });
+  };
+
+  beforeEach(() => jest.mocked(auctioneerService.removeFromIncoming).mockReset().mockResolvedValue(undefined));
+
+  it('says so, and leaves Incoming only when the person confirms Remove', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([removed]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByText('Removed in Auctioneer')).toBeTruthy();
+    expect(screen.getByText('View report')).toBeTruthy();
+    await press('Cancel');
+    expect(auctioneerService.removeFromIncoming).not.toHaveBeenCalled();
+    expect(screen.getByText('Contract 93530')).toBeTruthy();
+
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([]);
+    await press('Remove');
+    expect(auctioneerService.removeFromIncoming).toHaveBeenCalledWith('work-1');
+    expect(await screen.findByText('Contract 93530 was removed from Incoming. Its report is in My Reports.')).toBeTruthy();
+    expect(screen.queryByText('Contract 93530')).toBeNull();
+  });
+
+  it('keeps the card and gives the reason when it cannot be removed', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([removed]);
+    jest.mocked(auctioneerService.removeFromIncoming).mockRejectedValue({
+      response: { status: 409, data: { message: 'This lot can still be sent. Refresh Incoming to see it.' } },
+    });
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    await screen.findByText(message);
+    await press('Remove');
+    expect(await screen.findByText('This lot can still be sent. Refresh Incoming to see it.')).toBeTruthy();
+    expect(screen.getByText('Contract 93530')).toBeTruthy();
+  });
+
+  it('says to send the report once the office pushed it again', async () => {
+    jest.mocked(auctioneerService.getIncoming).mockResolvedValue([{ ...removed, lotRemoved: undefined, lotPushedAgain: true }]);
+    await render(<AuctioneerIncoming onOpenReport={jest.fn()} />);
+    expect(await screen.findByText('The office pushed this lot again. Send your report from My Reports.')).toBeTruthy();
+    expect(screen.getByText('Ready to send')).toBeTruthy();
+    expect(screen.queryByText('Remove from Incoming')).toBeNull();
   });
 });

@@ -16,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  TriangleAlert,
   UserRound,
   X,
 } from "lucide-react";
@@ -174,6 +175,8 @@ function alsoWithText(item: AuctioneerIncomingItem): string | null {
 
 function statusLabel(item: AuctioneerIncomingItem, mine: boolean) {
   if (item.status === "sent") return { label: "Sent", tone: "sent" };
+  if (item.lotRemoved) return { label: "Removed in Auctioneer", tone: "claimed" };
+  if (item.lotPushedAgain) return { label: "Ready to send", tone: "available" };
   if (item.status === "report_created") {
     return { label: mine ? "Your report" : "Report created", tone: "created" };
   }
@@ -588,6 +591,25 @@ function IncomingContent() {
           error,
           "The claim could not be released. It may already have a report."
         )
+      );
+    } finally {
+      action.finish();
+    }
+  }, [beginSelectedAction, refresh, selected]);
+
+  /** A report whose lot the office deleted (owner 2026-12-26). Nothing is taken out unless the user asks. */
+  const removeFromIncoming = useCallback(async () => {
+    if (!selected?.workItemId || !selected.lotRemoved) return;
+    const action = beginSelectedAction(selected, `remove:${selected.workItemId}`);
+    if (!action) return;
+    try {
+      await AuctioneerService.removeFromIncoming(selected.workItemId);
+      if (!action.isCurrent()) return;
+      setSelectedKey(null);
+      await refresh();
+    } catch (error) {
+      if (action.isCurrent()) setActionError(
+        messageFor(error, "This lot could not be removed from Incoming. Please try again.")
       );
     } finally {
       action.finish();
@@ -1122,6 +1144,30 @@ function IncomingContent() {
                 </button>
               </div>
               <div className={styles.detailBody}>
+                {/* First in the panel, so its button is on screen without scrolling. */}
+                {selected.lotRemoved ? (
+                  <div className={`app-alert app-alert--warning ${styles.lotNotice}`} role="status">
+                    <TriangleAlert size={17} aria-hidden />
+                    <div>
+                      <strong>{selected.lotRemoved.message}</strong>
+                      <p>Not needed anymore? Remove it. Your report and photos stay in My Reports.</p>
+                      <button
+                        className="app-button app-button--secondary"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => void removeFromIncoming()}
+                      >
+                        <X size={15} aria-hidden />
+                        Remove from Incoming
+                      </button>
+                    </div>
+                  </div>
+                ) : selected.lotPushedAgain ? (
+                  <div className={`app-alert ${styles.lotNotice}`} role="status">
+                    <Send size={17} aria-hidden />
+                    <strong>The office pushed this lot again. Send your report from My Reports.</strong>
+                  </div>
+                ) : null}
+
                 <dl className={styles.detailList}>
                   <div className={styles.detailItem}>
                     <dt className={styles.detailLabel}>
@@ -1286,7 +1332,7 @@ function IncomingContent() {
 
                 <div className={styles.detailActions}>
                   {/* Re-Open is for lot capture; an Appraisal has no lots. */}
-                  {selected.contractId && !isSalvageAppraisal(selected) ? (
+                  {selected.contractId && !isSalvageAppraisal(selected) && !selected.lotRemoved ? (
                     <AuctioneerReopenAction
                       key={`${userId}:${sessionRevision}:${selected.cycleKey}`}
                       item={selected}

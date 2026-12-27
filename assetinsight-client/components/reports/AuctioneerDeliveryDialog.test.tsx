@@ -222,6 +222,24 @@ describe("AuctioneerDeliveryDialog", () => {
     );
   });
 
+  // Owner 2026-12-26: the office deleted the lot and pushed it again.
+  it("sends to a lot the office pushed again, in plain words", async () => {
+    render(
+      <AuctioneerDeliveryDialog
+        open
+        delivery={{ ...delivery, state: "failed", destination: "LottingBoard", completeContract: false, lotPushedAgain: true,
+          error: "The office pushed this lot again. Press Send to finish." }}
+        onClose={vi.fn()}
+        onUpdated={vi.fn()}
+      />
+    );
+    expect(await screen.findByText("The office pushed this lot again. Press Send to finish.")).toBeInTheDocument();
+    expect(screen.getByText("It goes to the new lot with the choices you made before.")).toBeInTheDocument();
+    expect(screen.queryByText(/retry/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send report" }));
+    await waitFor(() => expect(mocks.sendDelivery).toHaveBeenCalledWith("work-100", expect.objectContaining({ destination: "LottingBoard" })));
+  });
+
   it("keeps the legacy completion option when capability is unspecified", async () => {
     render(
       <AuctioneerDeliveryDialog

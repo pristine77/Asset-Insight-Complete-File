@@ -126,6 +126,15 @@ function auctioneerDeliveryPresentation(
       bg: "var(--app-warning-soft)",
     };
   }
+  // The office deleted the lot in Auctioneer, or has pushed it again (owner
+  // 2026-12-26). The server's one sentence says it all.
+  if (delivery.lotRemoved) {
+    return {
+      label: delivery.error || "This lot was removed in Auctioneer.",
+      color: "var(--app-warning)",
+      bg: "var(--app-warning-soft)",
+    };
+  }
   const values: Record<string, { label: string; color: string; bg: string }> = {
     not_ready: {
       label: "Auctioneer: not ready",
@@ -176,6 +185,9 @@ function auctioneerDeliveryPresentation(
       bg: "var(--app-success-soft)",
     },
   };
+  if (delivery.lotPushedAgain) {
+    return { ...values.ready, label: delivery.error || values.ready.label };
+  }
   const presentation = values[delivery.state] || values.not_ready;
   // What went differently so the send could go through (owner 2026-12-19).
   return delivery.state === "sent" && delivery.notes?.length
@@ -1808,7 +1820,7 @@ export default function ReportsPage() {
     const deliveryLabel =
       proposalReceipt
         ? "View receipt"
-        : delivery?.state === "failed"
+        : delivery?.state === "failed" && !delivery.lotPushedAgain
         ? "Retry delivery"
         : delivery?.state === "needs_reconciliation"
           ? "Resolve"
@@ -1831,7 +1843,9 @@ export default function ReportsPage() {
             : delivery?.state === "failed"
               ? delivery.canSend === false
                 ? `Retry is available after ${deliveryReadinessRequirement}`
-                : "Retry the failed Auctioneer delivery"
+                : delivery.lotPushedAgain
+                  ? "Send this report to the lot the office pushed again"
+                  : "Retry the failed Auctioneer delivery"
               : lotListingDelivery
                 ? "Send final generated listing data and photos to Auctioneer"
                 : "Send approved and released data and final photos to Auctioneer";
@@ -1863,7 +1877,7 @@ export default function ReportsPage() {
             {salvageTracking ? "View progress" : "Preview"}
           </button>
         ) : null}
-        {delivery ? (
+        {delivery && !delivery.lotRemoved ? (
           <button
             type="button"
             aria-label={`${deliveryLabel} for ${previewTitle}`}

@@ -119,6 +119,13 @@ export type AuctioneerIncomingItem = AuctioneerContractReopenMetadata & {
    */
   heldBy?: { name: string };
   /**
+   * The office deleted the lot in Auctioneer after its report was made (owner
+   * 2026-12-26), so it cannot be sent. The user may take it out of Incoming.
+   */
+  lotRemoved?: { message: string };
+  /** The office pushed that lot again: the report is ready to send to it. */
+  lotPushedAgain?: true;
+  /**
    * A whole-contract Proposal with an Originator (owner 2026-12-11): everyone
    * it was pushed to claims their own copy and sends their report to the
    * Originator, the salesperson named on it, who merges them into the one
@@ -383,6 +390,10 @@ export type AuctioneerDeliverySummary = {
    * used in the sale, a video left off, the part left open. Sent deliveries only.
    */
   notes?: string[];
+  /** The office deleted the lot in Auctioneer; `error` says so. Nothing to retry. */
+  lotRemoved?: true;
+  /** The office pushed that lot again: the failed send is ready to go to the new one. */
+  lotPushedAgain?: true;
   /** Auctioneer acknowledged a Proposal review return instead of a board delivery. */
   proposalReturn?: {
     returnedAt: string;
@@ -738,6 +749,8 @@ function normalizeIncomingItem(value: unknown): AuctioneerIncomingItem {
     ...(normalizeSalvageReturn(item.salvageReturn) ? { salvageReturn: normalizeSalvageReturn(item.salvageReturn) } : {}),
     ...(normalizeAlsoWith(item.alsoWith) ? { alsoWith: normalizeAlsoWith(item.alsoWith) } : {}),
     ...(normalizeHeldBy(item.heldBy) ? { heldBy: normalizeHeldBy(item.heldBy) } : {}),
+    ...(textValue(asRecord(item.lotRemoved).message) ? { lotRemoved: { message: textValue(asRecord(item.lotRemoved).message) } } : {}),
+    ...(item.lotPushedAgain === true ? { lotPushedAgain: true } : {}),
     ...(normalizeSharedProposal(item.sharedProposal) ? { sharedProposal: normalizeSharedProposal(item.sharedProposal) } : {}),
   };
 }
@@ -1157,6 +1170,8 @@ function normalizeDelivery(value: unknown): AuctioneerDeliverySummary {
     contractCloseUserStatus: raw.contractCloseUserStatus === "completed" || raw.contractCloseUserStatus === "revoked"
       ? raw.contractCloseUserStatus : undefined,
     ...(state === "sent" && raw.partLeftOpen === true ? { partLeftOpen: true } : {}),
+    ...(state === "failed" && raw.lotRemoved ? { lotRemoved: true } : {}),
+    ...(state === "failed" && raw.lotPushedAgain === true ? { lotPushedAgain: true } : {}),
     ...(() => {
       if (state !== "sent" || !Array.isArray(raw.notes)) return {};
       const notes = raw.notes
@@ -1380,6 +1395,13 @@ export const AuctioneerService = {
   async releaseClaim(workItemId: string) {
     await API.delete(
       `/auctioneer/work-items/${encodeURIComponent(workItemId)}/claim`
+    );
+  },
+
+  /** Takes a report whose lot the office deleted out of Incoming; it stays in My Reports. */
+  async removeFromIncoming(workItemId: string) {
+    await API.post(
+      `/auctioneer/work-items/${encodeURIComponent(workItemId)}/remove-from-incoming`
     );
   },
 
