@@ -109,6 +109,22 @@ it('inherits a legacy report currency instead of assuming CAD in its preview', a
   expect(api.post).not.toHaveBeenCalled();
 });
 
+it.each(['Asset', 'LotListing'] as const)('names every repeated lot number at the top of the %s and marks each one', async reportType => {
+  saved = fixture(4);
+  ['5', '7', '5', '7'].forEach((number, index) => { saved.lots[index].lot_number = number; });
+  await render(<PreviewScreen reportId="repeated-numbers" reportType={reportType} mode="pending" onBack={onBack} />);
+  expect(await screen.findByText('2 lot numbers are used more than once: 5 (2 lots), 7 (2 lots). Give each lot its own number.')).toBeTruthy();
+  const marked = () => [1, 2, 3, 4].filter(lot =>
+    StyleSheet.flatten(screen.getByLabelText(`Lot ${lot} number`).props.style).backgroundColor === '#FFFBEB');
+  expect(marked()).toEqual([1, 2, 3, 4]);
+  await fireEvent.changeText(screen.getByLabelText('Lot 3 number'), '6');
+  expect(screen.getByText('Lot number 7 is used on 2 lots. Give each lot its own number.')).toBeTruthy();
+  expect(marked()).toEqual([2, 4]);
+  await fireEvent.changeText(screen.getByLabelText('Lot 4 number'), '8');
+  expect(screen.queryByText(/Give each lot its own number/)).toBeNull();
+  expect(marked()).toEqual([]);
+});
+
 it('keeps edited preview data until the user confirms leaving', async () => {
   saved = fixture(1);
   await render(<PreviewScreen reportId="leave-preview" reportType="Asset" mode="pending" onBack={onBack} />);

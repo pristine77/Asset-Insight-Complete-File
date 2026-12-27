@@ -1,3 +1,5 @@
+import { lotNumberKey, repeatedLotNumbersMessage } from "./repeatedLotNumbers.js";
+
 export type LotNumberValidationResult = {
   data?: any;
   message?: string;
@@ -8,10 +10,6 @@ export function normalizeEditableLotNumber(value: unknown): string {
     .trim()
     .replace(/^(?:lot\s*#\s*|lot\s+|#\s*)/i, "")
     .trim();
-}
-
-function normalizeLotNumberKey(value: unknown): string {
-  return normalizeEditableLotNumber(value).toLowerCase();
 }
 
 function getFallbackLotNumber(lot: any): string {
@@ -58,8 +56,8 @@ export function havePreviewLotNumbersChanged(previousPreviewData: any, nextPrevi
     const nextLot = nextLots[index] || {};
     const previousLot = resolvePreviousLot(previousLots, nextLot, index);
     if (!previousLot) continue;
-    const previousNumber = normalizeLotNumberKey(getDisplayLotNumber(previousLot, index));
-    const nextNumber = normalizeLotNumberKey(getDisplayLotNumber(nextLot, index));
+    const previousNumber = lotNumberKey(getDisplayLotNumber(previousLot, index));
+    const nextNumber = lotNumberKey(getDisplayLotNumber(nextLot, index));
     if (previousNumber && nextNumber && previousNumber !== nextNumber) {
       return true;
     }
@@ -76,7 +74,6 @@ export function normalizePreviewLotNumbers(
     return { data: previewData };
   }
 
-  const seen = new Map<string, string>();
   const lots: any[] = [];
   const previousLots = Array.isArray(previousPreviewData?.lots) ? previousPreviewData.lots : [];
 
@@ -90,18 +87,14 @@ export function normalizePreviewLotNumbers(
     const fallbackLotNumber = getFallbackLotNumber(nextLot) || previousDisplayLotNumber;
 
     const lotNumber = rawLotNumber || fallbackLotNumber || String(index + 1);
-    const duplicateKey = normalizeLotNumberKey(lotNumber);
-    const existing = seen.get(duplicateKey);
-    if (existing) {
-      return { message: `Lot numbers must be unique: ${lotNumber}` };
-    }
-    seen.set(duplicateKey, lotNumber);
-
     lots.push({
       ...nextLot,
       lot_number: lotNumber,
     });
   }
+
+  const message = repeatedLotNumbersMessage(lots.map((lot) => lot.lot_number));
+  if (message) return { message };
 
   return {
     data: {

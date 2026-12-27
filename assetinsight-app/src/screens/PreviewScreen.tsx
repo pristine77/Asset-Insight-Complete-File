@@ -59,6 +59,7 @@ import {
 } from "../utils/previewSerialNumber";
 import { applyPreviewSpecEdit, previewSpecFieldKey } from "../utils/previewSpecEdits";
 import { getPreviewLotPhotoEntries } from "../utils/previewLotPhotos";
+import { repeatedLotNumbersMessage } from "../utils/repeatedLotNumbers";
 import { countPreviewLotVideos, videoCountLabel } from "../utils/videoCounts";
 import FarmlandValuationSummary from "../components/FarmlandValuationSummary";
 import AppraiserSignaturePad from "../components/reports/AppraiserSignaturePad";
@@ -313,7 +314,7 @@ const PreviewScreen = ({
   };
 
   const duplicateLotNumberKeys = useMemo(() => {
-    if (!previewData?.is_merged_report || !Array.isArray(previewData?.lots)) {
+    if (!Array.isArray(previewData?.lots)) {
       return new Set<string>();
     }
     const counts = new Map<string, number>();
@@ -327,6 +328,12 @@ const PreviewScreen = ({
         .map(([key]) => key)
     );
   }, [previewData]);
+
+  const repeatedLotNumbers = repeatedLotNumbersMessage(
+    Array.isArray(previewData?.lots)
+      ? previewData.lots.map((lot: any, index: number) => lot?.lot_number ?? getLotDisplayNumber(lot, index))
+      : []
+  );
 
   const isDuplicateLotNumber = (lot: any, index: number) =>
     duplicateLotNumberKeys.has(
@@ -2389,7 +2396,7 @@ const PreviewScreen = ({
                   <View style={styles.fieldContainer}>
                     <Text style={styles.fieldLabel}>Lot #</Text>
                     <TextInput
-                      style={styles.input}
+                      style={[styles.input, isDuplicateLotNumber(lot, idx) && styles.duplicateLotInput]}
                       value={String(lot.lot_number ?? getLotDisplayNumber(lot, idx))}
                       accessibilityLabel={`Lot ${idx + 1} number`}
                       onChangeText={(text) => updateLot(idx, "lot_number", text)}
@@ -2874,20 +2881,23 @@ const PreviewScreen = ({
               {isAsset && previewData?.is_merged_report ? (
                 <View style={styles.mergeBanner}>
                   <Feather
-                    name={duplicateLotNumberKeys.size > 0 ? "alert-triangle" : "git-merge"}
+                    name={repeatedLotNumbers ? "alert-triangle" : "git-merge"}
                     size={17}
-                    color={duplicateLotNumberKeys.size > 0 ? "#92400E" : "#1D4ED8"}
+                    color={repeatedLotNumbers ? "#92400E" : "#1D4ED8"}
                   />
                   <View style={styles.mergeBannerText}>
                     <Text style={styles.mergeBannerTitle}>
                       Merged from {Array.isArray(previewData?.merged_from_report_ids) ? previewData.merged_from_report_ids.length : 2} reports
                     </Text>
                     <Text style={styles.mergeBannerBody}>
-                      {duplicateLotNumberKeys.size > 0
-                        ? `Change duplicate lot numbers: ${Array.from(duplicateLotNumberKeys).join(", ")}. Submission is blocked until they are unique.`
-                        : "Source reports remain unchanged. Review the combined lots before submission."}
+                      {repeatedLotNumbers || "Source reports remain unchanged. Review the combined lots before submission."}
                     </Text>
                   </View>
+                </View>
+              ) : repeatedLotNumbers ? (
+                <View style={styles.mergeBanner} accessibilityRole="alert">
+                  <Feather name="alert-triangle" size={17} color="#92400E" />
+                  <Text style={[styles.mergeBannerBody, styles.repeatedNumbersText]}>{repeatedLotNumbers}</Text>
                 </View>
               ) : null}
             </View>
@@ -3563,6 +3573,7 @@ const styles = StyleSheet.create({
   mergeBannerText: { flex: 1 },
   mergeBannerTitle: { color: "#0F172A", fontSize: 13, fontWeight: "800" },
   mergeBannerBody: { color: "#475569", fontSize: 12, lineHeight: 17, marginTop: 2 },
+  repeatedNumbersText: { flex: 1, color: "#92400E", marginTop: 0 },
   input: {
     backgroundColor: "#F9FAFB",
     borderWidth: 1,

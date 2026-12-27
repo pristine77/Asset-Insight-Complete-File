@@ -37,6 +37,7 @@ import {
 } from "@/lib/previewSerialNumber";
 import { applyPreviewSpecEdit } from "@/lib/previewSpecEdits";
 import { getPreviewLotPhotoEntries } from "@/lib/previewLotPhotos";
+import { repeatedLotNumbersMessage } from "@/lib/repeatedLotNumbers";
 import { countLotVideoUrls } from "@/lib/mediaCounts";
 import {
   buildLotValuationLines,
@@ -965,6 +966,9 @@ export default function PreviewModal({
         .map(([key]) => key)
     );
   }, [lotsArray]);
+  const repeatedLotNumbers = repeatedLotNumbersMessage(
+    lotsArray.map((lot, index) => lot?.lot_number ?? getLotDisplayNumber(lot, index))
+  );
   const isDuplicateLotNumber = (lot: any, index: number) =>
     duplicateLotNumberKeys.has(
       String(lot?.lot_number ?? getLotDisplayNumber(lot, index)).trim().toLowerCase()
@@ -1465,7 +1469,7 @@ export default function PreviewModal({
 
       {!previewData?.is_merged_report && duplicateLotNumberKeys.size > 0 && (
         <div role="alert" className="app-alert app-alert--warning mb-4">
-          Duplicate lot numbers {Array.from(duplicateLotNumberKeys).join(", ")} must be corrected before report files can be generated. Edit the affected lot numbers, then Save.
+          {repeatedLotNumbers}
         </div>
       )}
 
@@ -1501,7 +1505,7 @@ export default function PreviewModal({
               </p>
               {duplicateLotNumberKeys.size > 0 ? (
                 <p className="mt-1 text-sm text-[var(--app-warning)]">
-                  Duplicate lot numbers {Array.from(duplicateLotNumberKeys).join(", ")} must be changed before this report can be submitted.
+                  {repeatedLotNumbers}
                 </p>
               ) : (
                 <p className="mt-1 text-sm text-[var(--app-info)]">

@@ -110,10 +110,10 @@ describe("LotListingPreviewModal inspection location", () => {
     render(<LotListingPreviewModal isOpen reportId="duplicate-preview" onClose={vi.fn()}
       loadPreviewDataOverride={vi.fn().mockResolvedValue(response)} />);
     await screen.findByDisplayValue("LOT-LOCATION-1");
-    expect(screen.getByText(/Duplicate lot numbers duplicate-1 must be corrected/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Lot number duplicate-1 is used on 2 lots. Give each lot its own number.");
     const inputs = screen.getAllByDisplayValue("duplicate-1");
     fireEvent.change(inputs[inputs.length - 1], { target: { value: "duplicate-2" } });
-    expect(screen.queryByText(/Duplicate lot numbers duplicate-1 must be corrected/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/is used on 2 lots/)).not.toBeInTheDocument();
     expect(screen.getAllByDisplayValue("duplicate-1").length).toBeGreaterThan(0);
     expect(screen.getAllByDisplayValue("duplicate-2").length).toBeGreaterThan(0);
     expect(mocks.submitForApproval).not.toHaveBeenCalled();

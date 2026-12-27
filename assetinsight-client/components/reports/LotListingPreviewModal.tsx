@@ -45,6 +45,7 @@ import {
 } from "@/lib/previewSerialNumber";
 import { applyPreviewSpecEdit } from "@/lib/previewSpecEdits";
 import { getPreviewLotPhotoEntries } from "@/lib/previewLotPhotos";
+import { findRepeatedLotNumbers, lotNumberKey, repeatedLotNumbersMessage } from "@/lib/repeatedLotNumbers";
 import { ReportDraftService } from "@/services/reportDrafts";
 import { useExclusivePreviewMutation } from "@/components/reports/useExclusivePreviewMutation";
 
@@ -674,14 +675,9 @@ export default function LotListingPreviewModal({
   };
 
   const lotsArray: LotListingLot[] = Array.isArray(previewData?.lots) ? previewData.lots : [];
-  const duplicateLotNumbers = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    lotsArray.forEach((lot, index) => {
-      const key = getLotDisplayNumber(lot, index).replace(/^(?:lot\s*#\s*|lot\s+|#\s*)/i, "").trim().toLowerCase();
-      if (key) counts.set(key, (counts.get(key) || 0) + 1);
-    });
-    return Array.from(counts).filter(([, count]) => count > 1).map(([key]) => key);
-  }, [lotsArray]);
+  const lotNumbers = lotsArray.map(getLotDisplayNumber);
+  const repeatedLotNumbers = repeatedLotNumbersMessage(lotNumbers);
+  const repeatedKeys = new Set(findRepeatedLotNumbers(lotNumbers).map(({ key }) => key));
   const displayedTotalValue = calculateTotalValue(lotsArray);
   const includeDamageAnalysis = previewData?.include_damage_analysis !== false;
   const specPdfUrl = previewFiles?.spec_pdf;
@@ -780,7 +776,7 @@ export default function LotListingPreviewModal({
       id: "lot-listing-preview-lots",
       number: 3,
       label: "Lots",
-      ...(duplicateLotNumbers.length ? { status: "Fix lot #", tone: "need" as const } : { status: String(lotsArray.length) }),
+      ...(repeatedLotNumbers ? { status: "Fix lot #", tone: "need" as const } : { status: String(lotsArray.length) }),
     },
     ...(specPdfUrl ? [{ id: "lot-listing-preview-cr", number: 4, label: "Condition report (CR)" }] : []),
   ];
@@ -830,9 +826,9 @@ export default function LotListingPreviewModal({
         </div>
       )}
 
-      {duplicateLotNumbers.length > 0 && (
+      {repeatedLotNumbers && (
         <div role="alert" className="app-alert app-alert--warning mb-4">
-          Duplicate lot numbers {duplicateLotNumbers.join(", ")} must be corrected before report files can be generated. Edit the affected lot numbers, then Save.
+          {repeatedLotNumbers}
         </div>
       )}
 
@@ -1241,7 +1237,11 @@ export default function LotListingPreviewModal({
                             type="text"
                             value={String(lot.lot_number ?? getLotDisplayNumber(lot, idx))}
                             onChange={(e) => updateLot(idx, "lot_number", e.target.value)}
-                            className="w-full px-3 py-2 border border-[var(--app-border)] rounded-md focus:ring-2 focus:ring-purple-500 focus:border-transparent text-sm"
+                            className={`w-full px-3 py-2 border rounded-md focus:ring-2 focus:ring-purple-500 focus:border-transparent text-sm ${
+                              repeatedKeys.has(lotNumberKey(getLotDisplayNumber(lot, idx)))
+                                ? "border-[var(--app-warning)] bg-[var(--app-warning-soft)]"
+                                : "border-[var(--app-border)]"
+                            }`}
                             placeholder={String(idx + 1)}
                           />
                         </div>
