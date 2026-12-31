@@ -4,6 +4,7 @@ import User from "../models/user.model.js";
 import AuctioneerWorkItem from "../models/auctioneerWorkItem.model.js";
 import AuctioneerContractClose from "../models/auctioneerContractClose.model.js";
 import { Auctioneer2ClientError, getContractCapturePermission, listIncomingContracts, reopenContractForUser } from "./auctioneer2Client.js";
+import { forgetMissingContract, isContractNotFound, noteMissingContract, rememberedMissingContract } from "./auctioneerMissingContractService.js";
 import { assertNoQueuedContinuationUpload, auctioneerContractStateId, getAuctioneerContractCaptureState, reopenedCycleKey, withAuctioneerContractOperation } from "./auctioneerContractCloseService.js";
 
 function identity(contractId: unknown, userId: string): string {
@@ -34,14 +35,24 @@ async function requireAssignment(contractId: string, userId: string) {
 
 export async function getAuctioneerCapturePermission(contractId: unknown, userId: string) {
   const id = identity(contractId, userId);
-  await requireAssignment(id, userId);
+  const user = await requireAssignment(id, userId);
   const state = await getAuctioneerContractCaptureState(id, userId);
+  const pending = state?.status === "reopen_pending" ? { confirmationPending: true } : {};
+  const notOffered = { reopen: { allowed: false, reason: null, reopenUntil: null }, ...pending };
+  const holder = { id: userId, name: String(user.username || "") };
+  // Auctioneer said it no longer has this contract: not asked on every look.
+  const missing = await rememberedMissingContract(id);
+  if (missing && !missing.askAgain) {
+    await noteMissingContract(id, holder, false);
+    return notOffered;
+  }
   try {
     const { reopen, accessRevision } = await getContractCapturePermission(id, userId);
-    return { reopen, ...(accessRevision !== undefined ? { accessRevision } : {}), ...(state?.status === "reopen_pending" ? { confirmationPending: true } : {}) };
+    if (missing) await forgetMissingContract(id);
+    return { reopen, ...(accessRevision !== undefined ? { accessRevision } : {}), ...pending };
   } catch (error) {
-    if (error instanceof Auctioneer2ClientError && [404, 405, 501].includes(error.upstreamStatus || 0)) return {
-      reopen: { allowed: false, reason: null, reopenUntil: null }, ...(state?.status === "reopen_pending" ? { confirmationPending: true } : {}) };
+    if (isContractNotFound(error)) await noteMissingContract(id, holder, true);
+    if (error instanceof Auctioneer2ClientError && [404, 405, 501].includes(error.upstreamStatus || 0)) return notOffered;
     throw error;
   }
 }

@@ -28,6 +28,7 @@ let User: typeof import("../src/models/user.model.js")["default"];
 let Work: typeof import("../src/models/auctioneerWorkItem.model.js")["default"];
 let State: typeof import("../src/models/auctioneerContractClose.model.js")["default"];
 let Asset: typeof import("../src/models/asset.model.js")["default"];
+let Missing: typeof import("../src/models/auctioneerMissingContract.model.js")["default"];
 let Admission: typeof import("../src/models/reportSubmissionAdmission.model.js")["default"];
 let integration: typeof import("../src/service/auctioneer2IntegrationService.js");
 let client: typeof import("../src/service/auctioneer2Client.js");
@@ -89,6 +90,7 @@ beforeAll(async () => {
   ({ default: Work } = await import("../src/models/auctioneerWorkItem.model.js"));
   ({ default: State } = await import("../src/models/auctioneerContractClose.model.js"));
   ({ default: Asset } = await import("../src/models/asset.model.js"));
+  ({ default: Missing } = await import("../src/models/auctioneerMissingContract.model.js"));
   ({ default: Admission } = await import("../src/models/reportSubmissionAdmission.model.js"));
   integration = await import("../src/service/auctioneer2IntegrationService.js");
   client = await import("../src/service/auctioneer2Client.js");
@@ -666,5 +668,111 @@ describe.sequential("a lot assigned on a contract that was closed or re-opened",
     expect(moved?.contractAccessRevision).toBeUndefined();
     await reportFor(claim.workItemId, next._id);
     expect(await integration.queueAuctioneerDelivery(claim.workItemId, String(next._id), { destination: "LottingBoard" })).toMatchObject({ state: "queued" });
+  });
+});
+
+// Owner 2026-12-31: three contracts Auctioneer no longer has were asked about
+// all day, and its security page listed every "Contract not found" as suspicious.
+describe.sequential("a contract Auctioneer no longer has", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const refusal = (reason: string, status: number) => new client.Auctioneer2ClientError(`Auctioneer 2.0 rejected the request with status ${status}: ${reason}.`,
+    { statusCode: status === 404 ? 404 : 502, upstreamStatus: status, code: "auctioneer2_upstream_error", upstreamReason: reason });
+  const ask = async (owner: unknown) => {
+    const response = await request(app).get(route("capture-permission")).set("Authorization", `Bearer ${token(owner)}`);
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    return response.body.data;
+  };
+  const age = (days: number, missingSinceDays = days) => Missing.updateOne({ _id: contractId },
+    { $set: { checkedAt: new Date(Date.now() - days * DAY_MS), missingSince: new Date(Date.now() - missingSinceDays * DAY_MS) } });
+  const asked = () => upstream.getContractCapturePermission.mock.calls.length;
+  const notOffered = { reopen: { allowed: false, reason: null, reopenUntil: null } };
+
+  it("is asked about once, and the answer stays the same for the person", async () => {
+    const owner = await user("gone"); await work(owner._id);
+    upstream.getContractCapturePermission.mockRejectedValue(refusal("Contract not found", 404));
+    for (let look = 0; look < 4; look += 1) expect(await ask(owner._id)).toEqual(notOffered);
+    expect(asked()).toBe(1);
+  });
+
+  it("saves the contract number and everybody who still has it, and logs each person once", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const first = await user("gone-first"); const second = await user("gone-second");
+      await work(first._id); await work(second._id);
+      upstream.getContractCapturePermission.mockRejectedValue(refusal("Contract not found", 404));
+      await ask(first._id); await ask(second._id); await ask(first._id); await ask(second._id);
+      expect(asked()).toBe(1);
+      const saved = await Missing.findById(contractId).lean();
+      expect(saved).toMatchObject({ contractNo: "94677", missingSince: expect.any(Date), checkedAt: expect.any(Date) });
+      expect(saved.users.map(String)).toEqual([String(first._id), String(second._id)]);
+      const lines = logged.mock.calls.filter(([line]) => String(line).includes("still in someone's Incoming")).map(([, details]) => details);
+      expect(lines).toEqual([
+        { contractNo: "94677", contractId, person: "Reopen gone-first", userId: String(first._id) },
+        { contractNo: "94677", contractId, person: "Reopen gone-second", userId: String(second._id) },
+      ]);
+    } finally { logged.mockRestore(); }
+  });
+
+  it("is checked once more after a day, then every 30 days", async () => {
+    const owner = await user("gone-later"); await work(owner._id);
+    upstream.getContractCapturePermission.mockRejectedValue(refusal("Contract not found", 404));
+    await ask(owner._id);
+    await age(0.9); await ask(owner._id);
+    expect(asked()).toBe(1);
+    await age(1.1); await ask(owner._id); await ask(owner._id);
+    expect(asked()).toBe(2);
+    await age(29, 40); await ask(owner._id);
+    expect(asked()).toBe(2);
+    await age(31, 40); await ask(owner._id); await ask(owner._id);
+    expect(asked()).toBe(3);
+  });
+
+  it("offers Re-Open again when Auctioneer has the contract after all", async () => {
+    const owner = await user("gone-back"); await work(owner._id);
+    upstream.getContractCapturePermission.mockRejectedValueOnce(refusal("Contract not found", 404));
+    await ask(owner._id); await age(1.1);
+    expect((await ask(owner._id)).reopen.allowed).toBe(true);
+    expect(await Missing.countDocuments()).toBe(0);
+    await ask(owner._id);
+    expect(asked()).toBe(3);
+  });
+
+  it("remembers no other answer: a route Auctioneer lacks, or a failure", async () => {
+    const owner = await user("not-gone"); await work(owner._id);
+    upstream.getContractCapturePermission.mockRejectedValue(refusal("External API route not found", 404));
+    expect(await ask(owner._id)).toEqual(notOffered);
+    upstream.getContractCapturePermission.mockRejectedValue(refusal("Contract not found", 500));
+    const failed = await request(app).get(route("capture-permission")).set("Authorization", `Bearer ${token(owner._id)}`);
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+    expect(await Missing.countDocuments()).toBe(0);
+  });
+
+  it("still answers when the note cannot be saved, and asks again next time", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const save = vi.spyOn(Missing, "updateOne").mockRejectedValue(new Error("not saved"));
+    try {
+      const owner = await user("gone-unsaved"); await work(owner._id);
+      upstream.getContractCapturePermission.mockRejectedValue(refusal("Contract not found", 404));
+      expect(await ask(owner._id)).toEqual(notOffered);
+      expect(await ask(owner._id)).toEqual(notOffered);
+      expect(asked()).toBe(2);
+    } finally { save.mockRestore(); logged.mockRestore(); }
+  });
+
+  it("never answers for Re-Open itself: that is still put to Auctioneer", async () => {
+    const owner = await user("gone-press"); await closed(owner._id);
+    upstream.getContractCapturePermission.mockRejectedValue(refusal("Contract not found", 404));
+    await ask(owner._id);
+    expect((await post(owner._id)).status).toBe(200);
+    expect(upstream.reopenContractForUser).toHaveBeenCalledOnce();
+  });
+
+  it("answers nobody the contract was never assigned to", async () => {
+    const owner = await user("gone-own"); const other = await user("gone-other"); await work(owner._id);
+    upstream.getContractCapturePermission.mockRejectedValue(refusal("Contract not found", 404));
+    await ask(owner._id);
+    const refused = await request(app).get(route("capture-permission")).set("Authorization", `Bearer ${token(other._id)}`);
+    expect(refused.status).toBe(404);
+    expect((await Missing.findById(contractId).lean()).users.map(String)).toEqual([String(owner._id)]);
   });
 });

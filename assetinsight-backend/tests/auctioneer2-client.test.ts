@@ -96,6 +96,12 @@ describe("Auctioneer 2.0 client", () => {
       reopen: { allowed: false, reason: null, reopenUntil: null } });
   });
 
+  it("keeps Auctioneer's own words for a contract it no longer has", async () => {
+    // Its answer word for word (externalApi.ts); auctioneerMissingContractService.ts goes by it.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "Contract not found" }), { status: 404 })));
+    await expect(getContractCapturePermission("contract", "owner")).rejects.toMatchObject({ upstreamStatus: 404, upstreamReason: "Contract not found" });
+  });
+
   it("keeps Re-Open hidden on a permission response from an older provider", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ captureAllowed: true }), { status: 200 })));
     expect(await getContractCapturePermission("contract", "owner")).toEqual({ reopen: { allowed: false, reason: null, reopenUntil: null } });
